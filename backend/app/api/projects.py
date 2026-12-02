@@ -189,7 +189,7 @@ async def _artifacts(project_id, db, mode, path=""):
 @router.post("/{project_id}/run")
 async def run_project(project_id: str, request: Request):
     """原子领取运行资格，再启动后台任务。"""
-    from app.agents.registry import get_registry
+    from app.agents.registry import ModelConfigurationError, get_registry
 
     settings = _get_settings()
     async with request.app.state.project_run_lock:
@@ -211,6 +211,13 @@ async def run_project(project_id: str, request: Request):
                     raise HTTPException(404, "Project not found")
                 raise HTTPException(409, f"Project status is {project.status.value}, cannot run")
 
+            # 先检查配置，再重置任务。配置错误会回滚原子领取，不会排队或消耗模型额度。
+            try:
+                registry = get_registry()
+            except ModelConfigurationError as exc:
+                await db.rollback()
+                raise HTTPException(503, str(exc)) from exc
+
             # 重跑保留成功产物，重新排队失败、阻塞或上次未跑完的任务。
             await db.execute(
                 update(Task).where(
@@ -226,7 +233,7 @@ async def run_project(project_id: str, request: Request):
                 ).values(status=RunStatus.FAILED, finished_at=now, error="previous run interrupted")
             )
             orch = Orchestrator(
-                project_id, get_registry(), _get_event_bus(), MemoryService(settings.workspace_root), settings,
+                project_id, registry, _get_event_bus(), MemoryService(settings.workspace_root), settings,
             )
             await db.commit()
 

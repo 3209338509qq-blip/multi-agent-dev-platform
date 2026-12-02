@@ -294,3 +294,51 @@ def test_documented_sqlite_url_is_relative_to_repository():
     assert url.database == str(database.BASE_DIR / "data" / "platform.db")
     memory = database.resolve_database_url("sqlite+aiosqlite:///:memory:")
     assert memory.database == ":memory:"
+
+
+@pytest.mark.parametrize(("overrides", "expected_setting"), [
+    ({"llm_api_key": "   "}, "LLM_API_KEY"),
+    ({"llm_provider": "anthropic"}, "LLM_PROVIDER"),
+    ({"llm_model": " "}, "LLM_MODEL"),
+    ({"llm_base_url": "ftp://localhost/models"}, "LLM_BASE_URL"),
+    ({"llm_base_url": "https://example.com/v1?secret=hidden"}, "LLM_BASE_URL"),
+])
+@pytest.mark.parametrize("previous_status", [ProjectStatus.PLANNING, ProjectStatus.FAILED])
+async def test_model_config_error_keeps_project_and_tasks_unchanged(
+    client, monkeypatch, overrides, expected_setting, previous_status,
+):
+    monkeypatch.setattr(registry_module, "_registry", None)
+    settings = get_settings()
+    config = {
+        "llm_provider": "openai_compatible",
+        "llm_api_key": "test-placeholder-never-use",
+        "llm_model": "test-model",
+        "llm_base_url": "https://example.com/v1",
+    }
+    for key, value in (config | overrides).items():
+        monkeypatch.setattr(settings, key, value)
+
+    path = await project_path(client)
+    project_id = path.rsplit("/", 1)[1]
+    if previous_status == ProjectStatus.FAILED:
+        async with database.async_session_factory() as db:
+            project = await db.get(Project, project_id)
+            project.status = previous_status
+            pm = await db.scalar(select(Task).where(Task.project_id == project_id))
+            pm.status = TaskStatus.FAILED
+            pm.error = "previous error"
+            pm.retry_count = 1
+            await db.commit()
+
+    before = (await client.get(path)).json()
+    events_before = (await client.get(path + "/events")).json()
+    response = await client.post(path + "/run")
+    assert response.status_code == 503
+    assert expected_setting in response.json()["detail"]
+    assert "test-placeholder-never-use" not in response.text
+    assert "secret=hidden" not in response.text
+    assert (await client.get(path)).json() == before
+    assert (await client.get(path + "/events")).json() == events_before
+    assert project_id not in app.state.project_runs
+    async with database.async_session_factory() as db:
+        assert await db.scalar(select(AgentRun)) is None
