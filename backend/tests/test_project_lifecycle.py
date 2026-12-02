@@ -102,10 +102,15 @@ async def test_failed_project_rerun_preserves_completed_tasks(client, isolated_p
     pm = ScriptedAgent(AgentRole.PM, {"output": {"tasks": [
         {"role": "architect", "depends_on": ["pm"]},
         {"role": "backend", "depends_on": ["architect"]},
+        {"role": "frontend", "depends_on": ["architect"]},
+        {"role": "test", "depends_on": ["backend", "frontend"]},
+        {"role": "review", "depends_on": ["test"]},
+        {"role": "git", "depends_on": ["review"]},
     ]}})
     architect = ScriptedAgent(AgentRole.ARCHITECT, {"behavior": "fail"})
     backend = ScriptedAgent(AgentRole.BACKEND)
-    for agent in [pm, architect, backend]:
+    remaining_roles = [AgentRole.FRONTEND, AgentRole.TEST, AgentRole.REVIEW, AgentRole.GIT]
+    for agent in [pm, architect, backend, *(ScriptedAgent(role) for role in remaining_roles)]:
         isolated_project_db.register(agent)
     path = await project_path(client)
 
@@ -114,14 +119,16 @@ async def test_failed_project_rerun_preserves_completed_tasks(client, isolated_p
     tasks = {task["agent_role"]: task for task in project["tasks"]}
     assert {role: task["status"] for role, task in tasks.items()} == {
         "pm": "success", "architect": "failed", "backend": "blocked",
+        "frontend": "blocked", "test": "blocked", "review": "blocked", "git": "blocked",
     }
     assert all(len(task["id"]) == 32 for task in tasks.values())
     run = app.state.project_runs.get(project["id"])
     if run is not None:
         await asyncio.wait_for(asyncio.shield(run[1]), timeout=3)
     history = (await client.get(path + "/events")).json()
-    blocked = next(event for event in history if event["type"] == "task_blocked")
-    assert blocked["task_id"] == tasks["backend"]["id"]
+    blocked_events = {event["task_id"]: event for event in history if event["type"] == "task_blocked"}
+    assert set(blocked_events) == {task["id"] for task in tasks.values() if task["status"] == "blocked"}
+    blocked = blocked_events[tasks["backend"]["id"]]
     suffix = (await client.get(path + f"/events?after_seq={blocked['seq']}")).json()
     assert suffix == history[history.index(blocked):]
 
@@ -132,6 +139,31 @@ async def test_failed_project_rerun_preserves_completed_tasks(client, isolated_p
     assert (pm.run_count, architect.run_count, backend.run_count) == (1, 1, 1)
     assert all(task["status"] == "success" and task["error"] is None for task in project["tasks"])
     assert {task["id"] for task in project["tasks"]} == {task["id"] for task in tasks.values()}
+
+
+async def test_rerun_restores_legacy_pm_plan_with_role_placeholders(client, isolated_project_db):
+    path = await project_path(client)
+    project_id = path.rsplit("/", 1)[1]
+    legacy_plan = {"tasks": [
+        {"role": "architect"},
+        {"role": "backend", "depends_on": ["architect_task_id_placeholder"]},
+    ]}
+    async with database.async_session_factory() as db:
+        project = await db.get(Project, project_id)
+        project.status = ProjectStatus.FAILED
+        pm = await db.scalar(select(Task).where(Task.project_id == project_id))
+        pm.status = TaskStatus.SUCCESS
+        pm.output_data = legacy_plan
+        await db.commit()
+
+    isolated_project_db.register(ScriptedAgent(AgentRole.ARCHITECT))
+    isolated_project_db.register(ScriptedAgent(AgentRole.BACKEND))
+    assert (await client.post(path + "/run")).status_code == 200
+    completed = await wait_for_status(client, path, "completed")
+    tasks = {task["agent_role"]: task for task in completed["tasks"]}
+    assert tasks["pm"]["output_data"] == legacy_plan
+    assert tasks["architect"]["dependency_ids"] == [tasks["pm"]["id"]]
+    assert tasks["backend"]["dependency_ids"] == [tasks["architect"]["id"]]
 
 
 async def test_startup_recovers_interrupted_project_and_allows_rerun(isolated_project_db):

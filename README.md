@@ -1,17 +1,16 @@
 # Multi-Agent Dev Platform（多智能体软件研发系统）
 
-> 输入一个软件需求，系统自动完成：需求分析 → 任务拆解 → 架构设计 → 编码 → 自动测试 → Code Review → 自动修复 → Git 管理 → 交付可运行项目。
-> 一个从零自研、可现场演示的 Mini AI Software Engineering Platform。
+> 多智能体软件研发原型。主流程为需求分析 → 任务拆解 → 架构设计 → 编码 → 测试 → Code Review → Git 提交。可在项目详情页预览成果文件并下载 ZIP。
 
 ## ✨ 核心能力
 
-- **8 个专职 Agent**：PM（需求拆解）、Architect（架构设计）、Backend、Frontend、Test（真实执行测试）、Review（代码审查门控）、Debug（修复闭环）、Git（分支/提交/合并/回滚）
-- **自研轻量 Orchestrator**：Task DAG 调度、状态机、并行执行、失败重试、超时与 Token 预算
-- **真实闭环**：Test → Debug → Test 循环最多 3 轮；Review 不通过不 merge
+- **任务角色**：PM、Architect、Backend、Frontend、Test、Review、Git。Debug Agent 已有实现，自动修复循环待接入。
+- **自研轻量 Orchestrator**：Task DAG 调度、状态机、并行执行、失败重试与超时；Token 预算执行尚待完善
+- **执行校验**：真实执行 pytest，结合退出码与 JUnit 报告判断成功；依赖图保证先测试、再审查、再提交。自动 Debug 修复循环尚待接入
 - **共享 Workspace + 三层 Memory**：Agent 通过文件系统与记忆协作，不依赖聊天上下文
-- **真实 Git 工作流**：每个 Agent 独立分支，commit 全程可追踪
-- **Web Dashboard**：项目列表、任务/Agent 状态、WebSocket 实时日志、Token 用量、测试与 Review 结果
-- **LLM Provider 抽象**：DeepSeek / MiMo / Qwen / OpenAI / Claude 一键切换（.env 配置）
+- **Git 产物提交**：当前支持初始化仓库与提交生成文件；独立分支、合并与回滚尚待实现
+- **Web Dashboard**：创建、启动、取消和重跑项目。任务状态通过 WebSocket 实时更新，断线后按游标补发历史事件。支持成果列表、文本预览与 ZIP 下载。
+- **LLM Provider 抽象**：当前注册 OpenAI 兼容接口，可通过 .env 配置地址与模型；Anthropic 原生接口尚未实现
 
 ## 🚀 快速开始（本地模式，无需 Docker）
 
@@ -21,7 +20,7 @@ make install                # 安装后端 venv + 前端依赖
 make dev                    # 启动后端(8000) + 前端(5173)
 ```
 
-打开 http://localhost:5173 ，输入需求（例如「创建一个大学生班费管理系统…」）即可观看完整 Agent 工作流。
+打开 http://localhost:5173 ，创建项目并输入需求。在详情页点击「运行 Agent」，通过任务和实时事件查看进度。任务执行后点击「刷新文件」查看成果。
 
 ## 🐳 Docker Compose 部署
 
@@ -36,14 +35,13 @@ docker compose up --build   # backend + frontend + postgres + redis
 ## 📚 文档
 
 - [docs/architecture.md](docs/architecture.md) — 系统总体架构（15 个设计主题）
-- [docs/agent-design.md](docs/agent-design.md) — Agent 设计（Phase 4 补全）
-- [docs/api.md](docs/api.md) — REST/WebSocket API 说明（Phase 10 补全）
-- [docs/security.md](docs/security.md) — 安全设计（Phase 8 补全）
-- [docs/demo.md](docs/demo.md) — 班费管理系统 Demo 说明（Phase 11 补全）
+- [docs/reliability-repairs.md](docs/reliability-repairs.md) — 可靠性修补、回归测试、按代码安排的学习路线与待补功能
+- [docs/project-artifacts.md](docs/project-artifacts.md) — 成果接口、文件限制与验收步骤
+- 后端运行后打开 `/docs` 查看 FastAPI 自动生成的 API 文档
 
 ## 🏗 开发状态
 
-Phase 0 环境勘察 ✅ ｜ Phase 1 架构文档与骨架 ✅ ｜ Phase 2+ 进行中（见 docs/architecture.md 附录）
+本地原型已打通任务编排、运行状态和成果交付。后续里程碑包括生成代码的执行隔离、自动修复闭环、完整 Git 工作流和真实模型端到端验收。
 
 ## 🧪 测试
 

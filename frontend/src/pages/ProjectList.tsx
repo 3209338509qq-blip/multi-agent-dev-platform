@@ -59,7 +59,7 @@ export default function ProjectList({ onOpen }: { onOpen: (id: string) => void }
           <input value={name} onChange={e => setName(e.target.value)} placeholder="项目名称" className="w-full mb-2 px-3 py-2 rounded bg-slate-800 border border-slate-700 text-sm" />
           <textarea value={req} onChange={e => setReq(e.target.value)} placeholder="描述你的软件需求..." rows={3} className="w-full mb-2 px-3 py-2 rounded bg-slate-800 border border-slate-700 text-sm" />
           <div className="flex gap-2">
-            <button onClick={handleCreate} disabled={loading} className="px-4 py-2 rounded bg-emerald-600 hover:bg-emerald-500 text-sm font-medium disabled:opacity-50">{loading ? "创建中..." : "创建并开始"}</button>
+          <button onClick={handleCreate} disabled={loading} className="px-4 py-2 rounded bg-emerald-600 hover:bg-emerald-500 text-sm font-medium disabled:opacity-50">{loading ? "创建中..." : "创建项目"}</button>
             <button onClick={() => setShowCreate(false)} className="px-4 py-2 rounded bg-slate-700 hover:bg-slate-600 text-sm">取消</button>
           </div>
         </div>

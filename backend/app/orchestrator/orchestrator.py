@@ -34,6 +34,7 @@ from app.models import (
 )
 from app.orchestrator.scheduler import Scheduler
 from app.orchestrator.state_machine import TaskStateMachine
+from app.orchestrator.task_plan import validate_task_plan
 from app.services.event_bus import EventBus, Event as BusEvent
 from app.services.event_types import *
 from app.services.memory import MemoryService
@@ -186,6 +187,19 @@ class Orchestrator:
             if not agent:
                 return AgentResult(status=TaskStatus.FAILED, error=f"no agent for role {role.value}")
 
+            project = await db.get(Project, self._project_id)
+            parents = list(await db.scalars(
+                select(Task).join(TaskDependency, Task.id == TaskDependency.depends_on_id)
+                .where(TaskDependency.task_id == task_id).order_by(Task.id)
+            ))
+            input_role = {
+                AgentRole.ARCHITECT: AgentRole.PM,
+                AgentRole.BACKEND: AgentRole.ARCHITECT,
+                AgentRole.FRONTEND: AgentRole.ARCHITECT,
+            }.get(role)
+            upstream = next((parent for parent in parents if parent.agent_role == input_role), None)
+            inherited = (upstream.output_data or {}) if upstream is not None else {}
+
             # 构建执行上下文
             ctx = AgentContext(
                 task_id=task.id,
@@ -193,11 +207,20 @@ class Orchestrator:
                 agent_role=role,
                 title=task.title,
                 description=task.description,
-                input_data=task.input_data,
+                input_data={
+                    **(task.input_data or {}), **inherited,
+                    "project_name": project.name,
+                    "requirement": project.requirement,
+                    "upstream_outputs": {
+                        parent.id: {"agent_role": parent.agent_role.value, "output_data": parent.output_data}
+                        for parent in parents
+                    },
+                },
                 workspace_path=self._memory._workspace_root / "projects" / self._project_id,
                 project_memory=self._memory.get_project_memory(self._project_id),
                 agent_memory=self._memory.get_agent_memory(self._project_id, role.value),
                 task_memory=self._memory.get_task_memory(self._project_id, task.id),
+                config=project.config or {},
             )
 
             task.status = TaskStatus.RUNNING
@@ -232,6 +255,11 @@ class Orchestrator:
                 agent.run(ctx), timeout=self._settings.agent_timeout_seconds
             )
             if result.status == TaskStatus.SUCCESS:
+                if role == AgentRole.PM and result.output_data and "tasks" in result.output_data:
+                    result.output_data = {
+                        **result.output_data,
+                        "tasks": validate_task_plan(result.output_data["tasks"]),
+                    }
                 run_status = RunStatus.SUCCESS
         except asyncio.TimeoutError:
             run_status = RunStatus.TIMEOUT
@@ -406,8 +434,10 @@ class Orchestrator:
         return status
 
     async def _create_downstream_tasks(self, pm_task_id: str, pm_output: dict) -> None:
+        # 旧版 PM 提示词使用了 *_task_id_placeholder。仅在恢复已有计划时接受。
+        tasks_def = validate_task_plan(pm_output["tasks"], legacy=True)
         async with _db_module.async_session_factory() as db:
-            await self._insert_downstream_tasks(db, pm_task_id, pm_output)
+            await self._insert_downstream_tasks(db, pm_task_id, {**pm_output, "tasks": tasks_def})
             await db.commit()
         self._save_pm_output(pm_output)
 
@@ -442,10 +472,8 @@ class Orchestrator:
         await db.flush()
         for tdef in tasks_def:
             task_id = role_to_task_id[tdef["role"]]
-            for dep_role in dict.fromkeys(tdef.get("depends_on", [])):
-                dep_id = role_to_task_id.get(dep_role)
-                if dep_id:
-                    db.add(TaskDependency(task_id=task_id, depends_on_id=dep_id))
+            for dep_role in tdef["depends_on"]:
+                db.add(TaskDependency(task_id=task_id, depends_on_id=role_to_task_id[dep_role]))
 
     def _save_pm_output(self, pm_output: dict) -> None:
         self._memory.set_project_memory(self._project_id, "pm_output", pm_output)
