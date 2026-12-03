@@ -263,3 +263,23 @@ async def test_real_agents_receive_upstream_json(setup_env):
     assert (workspace / "architecture.md").is_file()
     assert (workspace / "src/backend/app.py").is_file()
     assert (workspace / "src/frontend/index.html").is_file()
+
+
+@pytest.mark.parametrize("failed_role", [AgentRole.TEST, AgentRole.REVIEW])
+async def test_delivery_gates_prevent_git_commit(setup_env, failed_role):
+    ctx = setup_env
+    ctx["settings"].task_max_retries = 0
+    project_id = await _create_project_with_pm(ctx["tmp_path"], ctx["ws_root"])
+    registry = AgentRegistry()
+    registry.register(PMAgent(FakeProvider(script={"text": json.dumps(PM_OUTPUT)})))
+    agents = {}
+    for role in (AgentRole.ARCHITECT, AgentRole.BACKEND, AgentRole.FRONTEND,
+                 AgentRole.TEST, AgentRole.REVIEW, AgentRole.GIT):
+        agents[role] = ScriptedAgent(role, {"behavior": "fail"} if role == failed_role else None)
+        registry.register(agents[role])
+
+    orch = Orchestrator(project_id, registry, EventBus(), MemoryService(ctx["ws_root"]), ctx["settings"])
+    assert await orch.run() == ProjectStatus.FAILED
+    assert agents[failed_role].run_count == 1
+    assert agents[AgentRole.GIT].run_count == 0
+    assert agents[AgentRole.REVIEW].run_count == (0 if failed_role == AgentRole.TEST else 1)

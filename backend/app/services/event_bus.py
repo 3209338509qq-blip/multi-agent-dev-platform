@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Awaitable, Callable
+from typing import Any, AsyncIterator, Awaitable, Callable
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -72,18 +73,20 @@ async def read_project_events(db: AsyncSession, project_id: str, after_seq: int 
 
 
 Subscriber = Callable[[Event], Awaitable[None] | None]
-PersistEvent = Callable[[Event], Awaitable[int]]
+
+class EventCommitError(RuntimeError):
+    """事件批次未能和对应状态一起提交。"""
 
 
 class EventBus:
     def __init__(self) -> None:
         self._subscribers: list[Subscriber] = []
         self._project_events: dict[str, list[Event]] = {}
-        self._persist_fn: PersistEvent | None = None
+        self._persist = False
         self._persist_lock = asyncio.Lock()
 
-    def set_persist_fn(self, fn: PersistEvent | None) -> None:
-        self._persist_fn = fn
+    def set_persistence(self, enabled: bool) -> None:
+        self._persist = enabled
         self._persist_lock = asyncio.Lock()
 
     def subscribe(self, fn: Subscriber) -> None:
@@ -93,15 +96,35 @@ class EventBus:
         self._subscribers.remove(fn)
 
     async def emit(self, event: Event) -> None:
-        if self._persist_fn is not None:
+        if self._persist:
             try:
-                # 同一进程按提交顺序公布游标，避免回放跳过尚未提交的事件。
-                async with self._persist_lock:
-                    event.seq = await self._persist_fn(event)
-            except Exception:
+                async with self.transaction() as (_, events):
+                    events.append(event)
+            except EventCommitError:
                 logger.exception("event persist failed: %s", event.type)
-                return
         else:
+            await self._publish(event)
+
+    @asynccontextmanager
+    async def transaction(self) -> AsyncIterator[tuple[AsyncSession, list[Event]]]:
+        """先获取事件锁再写库，状态和事件一次提交，提交后通知订阅者。"""
+        from app import database
+
+        events: list[Event] = []
+        async with self._persist_lock:
+            async with database.async_session_factory() as db:
+                yield db, events
+                try:
+                    for event in events:
+                        event.seq = await store_project_event(db, event)
+                    await db.commit()
+                except Exception as exc:
+                    raise EventCommitError("could not commit project events") from exc
+        for event in events:
+            await self._publish(event)
+
+    async def _publish(self, event: Event) -> None:
+        if not self._persist:
             events = self._project_events.setdefault(event.project_id, [])
             event.seq = len(events) + 1
             events.append(event)

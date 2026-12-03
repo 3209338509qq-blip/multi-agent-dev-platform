@@ -17,6 +17,7 @@ from app.models import (
 )
 from app.orchestrator import AgentRegistry
 from app.services.event_bus import event_bus
+import app.services.event_bus as events_module
 
 
 @pytest.fixture
@@ -71,6 +72,40 @@ class PausedPM(BaseAgent):
             self.stopped.set()
 
 
+@pytest.fixture
+def fault_terminal_event(monkeypatch):
+    blocked = set()
+    original = events_module.store_project_event
+
+    async def store(db, event):
+        seq = await original(db, event)
+        if event.type in blocked:
+            raise RuntimeError("injected event storage failure after flush")
+        return seq
+
+    monkeypatch.setattr(events_module, "store_project_event", store)
+    return blocked
+
+
+async def test_cancel_unstarted_rolls_back_status_and_events(client, fault_terminal_event):
+    path = await project_path(client)
+    initial_events = (await client.get(path + "/events")).json()
+    fault_terminal_event.add("project_cancelled")
+    response = await client.post(path + "/cancel")
+    assert response.status_code == 503
+    project = (await client.get(path)).json()
+    assert project["status"] == "planning"
+    assert project["tasks"][0]["status"] == "pending"
+    assert (await client.get(path + "/events")).json() == initial_events
+
+    fault_terminal_event.clear()
+    async with asyncio.timeout(3):
+        results = await asyncio.gather(*(client.post(path + "/cancel") for _ in range(3)))
+    assert [response.status_code for response in results] == [200, 200, 200]
+    history = (await client.get(path + "/events")).json()
+    assert [event["type"] for event in history] == ["project_created", "task_cancelled", "project_cancelled"]
+
+
 async def test_duplicate_run_and_cancellation(client, isolated_project_db):
     agent = PausedPM()
     isolated_project_db.register(agent)
@@ -96,6 +131,120 @@ async def test_duplicate_run_and_cancellation(client, isolated_project_db):
     history = (await client.get(path + "/events")).json()
     assert history[-1]["type"] == "project_cancelled"
     assert "project_completed" not in {event["type"] for event in history}
+
+
+async def test_cancel_running_failure_stops_worker_and_can_retry(client, isolated_project_db, fault_terminal_event):
+    agent = PausedPM()
+    isolated_project_db.register(agent)
+    path = await project_path(client)
+    assert (await client.post(path + "/run")).status_code == 200
+    await asyncio.wait_for(agent.started.wait(), timeout=2)
+    fault_terminal_event.add("project_cancelled")
+    assert (await client.post(path + "/cancel")).status_code == 503
+    assert agent.stopped.is_set()
+    project = (await client.get(path)).json()
+    assert project["status"] == "architecting"
+    assert project["tasks"][0]["status"] == "running"
+    assert not any(event["type"].endswith("_cancelled") for event in (await client.get(path + "/events")).json())
+
+    fault_terminal_event.clear()
+    async with asyncio.timeout(3):
+        assert (await client.post(path + "/cancel")).status_code == 200
+    project = (await client.get(path)).json()
+    assert project["status"] == "cancelled"
+    assert project["tasks"][0]["status"] == "cancelled"
+    async with database.async_session_factory() as db:
+        assert await db.scalar(select(AgentRun.status)) == RunStatus.CANCELLED
+    assert (await client.post(path + "/cancel")).status_code == 200
+    history = (await client.get(path + "/events")).json()
+    assert [event["type"] for event in history if event["type"].endswith("_cancelled")] == [
+        "task_cancelled", "project_cancelled",
+    ]
+
+
+@pytest.mark.parametrize("kind", ["project_completed", "project_failed"])
+async def test_unsaved_terminal_transition_recovers_on_restart(isolated_project_db, fault_terminal_event, kind):
+    agent = ScriptedAgent(AgentRole.PM, {"behavior": "fail" if kind == "project_failed" else "success"})
+    isolated_project_db.register(agent)
+    fault_terminal_event.add(kind)
+    async with app.router.lifespan_context(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http:
+            path = await project_path(http)
+            project_id = path.rsplit("/", 1)[1]
+            assert (await http.post(path + "/run")).status_code == 200
+            _, run = app.state.project_runs[project_id]
+            assert await asyncio.wait_for(run, timeout=3) is None
+            assert (await http.get(path)).json()["status"] == "architecting"
+            history = (await http.get(path + "/events")).json()
+            assert kind not in {event["type"] for event in history}
+
+    fault_terminal_event.clear()
+    for _ in range(2):
+        async with app.router.lifespan_context(app):
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http:
+                assert (await http.get(path)).json()["status"] == "failed"
+                saved = (await http.get(path + "/events")).json()
+                assert saved[:-1] == history
+                assert saved[-1]["type"] == "project_failed"
+                assert saved[-1]["payload"]["final_status"] == "failed"
+
+
+async def test_terminal_notifications_see_committed_state_without_nested_sqlite_write(client):
+    path = await project_path(client)
+    project_id = path.rsplit("/", 1)[1]
+    seen = []
+
+    async def subscriber(event):
+        if event.type != "project_cancelled":
+            return
+        project = (await client.get(path)).json()
+        history = (await client.get(path + "/events")).json()
+        seen.append((project["status"], history[-1]["seq"]))
+        await event_bus.emit(events_module.Event(type="observer_seen", project_id=project_id))
+
+    event_bus.subscribe(subscriber)
+    try:
+        async with asyncio.timeout(3):
+            assert (await client.post(path + "/cancel")).status_code == 200
+    finally:
+        event_bus.unsubscribe(subscriber)
+    history = (await client.get(path + "/events")).json()
+    assert seen == [("cancelled", history[-2]["seq"])]
+    assert history[-1]["type"] == "observer_seen"
+
+
+async def test_terminal_transaction_serializes_with_normal_event_write(client, monkeypatch):
+    path = await project_path(client)
+    project_id = path.rsplit("/", 1)[1]
+    flushed, release = asyncio.Event(), asyncio.Event()
+    original = events_module.store_project_event
+
+    async def pause_before_commit(db, event):
+        seq = await original(db, event)
+        if event.type == "project_cancelled":
+            flushed.set()
+            await release.wait()
+        return seq
+
+    monkeypatch.setattr(events_module, "store_project_event", pause_before_commit)
+    cancel = asyncio.create_task(client.post(path + "/cancel"))
+    concurrent_event = None
+    try:
+        await asyncio.wait_for(flushed.wait(), timeout=2)
+        concurrent_event = asyncio.create_task(event_bus.emit(events_module.Event(
+            type="concurrent_event", project_id=project_id,
+        )))
+        assert (await client.get(path)).json()["status"] == "planning"
+        assert [event["type"] for event in (await client.get(path + "/events")).json()] == ["project_created"]
+        assert not concurrent_event.done()
+    finally:
+        release.set()
+        pending = [cancel] if concurrent_event is None else [cancel, concurrent_event]
+        response, *_ = await asyncio.wait_for(asyncio.gather(*pending), timeout=3)
+    assert response.status_code == 200
+    assert [event["type"] for event in (await client.get(path + "/events")).json()] == [
+        "project_created", "task_cancelled", "project_cancelled", "concurrent_event",
+    ]
 
 
 async def test_failed_project_rerun_preserves_completed_tasks(client, isolated_project_db):
@@ -294,3 +443,51 @@ def test_documented_sqlite_url_is_relative_to_repository():
     assert url.database == str(database.BASE_DIR / "data" / "platform.db")
     memory = database.resolve_database_url("sqlite+aiosqlite:///:memory:")
     assert memory.database == ":memory:"
+
+
+@pytest.mark.parametrize(("overrides", "expected_setting"), [
+    ({"llm_api_key": "   "}, "LLM_API_KEY"),
+    ({"llm_provider": "anthropic"}, "LLM_PROVIDER"),
+    ({"llm_model": " "}, "LLM_MODEL"),
+    ({"llm_base_url": "ftp://localhost/models"}, "LLM_BASE_URL"),
+    ({"llm_base_url": "https://example.com/v1?secret=hidden"}, "LLM_BASE_URL"),
+])
+@pytest.mark.parametrize("previous_status", [ProjectStatus.PLANNING, ProjectStatus.FAILED])
+async def test_model_config_error_keeps_project_and_tasks_unchanged(
+    client, monkeypatch, overrides, expected_setting, previous_status,
+):
+    monkeypatch.setattr(registry_module, "_registry", None)
+    settings = get_settings()
+    config = {
+        "llm_provider": "openai_compatible",
+        "llm_api_key": "test-placeholder-never-use",
+        "llm_model": "test-model",
+        "llm_base_url": "https://example.com/v1",
+    }
+    for key, value in (config | overrides).items():
+        monkeypatch.setattr(settings, key, value)
+
+    path = await project_path(client)
+    project_id = path.rsplit("/", 1)[1]
+    if previous_status == ProjectStatus.FAILED:
+        async with database.async_session_factory() as db:
+            project = await db.get(Project, project_id)
+            project.status = previous_status
+            pm = await db.scalar(select(Task).where(Task.project_id == project_id))
+            pm.status = TaskStatus.FAILED
+            pm.error = "previous error"
+            pm.retry_count = 1
+            await db.commit()
+
+    before = (await client.get(path)).json()
+    events_before = (await client.get(path + "/events")).json()
+    response = await client.post(path + "/run")
+    assert response.status_code == 503
+    assert expected_setting in response.json()["detail"]
+    assert "test-placeholder-never-use" not in response.text
+    assert "secret=hidden" not in response.text
+    assert (await client.get(path)).json() == before
+    assert (await client.get(path + "/events")).json() == events_before
+    assert project_id not in app.state.project_runs
+    async with database.async_session_factory() as db:
+        assert await db.scalar(select(AgentRun)) is None

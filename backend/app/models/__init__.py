@@ -48,6 +48,11 @@ class ProjectStatus(str, enum.Enum):
     CANCELLED = "cancelled"
 
 
+ACTIVE_PROJECT_STATUSES = (
+    ProjectStatus.ARCHITECTING, ProjectStatus.CODING, ProjectStatus.TESTING, ProjectStatus.REVIEWING,
+)
+
+
 class TaskStatus(str, enum.Enum):
     PENDING = "pending"
     RUNNING = "running"

@@ -22,6 +22,8 @@ make dev                    # 启动后端(8000) + 前端(5173)
 
 打开 http://localhost:5173 ，创建项目并输入需求。在详情页点击「运行 Agent」，通过任务和实时事件查看进度。任务执行后点击「刷新文件」查看成果。
 
+启动 Agent 前，后端检查 `LLM_PROVIDER`、`LLM_API_KEY`、`LLM_MODEL` 和 `LLM_BASE_URL`。配置有误时，页面会给出修改提示，原项目状态和任务保持不变。修正 `.env` 并重启后端，再点击运行。此检查不会发起模型请求；密钥是否有效、供应商是否提供该模型，需要实际调用确认。
+
 ## 🐳 Docker Compose 部署
 
 ```bash
@@ -31,6 +33,8 @@ docker compose up --build   # backend + frontend + postgres + redis
 打开 http://localhost/（nginx 托管前端并反代后端 API/WebSocket）。
 
 编排任务和 WebSocket 订阅由单个后端进程管理。后端异常退出后，重启会把中断的项目标为失败。点击「重新运行」可保留已成功的任务，并继续执行未完成的任务。
+
+Test Agent 使用 uv 为每次测试创建临时 Python 环境，在其中安装 pytest 和生成项目的 `requirements.txt`，结束后删除该环境。首次解析依赖需要可用的包索引或已缓存的包。测试依然有宿主进程的文件系统与网络权限，演示仅向可信用户开放。
 
 ## 📚 文档
 
@@ -46,5 +50,14 @@ docker compose up --build   # backend + frontend + postgres + redis
 ## 🧪 测试
 
 ```bash
-cd backend && uv run pytest -v
+cd backend
+uv sync --frozen
+uv run --no-sync pytest -q -rs
+cd ../frontend
+npm ci
+npm run build
+npx playwright install chromium --only-shell
+npm run test:e2e
 ```
+
+Chromium 用例启动临时 SQLite、FastAPI 和 Vite，通过模型替身验证成果交付、断线取消和重启恢复。可设置 `MADP_E2E_EVIDENCE_DIR` 保存截图和后端日志。默认 pytest 跳过真实模型冒烟测试，只有另行授权后才使用 `MADP_REAL_MODEL_SMOKE=1` 并传入临时的 `MADP_SMOKE_BASE_URL`、`MADP_SMOKE_API_KEY`、`MADP_SMOKE_MODEL`。

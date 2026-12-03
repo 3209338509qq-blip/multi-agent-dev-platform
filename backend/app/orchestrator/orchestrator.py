@@ -29,7 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.agents import AgentContext, AgentResult, BaseAgent
 import app.database as _db_module  # 用模块引用确保 patch 可见
 from app.models import (
-    AgentRole, AgentRun, Project, ProjectStatus, RunStatus,
+    ACTIVE_PROJECT_STATUSES, AgentRole, AgentRun, Project, ProjectStatus, RunStatus,
     Task, TaskDependency, TaskStatus, uuid_str,
 )
 from app.orchestrator.scheduler import Scheduler
@@ -393,7 +393,19 @@ class Orchestrator:
             event_type = PROJECT_COMPLETED
 
         now = datetime.now(timezone.utc)
-        async with _db_module.async_session_factory() as db:
+        async with self._event_bus.transaction() as (db, events):
+            updated = await db.scalar(
+                update(Project).where(
+                    Project.id == self._project_id,
+                    Project.status.in_((ProjectStatus.PLANNING, *ACTIVE_PROJECT_STATUSES)),
+                ).values(status=status, updated_at=now).returning(Project.id)
+            )
+            if updated is None:
+                project = await db.get(Project, self._project_id)
+                if project is None:
+                    raise ValueError(f"project {self._project_id} does not exist")
+                return project.status
+
             unfinished = await db.execute(
                 update(Task).where(
                     Task.project_id == self._project_id,
@@ -414,23 +426,20 @@ class Orchestrator:
                     error=failure,
                 )
             )
-            await db.execute(
-                update(Project).where(Project.id == self._project_id).values(status=status, updated_at=now)
-            )
-            await db.commit()
-
-        for task_id in unfinished_ids:
-            await self._event_bus.emit(BusEvent(
-                type=TASK_CANCELLED if cancelled else TASK_BLOCKED,
+            events.extend(BusEvent(
+                type=TASK_CANCELLED if cancelled else TASK_BLOCKED, ts=now,
                 project_id=self._project_id, task_id=task_id,
+            ) for task_id in unfinished_ids)
+            payload = {"final_status": status.value}
+            if failure is not None:
+                payload["reason"] = failure
+            events.append(BusEvent(
+                type=event_type, project_id=self._project_id, ts=now, payload=payload,
             ))
-        payload = {"final_status": status.value}
-        if failure is not None:
-            payload["reason"] = failure
-        await self._event_bus.emit(BusEvent(
-            type=event_type, project_id=self._project_id, payload=payload,
-        ))
-        self._memory.set_project_memory(self._project_id, "final_status", status.value)
+        try:
+            self._memory.set_project_memory(self._project_id, "final_status", status.value)
+        except OSError:
+            logger.exception("Could not write final status to workspace for %s", self._project_id)
         return status
 
     async def _create_downstream_tasks(self, pm_task_id: str, pm_output: dict) -> None:

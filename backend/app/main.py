@@ -9,7 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app import __version__
 from app.config import get_settings
 from app.database import init_db
-from app.services.event_bus import event_bus, store_project_event
+from app.services.event_bus import event_bus
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 logger = logging.getLogger("madp")
@@ -21,25 +21,16 @@ settings = get_settings()
 async def lifespan(app: FastAPI):
     """应用生命周期：建表，恢复中断的运行，注入事件持久化回调。"""
     await init_db()
-    await recover_interrupted_project_runs()
-
-    # 注入事件持久化回调
-    async def persist_event(event):
-        from app.database import async_session_factory
-        async with async_session_factory() as db:
-            seq = await store_project_event(db, event)
-            await db.commit()
-            return seq
-
     app.state.project_run_lock = asyncio.Lock()
     app.state.project_runs = {}
-    event_bus.set_persist_fn(persist_event)
-    logger.info("Platform started (v%s, sandbox=%s)", __version__, settings.sandbox_backend)
+    event_bus.set_persistence(True)
     try:
+        await recover_interrupted_project_runs()
+        logger.info("Platform started (v%s, sandbox=%s)", __version__, settings.sandbox_backend)
         yield
     finally:
         await shutdown_project_runs(app)
-        event_bus.set_persist_fn(None)
+        event_bus.set_persistence(False)
         logger.info("Platform shutting down")
 
 

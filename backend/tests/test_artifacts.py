@@ -108,3 +108,17 @@ async def test_limits(client, monkeypatch):
     monkeypatch.setattr(artifacts, "MAX_TOTAL_BYTES", 100)
     monkeypatch.setattr(artifacts, "MAX_FILES", 0)
     assert (await c.get(url)).status_code == 413
+
+
+async def test_configured_workspace_alias_accepts_its_own_stored_path(client, tmp_path, monkeypatch):
+    c, url, root, factory = client
+    alias = tmp_path / "workspace-alias"
+    alias.symlink_to(root.parent.parent, target_is_directory=True)
+    monkeypatch.setattr(projects, "_get_settings", lambda: Settings(workspace_root=str(alias)))
+    async with factory() as db:
+        project = await db.get(Project, root.name)
+        project.workspace_path = str(alias / "projects" / root.name)
+        await db.commit()
+    (root / "成果.txt").write_text("中文", encoding="utf-8")
+    assert (await c.get(url)).json() == {"files": [{"path": "成果.txt", "size": 6}]}
+    assert (await c.get(url + "/file", params={"path": "成果.txt"})).json()["content"] == "中文"

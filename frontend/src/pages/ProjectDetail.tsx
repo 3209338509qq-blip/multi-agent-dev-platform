@@ -147,9 +147,9 @@ export default function ProjectDetail({ projectId, onBack }: { projectId: string
         {/* 实时事件日志 (2/5) */}
         <section className="lg:col-span-2 rounded-xl border border-slate-800 bg-slate-900 p-4">
           <h2 className="font-semibold mb-3 text-sm">实时事件 <span className="text-xs text-slate-500">({events.length})</span></h2>
-          <div ref={logRef} className="h-96 overflow-y-auto space-y-0.5 font-mono text-xs">
+          <div ref={logRef} role="log" aria-label="实时事件" className="h-96 overflow-y-auto space-y-0.5 font-mono text-xs">
             {events.map(e => (
-              <div key={e.seq} className="flex gap-2 py-0.5 hover:bg-slate-800/50 px-1 rounded">
+              <div key={e.seq} data-event-seq={e.seq} className="flex gap-2 py-0.5 hover:bg-slate-800/50 px-1 rounded">
                 <span className="text-slate-600 shrink-0 w-14">{new Date(e.ts).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</span>
                 <span className={(e.type.includes("fail") ? "text-red-400" : e.type.includes("complete") ? "text-emerald-400" : e.type.includes("start") ? "text-blue-400" : "text-slate-300") + " truncate"}>{e.type}</span>
               </div>

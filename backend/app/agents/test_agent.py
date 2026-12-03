@@ -7,6 +7,7 @@ import os
 import signal
 from contextlib import suppress
 from pathlib import Path
+from shutil import which
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
@@ -34,12 +35,14 @@ def test_source_syntax():
 '''
 
 
-async def _run_command(args: list[str], cwd: Path, timeout: float = 120) -> tuple[int, str]:
+async def _run_command(
+    args: list[str], cwd: Path, timeout: float = 120, *, env: dict[str, str] | None = None,
+) -> tuple[int, str]:
     """不阻塞事件循环；超时或取消时回收子进程。"""
     separate_process_group = os.name == "posix"
     process = await asyncio.create_subprocess_exec(
         *args, cwd=str(cwd), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
-        start_new_session=separate_process_group,
+        start_new_session=separate_process_group, env=env,
     )
     try:
         stdout, _ = await asyncio.wait_for(process.communicate(), timeout=timeout)
@@ -64,18 +67,41 @@ class TestAgent(BaseAgent):
                 return AgentResult(status=TaskStatus.FAILED, error="后端代码目录不存在")
 
             tests_dir = backend_dir / "tests"
-            test_files = list(tests_dir.rglob("test_*.py")) if tests_dir.exists() else []
-            smoke_only = not test_files
-            if smoke_only:
-                tests_dir.mkdir(parents=True, exist_ok=True)
-                (tests_dir / "test_smoke.py").write_text(SMOKE_TEST, encoding="utf-8")
+            old_smoke = tests_dir / "test_smoke.py"
+            ignore = []
+            if old_smoke.is_file() and old_smoke.read_bytes() == SMOKE_TEST.encode("utf-8"):
+                # 之前的版本会把诊断文件留在工作区，重跑时仍不能算作业务测试。
+                ignore.append(f"--ignore={old_smoke}")
+            smoke_only = not any(
+                file != old_smoke or not ignore
+                for pattern in ("test_*.py", "*_test.py") for file in tests_dir.rglob(pattern)
+            )
 
-            venv_python = backend_dir / ".venv" / "bin" / "python"
-            python_cmd = str(venv_python) if venv_python.exists() else sys.executable
-            req_file = backend_dir / "requirements.txt"
-            if req_file.exists():
+            uv = which("uv")
+            if uv is None:
+                return AgentResult(status=TaskStatus.FAILED, error="未找到 uv，无法创建项目测试环境")
+
+            with tempfile.TemporaryDirectory(prefix="madp-pytest-") as temp_dir:
+                venv = Path(temp_dir) / "venv"
                 code, output = await _run_command(
-                    [python_cmd, "-m", "pip", "install", "-r", str(req_file), "-q"], backend_dir,
+                    [uv, "--no-config", "venv", "--no-project", "--no-python-downloads",
+                     "--python", sys.executable, str(venv)],
+                    backend_dir,
+                )
+                if code != 0:
+                    return AgentResult(
+                        status=TaskStatus.FAILED, error="无法创建项目测试环境",
+                        output_data={"output": output[-4000:], "exit_code": code, "phase": "environment"},
+                    )
+
+                scripts = venv / ("Scripts" if os.name == "nt" else "bin")
+                python_cmd = str(scripts / ("python.exe" if os.name == "nt" else "python"))
+                install = [uv, "--no-config", "pip", "install", "--python", python_cmd, "pytest"]
+                req_file = backend_dir / "requirements.txt"
+                if req_file.exists():
+                    install.extend(["-r", str(req_file)])
+                code, output = await _run_command(
+                    install, backend_dir,
                 )
                 if code != 0:
                     return AgentResult(
@@ -83,11 +109,24 @@ class TestAgent(BaseAgent):
                         output_data={"output": output[-4000:], "exit_code": code, "phase": "install"},
                     )
 
-            with tempfile.TemporaryDirectory(prefix="madp-pytest-") as temp_dir:
                 report_path = Path(temp_dir) / "report.xml"
+                target = tests_dir
+                if smoke_only:
+                    target = Path(temp_dir) / "test_smoke.py"
+                    target.write_text(
+                        SMOKE_TEST.replace("Path(__file__).resolve().parent.parent", "Path.cwd()"),
+                        encoding="utf-8",
+                    )
+                env = {
+                    **os.environ,
+                    "PATH": os.pathsep.join([str(scripts), os.environ.get("PATH", "")]),
+                    "VIRTUAL_ENV": str(venv),
+                }
+                env.pop("PYTHONPATH", None)
+                env.pop("PYTHONHOME", None)
                 code, output = await _run_command(
-                    [python_cmd, "-m", "pytest", str(tests_dir), "-v", "--tb=short",
-                     f"--junitxml={report_path}"], backend_dir,
+                    [python_cmd, "-m", "pytest", str(target), *ignore, "-v", "--tb=short",
+                     f"--junitxml={report_path}"], backend_dir, env=env,
                 )
                 counts = {"passed": 0, "failed": 0, "skipped": 0, "total": 0}
                 report_valid = report_path.is_file()
@@ -105,10 +144,13 @@ class TestAgent(BaseAgent):
                     except ET.ParseError:
                         report_valid = False
 
-            success = code == 0 and report_valid and counts["passed"] > 0 and counts["failed"] == 0
+            success = not smoke_only and code == 0 and report_valid and counts["passed"] > 0 and counts["failed"] == 0
+            error = f"测试未通过（退出码 {code}，通过 {counts['passed']}，失败 {counts['failed']}）"
+            if smoke_only:
+                error = "未找到项目测试，仅执行了基础检查"
             return AgentResult(
                 status=TaskStatus.SUCCESS if success else TaskStatus.FAILED,
-                error=None if success else f"测试未通过（退出码 {code}，通过 {counts['passed']}，失败 {counts['failed']}）",
+                error=None if success else error,
                 output_data={**counts, "output": output[-4000:], "exit_code": code,
                              "smoke_only": smoke_only, "report_valid": report_valid},
             )

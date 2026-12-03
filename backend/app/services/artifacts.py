@@ -25,10 +25,11 @@ def allowed(parts):
 def project_root(workspace_root: str, project_id: str, workspace_path: str):
     if not re.fullmatch(r"[A-Za-z0-9_-]+", project_id):
         raise HTTPException(403, "Invalid project workspace")
-    base = Path(workspace_root).resolve()
-    expected = base / "projects" / project_id
+    configured = Path(os.path.abspath(workspace_root))
+    base = configured.resolve()
+    relative = Path("projects") / project_id
     # The DB is not authority to expose arbitrary host paths.
-    if Path(os.path.abspath(workspace_path)) != expected:
+    if Path(os.path.abspath(workspace_path)) not in (configured / relative, base / relative):
         raise HTTPException(403, "Project workspace is outside configured location")
     fds = []
     try:

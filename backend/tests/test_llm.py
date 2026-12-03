@@ -1,11 +1,10 @@
 """LLM Provider 测试：FakeProvider 单测 + OpenAICompatProvider mock 测试 + 真机 smoke test.
 
-真机 smoke test 读取旧项目 .env 的 MiMo 凭据（密钥不打印）。
+真实模型冒烟测试需要显式启用并注入临时环境变量。
 """
 import json
 import os
 import pytest
-from pathlib import Path
 
 from app.llm import ChatMessage, LLMResponse, SchemaValidationError
 from app.llm.fake import FakeProvider
@@ -116,37 +115,15 @@ class TestOpenAICompatProvider:
 
 # ---------- 真机 smoke test（MiMo） ----------
 
-OLD_PROJECT_ENV = Path("/home/xinlei/桌面/deepseek harness/ai-learning-assistant/.env")
-
-
-def _load_mimo_credentials() -> tuple[str, str, str] | None:
-    """从旧项目 .env 读取 MiMo 凭据（不打印密钥值）。"""
-    if not OLD_PROJECT_ENV.exists():
-        return None
-    creds = {}
-    for line in OLD_PROJECT_ENV.read_text().splitlines():
-        if "=" in line and not line.startswith("#"):
-            k, _, v = line.partition("=")
-            creds[k.strip()] = v.strip()
-    base_url = creds.get("AI_BASE_URL", "")
-    api_key = creds.get("AI_API_KEY", "")
-    model = creds.get("AI_CHAT_MODEL", "")
-    if not all([base_url, api_key, model]):
-        return None
-    return base_url, api_key, model
-
-
 @pytest.mark.asyncio
-@pytest.mark.skipif(not OLD_PROJECT_ENV.exists(), reason="旧项目 .env 不存在")
+@pytest.mark.skipif(os.environ.get("MADP_REAL_MODEL_SMOKE") != "1", reason="真实模型冒烟测试默认关闭")
 async def test_mimo_smoke():
-    """真机 smoke test：调用 MiMo API，验证连接与响应格式。
-    
-    此测试使用真实 API key，只验证基本连通性，不测试具体推理能力。
-    """
-    creds = _load_mimo_credentials()
-    if not creds:
-        pytest.skip("无法读取 MiMo 凭据")
-    base_url, api_key, model = creds
+    """仅通过显式环境变量接收临时凭据。"""
+    base_url = os.environ.get("MADP_SMOKE_BASE_URL")
+    api_key = os.environ.get("MADP_SMOKE_API_KEY")
+    model = os.environ.get("MADP_SMOKE_MODEL")
+    if not all([base_url, api_key, model]):
+        pytest.skip("缺少显式传入的临时模型配置")
 
     provider = OpenAICompatProvider(base_url=base_url, api_key=api_key, model=model, timeout=30.0)
     try:

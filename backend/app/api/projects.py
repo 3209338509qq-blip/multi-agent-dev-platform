@@ -16,12 +16,12 @@ from sqlalchemy.orm import selectinload
 from app import database
 from app.database import get_db
 from app.models import (
-    AgentRole, AgentRun, Project, ProjectStatus, RunStatus, Task, TaskStatus,
+    ACTIVE_PROJECT_STATUSES, AgentRole, AgentRun, Project, ProjectStatus, RunStatus, Task, TaskStatus,
 )
 from app.schemas import (
     EventOut, ProjectCreate, ProjectDetailOut, ProjectOut, TaskOut,
 )
-from app.services.event_bus import EventBus, Event as BusEvent, read_project_events, store_project_event
+from app.services.event_bus import EventBus, Event as BusEvent, EventCommitError, read_project_events
 from app.services.event_types import PROJECT_CANCELLED, PROJECT_CREATED, PROJECT_FAILED, TASK_CANCELLED
 from app.services.memory import MemoryService
 from app.orchestrator import Orchestrator
@@ -189,7 +189,7 @@ async def _artifacts(project_id, db, mode, path=""):
 @router.post("/{project_id}/run")
 async def run_project(project_id: str, request: Request):
     """原子领取运行资格，再启动后台任务。"""
-    from app.agents.registry import get_registry
+    from app.agents.registry import ModelConfigurationError, get_registry
 
     settings = _get_settings()
     async with request.app.state.project_run_lock:
@@ -211,6 +211,13 @@ async def run_project(project_id: str, request: Request):
                     raise HTTPException(404, "Project not found")
                 raise HTTPException(409, f"Project status is {project.status.value}, cannot run")
 
+            # 先检查配置，再重置任务。配置错误会回滚原子领取，不会排队或消耗模型额度。
+            try:
+                registry = get_registry()
+            except ModelConfigurationError as exc:
+                await db.rollback()
+                raise HTTPException(503, str(exc)) from exc
+
             # 重跑保留成功产物，重新排队失败、阻塞或上次未跑完的任务。
             await db.execute(
                 update(Task).where(
@@ -226,7 +233,7 @@ async def run_project(project_id: str, request: Request):
                 ).values(status=RunStatus.FAILED, finished_at=now, error="previous run interrupted")
             )
             orch = Orchestrator(
-                project_id, get_registry(), _get_event_bus(), MemoryService(settings.workspace_root), settings,
+                project_id, registry, _get_event_bus(), MemoryService(settings.workspace_root), settings,
             )
             await db.commit()
 
@@ -243,19 +250,29 @@ async def cancel_project(project_id: str, request: Request):
             orch, task = running
             await orch.cancel()
         else:
-            await _cancel_unstarted_project(project_id)
+            try:
+                await _cancel_inactive_project(project_id)
+            except EventCommitError as exc:
+                logger.exception("Could not commit cancellation for %s", project_id)
+                raise HTTPException(503, "Cancellation could not be saved; retry") from exc
 
-    if running and await asyncio.shield(task) != ProjectStatus.CANCELLED:
-        raise HTTPException(409, "Project run has already finished")
+    if running:
+        status = await asyncio.shield(task)
+        if status is None:
+            raise HTTPException(503, "Cancellation could not be saved; retry")
+        if status != ProjectStatus.CANCELLED:
+            raise HTTPException(409, "Project run has already finished")
     return {"status": "cancelled", "project_id": project_id}
 
 
-async def _cancel_unstarted_project(project_id: str) -> None:
-    async with database.async_session_factory() as db:
+async def _cancel_inactive_project(project_id: str) -> None:
+    # 运行锁下没有 Worker。允许重试上次 Worker 已退出但未提交的取消。
+    async with _get_event_bus().transaction() as (db, events):
         now = datetime.now(timezone.utc)
         result = await db.execute(
             update(Project).where(
-                Project.id == project_id, Project.status == ProjectStatus.PLANNING,
+                Project.id == project_id,
+                Project.status.in_((ProjectStatus.PLANNING, *ACTIVE_PROJECT_STATUSES)),
             ).values(status=ProjectStatus.CANCELLED, updated_at=now).returning(Project.id)
         )
         if result.scalar_one_or_none() is None:
@@ -268,30 +285,30 @@ async def _cancel_unstarted_project(project_id: str) -> None:
 
         result = await db.execute(
             update(Task).where(
-                Task.project_id == project_id, Task.status == TaskStatus.PENDING,
+                Task.project_id == project_id,
+                Task.status.in_([TaskStatus.PENDING, TaskStatus.RUNNING, TaskStatus.RETRYING]),
             ).values(status=TaskStatus.CANCELLED, finished_at=now).returning(Task.id)
         )
-        cancelled_ids = list(result.scalars())
-        await db.commit()
-
-    event_bus = _get_event_bus()
-    for task_id in cancelled_ids:
-        await event_bus.emit(BusEvent(type=TASK_CANCELLED, project_id=project_id, task_id=task_id))
-    await event_bus.emit(BusEvent(
-        type=PROJECT_CANCELLED, project_id=project_id, payload={"final_status": ProjectStatus.CANCELLED.value},
-    ))
+        events.extend(BusEvent(type=TASK_CANCELLED, project_id=project_id, task_id=task_id, ts=now)
+                      for task_id in result.scalars())
+        await db.execute(
+            update(AgentRun).where(AgentRun.project_id == project_id, AgentRun.status == RunStatus.RUNNING)
+            .values(status=RunStatus.CANCELLED, finished_at=now)
+        )
+        events.append(BusEvent(
+            type=PROJECT_CANCELLED, project_id=project_id, ts=now,
+            payload={"final_status": ProjectStatus.CANCELLED.value},
+        ))
 
 
 async def recover_interrupted_project_runs() -> None:
     """单后端进程启动时，将上次中断的运行标为可重跑。"""
     now = datetime.now(timezone.utc)
     reason = "previous run interrupted by backend restart"
-    async with database.async_session_factory() as db:
+    async with _get_event_bus().transaction() as (db, events):
         result = await db.scalars(
-            update(Project).where(Project.status.in_([
-                ProjectStatus.ARCHITECTING, ProjectStatus.CODING,
-                ProjectStatus.TESTING, ProjectStatus.REVIEWING,
-            ])).values(status=ProjectStatus.FAILED, updated_at=now).returning(Project.id)
+            update(Project).where(Project.status.in_(ACTIVE_PROJECT_STATUSES))
+            .values(status=ProjectStatus.FAILED, updated_at=now).returning(Project.id)
         )
         project_ids = list(result)
         if not project_ids:
@@ -312,12 +329,10 @@ async def recover_interrupted_project_runs() -> None:
             .values(status=RunStatus.FAILED, error=reason, finished_at=now)
         )
         # 与状态变更同一次提交，重启后 REST 和 WebSocket 可以回放。
-        for project_id in project_ids:
-            await store_project_event(db, BusEvent(
-                type=PROJECT_FAILED, project_id=project_id, ts=now,
-                payload={"final_status": ProjectStatus.FAILED.value, "reason": reason},
-            ))
-        await db.commit()
+        events.extend(BusEvent(
+            type=PROJECT_FAILED, project_id=project_id, ts=now,
+            payload={"final_status": ProjectStatus.FAILED.value, "reason": reason},
+        ) for project_id in project_ids)
     logger.warning("Recovered %d interrupted project runs", len(project_ids))
 
 
@@ -340,13 +355,13 @@ def _generate_id() -> str:
     return uuid4().hex
 
 
-async def _run_orchestrator(orch: Orchestrator, project_id: str, runs: dict) -> ProjectStatus:
+async def _run_orchestrator(orch: Orchestrator, project_id: str, runs: dict) -> ProjectStatus | None:
     try:
         result = await orch.run()
         logger.info("Project %s finished: %s", project_id, result.value)
         return result
     except Exception:
         logger.exception("Orchestrator failed for project %s", project_id)
-        raise
+        return None
     finally:
         runs.pop(project_id, None)
