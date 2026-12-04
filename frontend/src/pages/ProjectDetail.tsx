@@ -52,7 +52,7 @@ export default function ProjectDetail({ projectId, onBack }: { projectId: string
   }, [projectId, load]);
 
   useEffect(() => {
-    logRef.current?.scrollTo({ top: logRef.current.scrollHeight, behavior: "smooth" });
+    logRef.current?.scrollTo({ top: logRef.current.scrollHeight });
   }, [events]);
 
   const handleAction = async (action: "run" | "cancel") => {

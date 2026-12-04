@@ -70,8 +70,8 @@ export default function ProjectList({ onOpen }: { onOpen: (id: string) => void }
         </form>
       )}
 
-      <section className="panel project-list" aria-label="项目">
-        {projects.length === 0 && <p className="empty">暂无项目</p>}
+      <section className="project-list" aria-label="项目">
+        {projects.length === 0 && <p className="panel empty">暂无项目</p>}
         {projects.map(p => (
           <button key={p.id} onClick={() => onOpen(p.id)} className="project-row">
             <span className="project-glyph" aria-hidden="true">▤</span>

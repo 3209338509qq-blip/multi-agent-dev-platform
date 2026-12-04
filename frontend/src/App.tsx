@@ -32,8 +32,7 @@ export default function App() {
   });
 
   useEffect(() => {
-    if (theme === "system") delete document.documentElement.dataset.theme;
-    else document.documentElement.dataset.theme = theme;
+    document.documentElement.dataset.theme = theme;
     try { localStorage.setItem("madp-theme", theme); } catch { /* storage is optional */ }
   }, [theme]);
   return (
