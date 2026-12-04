@@ -6,10 +6,9 @@
 from __future__ import annotations
 import json
 import logging
-from pathlib import Path
-from typing import Any
 
 from app.agents import AgentContext, AgentResult, BaseAgent
+from app.agents.generated_files import write_generated_files
 from app.llm import ChatMessage, LLMProvider
 from app.models import AgentRole, TaskStatus
 
@@ -44,6 +43,7 @@ BACKEND_SYSTEM_PROMPT = """你是一个资深后端工程师（Backend Agent）�
 
 class BackendAgent(BaseAgent):
     role = AgentRole.BACKEND
+    supports_skills = True
 
     def __init__(self, llm: LLMProvider) -> None:
         self._llm = llm
@@ -57,7 +57,7 @@ class BackendAgent(BaseAgent):
                 if field in arch_data
             }
             messages = [
-                ChatMessage(role="system", content=BACKEND_SYSTEM_PROMPT),
+                self.system_message(ctx, BACKEND_SYSTEM_PROMPT),
                 ChatMessage(role="user", content=(
                     f"项目名称：{arch_data.get('project_name', 'unknown')}\n"
                     f"用户需求：{arch_data.get('requirement', '')}\n"
@@ -73,16 +73,7 @@ class BackendAgent(BaseAgent):
 
             result = await self._llm.generate_json(messages, schema=schema, max_tokens=24000)
 
-            # 写入文件到工作区
-            ws = Path(ctx.workspace_path) / "src" / "backend"
-            ws.mkdir(parents=True, exist_ok=True)
-            files_written = []
-            for f in result.get("files", []):
-                fpath = ws / f["path"]
-                fpath.parent.mkdir(parents=True, exist_ok=True)
-                fpath.write_text(f["content"], encoding="utf-8")
-                files_written.append(f["path"])
-                logger.info("Wrote %s", fpath)
+            files_written = write_generated_files(ctx, result.get("files"))
 
             return AgentResult(
                 status=TaskStatus.SUCCESS,

@@ -54,7 +54,7 @@ export default function App() {
         </div>
       </header>
       <main className="workspace">
-        {page.type === "home" && <ProjectList onOpen={(id) => navigate({ type: "project", id })} />}
+        {page.type === "home" && <ProjectList supportsSkills={!demo} onOpen={(id) => navigate({ type: "project", id })} />}
         {page.type === "project" && <ProjectDetail key={page.id} projectId={page.id} onBack={() => navigate({ type: "home" })} />}
       </main>
     </div>

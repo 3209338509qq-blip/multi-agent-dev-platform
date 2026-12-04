@@ -167,10 +167,16 @@ test("integrated demo with FastAPI, SQLite, Vite and Chromium", { timeout: 90000
     await page.goto(base);
     await page.getByRole("button", { name: /新建项目/ }).click();
     await page.getByPlaceholder("项目名称").fill("成果交付验收");
+    const planSkill = page.getByRole("checkbox", { name: /验收驱动的计划/ });
+    const webSkill = page.getByRole("checkbox", { name: /Web 应用可测性/ });
+    await planSkill.waitFor();
+    assert(await webSkill.isChecked());
+    await planSkill.uncheck();
     await page.getByPlaceholder("描述你的软件需求...").fill("验收中文成果生成");
     const created = page.waitForResponse((r) => r.url().endsWith("/api/projects") && r.request().method() === "POST");
     await page.getByRole("button", { name: "创建项目", exact: true }).click();
-    const { id, status } = await json(await created, 201);
+    const { id, status, config } = await json(await created, 201);
+    assert.deepEqual(config.skill_ids, ["webapp-testing", "verification-before-completion"]);
     assert.equal(status, "planning");
     assert.deepEqual(await json(await page.request.get(projectAPI(id) + "/artifacts")), { files: [] });
     await page.getByText("暂无可用成果文件", { exact: true }).waitFor();
@@ -179,6 +185,8 @@ test("integrated demo with FastAPI, SQLite, Vite and Chromium", { timeout: 90000
     await page.getByText("7/7 已完成", { exact: true }).waitFor();
     await page.getByText("project_completed", { exact: true }).waitFor();
     assert.equal(byRole(await getProject(page, id), "test").output_data.passed, 1);
+    assert.equal(await page.getByText("技能 · webapp-testing", { exact: true }).count(), 2);
+    assert.equal(await page.getByText("技能 · acceptance-plan", { exact: true }).count(), 0);
 
     await page.getByRole("button", { name: "刷新文件" }).click();
     await page.getByRole("button", { name: /raw\.bin/ }).click();
@@ -213,6 +221,23 @@ test("integrated demo with FastAPI, SQLite, Vite and Chromium", { timeout: 90000
     assert.deepEqual(archived, expected);
     s.diagnostic("ZIP entries verified byte-for-byte: " + Object.keys(archived).join(", "));
     await evidence(page, "01-delivery.png");
+  });
+
+  await t.test("failed generated tests keep diagnostics and block Git", async (s) => {
+    const page = await openPage();
+    s.after(() => page.context().close());
+    const { id } = await createProject(page, "失败诊断验收", "验收断言失败与配置");
+    await page.goto(projectURL(base, id));
+    await page.getByRole("button", { name: "运行 Agent" }).click();
+    await page.getByText("project_failed", { exact: true }).waitFor();
+    await page.getByText("查看测试诊断", { exact: true }).click();
+    await page.locator(".task-diagnostic pre").getByText(/fixture assertion failed/).waitFor();
+    const project = await getProject(page, id);
+    assert.equal(byRole(project, "test").output_data.failed, 1);
+    assert.equal(byRole(project, "review").status, "blocked");
+    assert.equal(byRole(project, "git").status, "blocked");
+    await page.evaluate(() => scrollTo(0, 0));
+    await evidence(page, "04-failed-diagnostics.png");
   });
 
   await t.test("concurrent run, cancel offline, and replay 2 pages without gaps or duplicates", async (s) => {

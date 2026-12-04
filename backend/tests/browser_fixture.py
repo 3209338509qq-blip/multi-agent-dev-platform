@@ -70,7 +70,13 @@ class CheckedBackend(BackendAgent):
                 (state / f"stopped-{ctx.project_id}").touch()
         result = await super().run(ctx)
         if result.status == TaskStatus.SUCCESS:
-            (Path(ctx.workspace_path) / "src/backend/raw.bin").write_bytes(b"\x00\xff\x10")
+            source = Path(ctx.workspace_path) / "src/backend"
+            (source / "raw.bin").write_bytes(b"\x00\xff\x10")
+            if "断言失败" in ctx.input_data["requirement"]:
+                (source / "tests/test_demo.py").write_text(
+                    'def test_delivery():\n    assert False, "fixture assertion failed"\n',
+                    encoding="utf-8",
+                )
         return result
 
 

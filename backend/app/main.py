@@ -51,8 +51,10 @@ app.add_middleware(
 
 # 挂载 API 路由
 from app.api.projects import recover_interrupted_project_runs, router as projects_router, shutdown_project_runs
+from app.api.skills import router as skills_router
 from app.api.websocket import router as ws_router
 app.include_router(projects_router)
+app.include_router(skills_router)
 app.include_router(ws_router)
 
 

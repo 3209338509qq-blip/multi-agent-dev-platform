@@ -78,6 +78,13 @@ export default function ProjectDetail({ projectId, onBack }: { projectId: string
   }
 
   const tasks = project.tasks || [];
+  const activeSkills = new Map<string, string[]>();
+  for (const event of events) {
+    const ids = event.payload?.skill_ids;
+    if (event.type === "agent_started" && event.task_id && Array.isArray(ids)) {
+      activeSkills.set(event.task_id, ids.filter((id): id is string => typeof id === "string"));
+    }
+  }
   const doneCount = tasks.filter(t => t.status === "success").length;
   const percent = tasks.length ? Math.round(doneCount / tasks.length * 100) : 0;
 
@@ -114,13 +121,22 @@ export default function ProjectDetail({ projectId, onBack }: { projectId: string
           <ul className="task-list">
             {tasks.map(t => {
               const role = ROLES[t.agent_role] ?? {name: t.agent_role, code: "··"};
+              const skills = activeSkills.get(t.id) ?? [];
+              const diagnostic = t.agent_role === "test" ? t.output_data?.output : undefined;
               return (
                 <li key={t.id} className="task-row">
                   <span className="role-mark" aria-hidden="true">{role.code}</span>
                   <div className="task-copy">
                     <strong>{role.name}</strong>
                     <small>{t.title} · {t.dependency_ids.length ? t.dependency_ids.length + " 个依赖" : "入口任务"}</small>
+                    {skills.length > 0 && <small className="task-skills">技能 · {skills.join(" · ")}</small>}
                     {t.error && <p className="task-error">{t.error}</p>}
+                    {t.error && typeof diagnostic === "string" && diagnostic && (
+                      <details className="task-diagnostic">
+                        <summary>查看测试诊断</summary>
+                        <pre>{diagnostic}</pre>
+                      </details>
+                    )}
                   </div>
                   <span className="status-pill" data-status={t.status}>{TASK_STATUS[t.status] ?? t.status}</span>
                   {t.retry_count > 0 && <small className="subtle">×{t.retry_count}</small>}

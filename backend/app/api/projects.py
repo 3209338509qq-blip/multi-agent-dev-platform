@@ -25,6 +25,7 @@ from app.services.event_bus import EventBus, Event as BusEvent, EventCommitError
 from app.services.event_types import PROJECT_CANCELLED, PROJECT_CREATED, PROJECT_FAILED, TASK_CANCELLED
 from app.services.memory import MemoryService
 from app.orchestrator import Orchestrator
+from app.skills import validate_skill_ids
 
 logger = logging.getLogger("madp.api.projects")
 
@@ -46,6 +47,12 @@ def _get_memory() -> MemoryService:
 
 @router.post("", response_model=ProjectOut, status_code=201)
 async def create_project(body: ProjectCreate, db: AsyncSession = Depends(get_db)):
+    if "skill_ids" in body.config:
+        try:
+            validate_skill_ids(body.config["skill_ids"])
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
     settings = _get_settings()
     project_id = _generate_id()
     workspace_path = Path(settings.workspace_root) / "projects" / project_id

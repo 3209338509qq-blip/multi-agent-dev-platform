@@ -14,6 +14,7 @@ from app.models import AgentRole, TaskStatus
 
 logger = logging.getLogger("madp.agents.review")
 SOURCE_LIMIT = 160_000
+TEST_EVIDENCE_FIELDS = ("passed", "failed", "skipped", "total", "exit_code", "report_valid", "smoke_only")
 SOURCE_SUFFIXES = {".py", ".html", ".css", ".js", ".ts", ".tsx", ".md", ".txt"}
 
 REVIEW_SYSTEM_PROMPT = """你是一个资深代码审查员（Review Agent）。审查代码质量并输出结论。
@@ -41,6 +42,7 @@ REVIEW_SYSTEM_PROMPT = """你是一个资深代码审查员（Review Agent）。
 
 class ReviewAgent(BaseAgent):
     role = AgentRole.REVIEW
+    supports_skills = True
 
     def __init__(self, llm: LLMProvider) -> None:
         self._llm = llm
@@ -75,12 +77,20 @@ class ReviewAgent(BaseAgent):
                     error="未找到源码文件",
                 )
 
-            requirement = (ctx.input_data or {}).get("requirement", "")
+            inputs = ctx.input_data or {}
+            requirement = inputs.get("requirement", "")
+            test_outputs = next((
+                parent["output_data"] or {} for parent in inputs.get("upstream_outputs", {}).values()
+                if parent["agent_role"] == AgentRole.TEST.value
+            ), {})
+            evidence = {key: test_outputs[key] for key in TEST_EVIDENCE_FIELDS if key in test_outputs}
+            evidence_text = json.dumps(evidence, ensure_ascii=False) if evidence else "缺少可核对的测试统计"
             scope = ", ".join(omitted) or "无"
             messages = [
-                ChatMessage(role="system", content=REVIEW_SYSTEM_PROMPT),
+                self.system_message(ctx, REVIEW_SYSTEM_PROMPT),
                 ChatMessage(role="user", content=(
-                    f"用户需求：{requirement}\n未读取文件：{scope}\n"
+                    f"用户需求：{requirement}\n上游 pytest 执行证据：{evidence_text}\n"
+                    f"未读取文件：{scope}\n"
                     f"请审查以下文件：\n{''.join(excerpts)}"
                 )),
             ]

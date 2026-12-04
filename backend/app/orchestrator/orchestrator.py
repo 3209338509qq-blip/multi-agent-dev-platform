@@ -38,6 +38,7 @@ from app.orchestrator.task_plan import validate_task_plan
 from app.services.event_bus import EventBus, Event as BusEvent
 from app.services.event_types import *
 from app.services.memory import MemoryService
+from app.skills import active_skills
 
 logger = logging.getLogger("madp.orchestrator")
 
@@ -200,6 +201,8 @@ class Orchestrator:
             upstream = next((parent for parent in parents if parent.agent_role == input_role), None)
             inherited = (upstream.output_data or {}) if upstream is not None else {}
 
+            config = project.config or {}
+            skills = active_skills(config.get("skill_ids"), role) if agent.supports_skills else ()
             # 构建执行上下文
             ctx = AgentContext(
                 task_id=task.id,
@@ -220,7 +223,8 @@ class Orchestrator:
                 project_memory=self._memory.get_project_memory(self._project_id),
                 agent_memory=self._memory.get_agent_memory(self._project_id, role.value),
                 task_memory=self._memory.get_task_memory(self._project_id, task.id),
-                config=project.config or {},
+                config=config,
+                skills=skills,
             )
 
             task.status = TaskStatus.RUNNING
@@ -246,7 +250,7 @@ class Orchestrator:
         await self._event_bus.emit(BusEvent(
             type=AGENT_STARTED, project_id=self._project_id,
             task_id=task_id, run_id=run_id,
-            payload={"role": role.value},
+            payload={"role": role.value, "skill_ids": [skill.name for skill in ctx.skills]},
         ))
 
         run_status = RunStatus.FAILED
@@ -340,6 +344,7 @@ class Orchestrator:
         async with _db_module.async_session_factory() as db:
             task = await db.get(Task, task_id)
             task.error = result.error
+            task.output_data = result.output_data
             retry = task.retry_count < task.max_retries
             if retry:
                 TaskStateMachine.transition(TaskStatus.FAILED, TaskStatus.RETRYING, task_id)

@@ -237,3 +237,13 @@ h2 { font-size: 15px; font-weight: 675; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition: none !important; }
 }
+
+.skill-picker { display: grid; min-width: 0; gap: 7px; margin: 5px 0; padding: 9px 12px; border: 1px solid var(--line); border-radius: 14px; }
+.skill-picker legend { padding-inline: 4px; font-size: 12px; font-weight: 650; }
+.skill-picker label { display: flex; gap: 9px; align-items: start; }
+.skill-picker input[type="checkbox"] { width: auto; accent-color: var(--accent); margin: 3px 0; }
+.skill-picker small { display: block; color: var(--muted); font-weight: 400; }
+.task-copy .task-skills { color: var(--accent); }
+.task-diagnostic { margin-top: 4px; color: var(--muted); font-size: 12px; }
+.task-diagnostic summary { cursor: pointer; }
+.task-diagnostic pre { max-height: 185px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }

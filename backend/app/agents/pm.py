@@ -50,6 +50,7 @@ PM_SYSTEM_PROMPT = """你是一个资深产品经理（PM Agent）。你的任�
 
 class PMAgent(BaseAgent):
     role = AgentRole.PM
+    supports_skills = True
 
     def __init__(self, llm: LLMProvider) -> None:
         self._llm = llm
@@ -58,7 +59,7 @@ class PMAgent(BaseAgent):
         try:
             requirement = (ctx.input_data or {}).get("requirement", ctx.description)
             messages = [
-                ChatMessage(role="system", content=PM_SYSTEM_PROMPT),
+                self.system_message(ctx, PM_SYSTEM_PROMPT),
                 ChatMessage(role="user", content=f"请分析以下软件需求：\n\n{requirement}"),
             ]
 

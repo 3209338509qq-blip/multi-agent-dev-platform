@@ -27,6 +27,14 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   return response.json();
 }
 
+export interface AgentSkill {
+  name: string; title: string; description: string; roles: string[]; source: string;
+}
+
+export function listSkills(): Promise<AgentSkill[]> {
+  return request("/skills");
+}
+
 export function listProjects(): Promise<Project[]> {
   return request("/projects");
 }
@@ -35,7 +43,7 @@ export function getProject(id: string): Promise<Project & { tasks: Task[] }> {
   return request("/projects/" + encodeURIComponent(id));
 }
 
-export function createProject(data: { name: string; requirement: string; description?: string }): Promise<Project> {
+export function createProject(data: { name: string; requirement: string; description?: string; config?: { skill_ids: string[] } }): Promise<Project> {
   return request("/projects", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) });
 }
 
