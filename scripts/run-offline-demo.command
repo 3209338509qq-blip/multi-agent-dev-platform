@@ -25,6 +25,7 @@ cleanup() {
   done
 }
 trap cleanup EXIT
+trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
@@ -42,14 +43,52 @@ if [[ ! -f "$root/frontend/dist/index.html" ]]; then
 fi
 [[ "${1:-}" != "--prepare" ]] || exit 0
 
-if curl -fsS "$platform_url/demo-health" 2>/dev/null | grep -q "madp-offline-demo" && curl -fsS "$words_url/" >/dev/null 2>&1; then
-  echo "演示已在运行：$platform_url"
-  if [[ "${MADP_NO_OPEN:-0}" != 1 ]] && command -v open >/dev/null; then open "$platform_url"; fi
+demo_ready() {
+  local options=(--noproxy 127.0.0.1 --max-time 2 -fsS)
+  curl "${options[@]}" "$platform_url/demo-health" 2>/dev/null | grep -q "madp-offline-demo" &&
+    curl "${options[@]}" "$words_url/health" 2>/dev/null | grep -q "madp-dailywords"
+}
+
+open_platform() {
+  if [[ "${MADP_NO_OPEN:-0}" != 1 ]] && command -v open >/dev/null; then
+    open "$platform_url" || printf '请在浏览器打开 %s\n' "$platform_url"
+  fi
+}
+
+if demo_ready; then
+  printf '演示已在运行：%s\n' "$platform_url"
+  open_platform
   exit 0
 fi
 
 mkdir -p "$data"
 data="$(cd -- "$data" && pwd)"
+# Keep a shared lock on this data directory while both servers belong to this launcher.
+exec 9>"$data/.launcher.lock"
+if ! "$platform_python" -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)' 2>/dev/null; then
+  echo '演示正在启动或停止，请稍候再双击。'
+  exit 1
+fi
+
+# Check before starting Uvicorn, whose lifespan opens and updates the demo database before binding.
+"$platform_python" - "$platform_port" "$words_port" <<'PYTHON'
+import socket
+import sys
+
+ports = sys.argv[1:]
+if not all(port.isascii() and port.isdigit() and 1 <= int(port) <= 65535 for port in ports):
+    raise SystemExit("演示端口必须是 1 到 65535 的整数。")
+if len({int(port) for port in ports}) != len(ports):
+    raise SystemExit("平台和词汇应用需要不同的端口。")
+for port in ports:
+    with socket.socket() as listener:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            listener.bind(("127.0.0.1", int(port)))
+        except OSError:
+            raise SystemExit(f"演示端口 {port} 已被占用，请关闭占用该端口的窗口后再启动。") from None
+PYTHON
+
 export PYTHONDONTWRITEBYTECODE=1
 DATABASE_URL="sqlite+aiosqlite:///$data/platform.db" WORKSPACE_ROOT="$data/workspace" \
   MADP_WORDS_PYTHON="$words_python" "$platform_python" -m uvicorn offline_demo:app \
@@ -59,18 +98,25 @@ DATABASE_URL="sqlite:///$data/dailywords.db" "$words_python" -m uvicorn app.main
   --app-dir "$words_backend" --host 127.0.0.1 --port "$words_port" >"$data/单词应用日志.txt" 2>&1 &
 words_pid="$!"
 
+check_children() {
+  if ! kill -0 "$platform_pid" 2>/dev/null; then
+    printf '平台服务已退出，诊断日志：%s/平台日志.txt\n' "$data"
+    return 1
+  fi
+  if ! kill -0 "$words_pid" 2>/dev/null; then
+    printf '词汇服务已退出，诊断日志：%s/单词应用日志.txt\n' "$data"
+    return 1
+  fi
+}
+
 for ((attempt = 0; attempt < 50; attempt++)); do
-  for pid in "$platform_pid" "$words_pid"; do
-    if ! kill -0 "$pid" 2>/dev/null; then
-      echo "启动失败，请查看 $data 中的日志。"
-      exit 1
-    fi
-  done
-  if curl -fsS "$platform_url/demo-health" 2>/dev/null | grep -q "madp-offline-demo" && curl -fsS "$words_url/" >/dev/null 2>&1; then
+  check_children || exit 1
+  if demo_ready; then
+    check_children || exit 1
     printf '\n多 Agent 研发平台  %s\n六级单词学习助手  %s\n\n保持本窗口开启，按 Control+C 停止。\n' "$platform_url" "$words_url"
-    if [[ "${MADP_NO_OPEN:-0}" != 1 ]] && command -v open >/dev/null; then open "$platform_url"; fi
-    wait
-    exit 0
+    open_platform
+    while check_children; do sleep 0.35; done
+    exit 1
   fi
   sleep 0.2
 done

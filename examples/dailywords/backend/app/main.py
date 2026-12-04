@@ -27,6 +27,11 @@ app.include_router(progress.router)
 app.include_router(history.router)
 app.include_router(config.router)
 
+@app.get("/health", include_in_schema=False)
+def health():
+    return {"status": "ok", "service": "madp-dailywords"}
+
+
 static_dir = Path(__file__).resolve().parent.parent / "static"
 if static_dir.is_dir():
     app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
