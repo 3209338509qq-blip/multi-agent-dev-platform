@@ -25,3 +25,8 @@ backend/data/
 # ---- 系统 ----
 .DS_Store
 Thumbs.db
+
+# ---- 离线演示运行目录 ----
+.demo-data/
+.demo-runtime/
+examples/dailywords/backend/dailywords.db*

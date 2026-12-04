@@ -15,13 +15,13 @@ frontend-install: ## npm 安装前端依赖
 dev: ## 同时启动后端(8000)与前端(5173)
 	./scripts/dev.sh
 
-test: test-backend ## 运行全部测试（前端测试 Phase 10 接入）
+test: test-backend ## 运行后端回归测试
 
 test-backend: ## 后端 pytest
 	cd backend && uv run pytest -v
 
-test-frontend: ## 前端 vitest
-	cd frontend && npm test -- --run
+test-frontend: ## 运行 Chromium 端到端测试（需先安装浏览器）
+	cd frontend && npm run test:e2e
 
 build: ## 前端生产构建
 	cd frontend && npm run build

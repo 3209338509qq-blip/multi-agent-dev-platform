@@ -6,10 +6,9 @@
 from __future__ import annotations
 import json
 import logging
-from pathlib import Path
-from typing import Any
 
 from app.agents import AgentContext, AgentResult, BaseAgent
+from app.agents.generated_files import write_generated_files
 from app.llm import ChatMessage, LLMProvider
 from app.models import AgentRole, TaskStatus
 
@@ -39,6 +38,7 @@ FRONTEND_SYSTEM_PROMPT = """你是一个资深前端工程师（Frontend Agent�
 
 class FrontendAgent(BaseAgent):
     role = AgentRole.FRONTEND
+    supports_skills = True
 
     def __init__(self, llm: LLMProvider) -> None:
         self._llm = llm
@@ -47,9 +47,11 @@ class FrontendAgent(BaseAgent):
         try:
             arch_data = ctx.input_data or {}
             messages = [
-                ChatMessage(role="system", content=FRONTEND_SYSTEM_PROMPT),
+                self.system_message(ctx, FRONTEND_SYSTEM_PROMPT),
                 ChatMessage(role="user", content=(
                     f"项目名称：{arch_data.get('project_name', 'unknown')}\n"
+                    f"用户需求：{arch_data.get('requirement', '')}\n"
+                    f"任务说明：{ctx.description}\n"
                     f"API 设计：{json.dumps(arch_data.get('api_design', []), ensure_ascii=False)}\n"
                     f"数据库模型：{json.dumps(arch_data.get('database_schema', []), ensure_ascii=False)[:2000]}\n\n"
                     f"请生成前端代码。"
@@ -59,15 +61,7 @@ class FrontendAgent(BaseAgent):
             schema = {"type": "object", "required": ["files"]}
             result = await self._llm.generate_json(messages, schema=schema, max_tokens=6000)
 
-            ws = Path(ctx.workspace_path) / "src" / "frontend"
-            ws.mkdir(parents=True, exist_ok=True)
-            files_written = []
-            for f in result.get("files", []):
-                fpath = ws / f["path"]
-                fpath.parent.mkdir(parents=True, exist_ok=True)
-                fpath.write_text(f["content"], encoding="utf-8")
-                files_written.append(f["path"])
-                logger.info("Wrote %s", fpath)
+            files_written = write_generated_files(ctx, result.get("files"))
 
             return AgentResult(
                 status=TaskStatus.SUCCESS,

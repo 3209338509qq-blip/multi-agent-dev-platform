@@ -1,0 +1,941 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>六级学习系统</title>
+  <style>
+    /* 词汇卡片与胶囊导航复用工作台的浅蓝、雾绿和叠层。 */
+    :root {
+      color-scheme: light dark;
+      --bg: light-dark(#edf3fa, #0e1521);
+      --surface: light-dark(#fff, #172434);
+      --glass: light-dark(rgb(255 255 255 / 78%), rgb(23 36 52 / 84%));
+      --soft: light-dark(#f1f6fb, #213045);
+      --fg: light-dark(#142238, #e5edf7);
+      --muted: light-dark(#50617a, #a9bad0);
+      --line: light-dark(#d8e4f0, #344960);
+      --shine: light-dark(rgb(255 255 255 / 92%), rgb(198 221 255 / 17%));
+      --blue-haze: light-dark(#d6e6fd, #253f62);
+      --mint-haze: light-dark(#d7ece5, #173b3b);
+      --shadow: light-dark(rgb(28 55 84 / 14%), rgb(0 0 0 / 38%));
+      --veil: rgb(12 23 38 / 48%);
+      --accent: light-dark(#2355b5, #9abbff);
+      --on-accent: light-dark(#fff, #112341);
+      --accent-soft: light-dark(#e5eeff, #263c61);
+      --good: light-dark(#126642, #90dfb4);
+      --good-soft: light-dark(#dff2e8, #1b3b31);
+      --warn: light-dark(#7b4e12, #f0c17f);
+      --warn-soft: light-dark(#f8ecd3, #42351f);
+      --danger: light-dark(#a52e3d, #ff9da9);
+      --danger-soft: light-dark(#fce8ec, #492936);
+      --font-body: Geist, "PingFang SC", system-ui, sans-serif;
+      --font-display: Geist, "PingFang SC", system-ui, sans-serif;
+      --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+      --card-radius: 26px;
+      --pill: 999px;
+    }
+    :root[data-theme="light"] { color-scheme: light; }
+    :root[data-theme="dark"] { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      padding-bottom: max(36px, env(safe-area-inset-bottom));
+      font: 15px/1.55 var(--font-body);
+      color: var(--fg);
+      background-color: var(--bg);
+      background-image:
+        radial-gradient(ellipse at 86% 0, var(--blue-haze) 0, transparent 37rem),
+        radial-gradient(ellipse at 10% 23%, var(--mint-haze) 0, transparent 27rem);
+    }
+    h1, h2, h3 { margin: 0; font-family: var(--font-display); text-wrap: balance; }
+    p { margin: 0; }
+    button, input, textarea, select { color: inherit; font: inherit; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    .container {
+      max-width: 1160px;
+      margin-inline: auto;
+      padding-inline: max(19px, env(safe-area-inset-left)) max(19px, env(safe-area-inset-right));
+    }
+    .page-header { padding-top: max(22px, env(safe-area-inset-top)); }
+    .hero {
+      position: relative;
+      isolation: isolate;
+      overflow: hidden;
+      padding: clamp(18px, 3.1vw, 33px);
+      border: 1px solid var(--shine);
+      border-radius: calc(var(--card-radius) + 5px);
+      background: linear-gradient(112deg, var(--surface), var(--glass));
+      box-shadow: 0 13px 32px -23px var(--shadow);
+    }
+    .hero::before {
+      content: "";
+      position: absolute;
+      inset: -135px -43px auto auto;
+      width: min(64%, 410px);
+      height: 242px;
+      border: 1px solid var(--shine);
+      border-radius: 50%;
+      background: var(--blue-haze);
+      box-shadow: -40px 30px 0 var(--blue-haze), -76px 60px 0 var(--mint-haze);
+      z-index: -1;
+      pointer-events: none;
+    }
+    .hero-title { display: flex; align-items: center; gap: 14px; justify-content: space-between; }
+    h1 { font-size: clamp(26px, 5vw, 41px); letter-spacing: -.035em; line-height: 1.15; }
+    .theme-select {
+      flex: 0 0 auto;
+      min-height: 36px;
+      padding-inline: 11px;
+      border: 1px solid var(--line);
+      border-radius: var(--pill);
+      background: var(--surface);
+      font-size: 12px;
+    }
+    .stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; margin-top: 18px; max-width: 520px; }
+    .stats > div { padding: 8px 13px; border: 1px solid var(--line); border-radius: 17px; background: var(--glass); }
+    .stat-label { display: block; color: var(--muted); font-size: 12px; }
+    .stat-number { display: block; color: var(--fg); font-size: 13px; font-variant-numeric: tabular-nums; }
+    .stat-number b { font: 650 22px/1.3 var(--font-mono); }
+    .tabs {
+      position: sticky;
+      top: max(7px, env(safe-area-inset-top));
+      z-index: 1;
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 4px;
+      margin-block: 17px 16px;
+      max-width: 540px;
+      padding: 5px;
+      border: 1px solid var(--line);
+      border-radius: var(--pill);
+      background: var(--surface);
+      box-shadow: 0 9px 23px -17px var(--shadow);
+    }
+    @supports (backdrop-filter: blur(12px)) {
+      .tabs { background: var(--glass); backdrop-filter: blur(12px) saturate(120%); }
+    }
+    .tab {
+      min-width: 0;
+      min-height: 36px;
+      padding: 5px 1px;
+      border: 0;
+      border-radius: var(--pill);
+      background: transparent;
+      color: var(--muted);
+      font-size: .89rem;
+      font-weight: 650;
+      cursor: pointer;
+    }
+    .tab:hover { background: var(--soft); }
+    .tab[aria-pressed="true"] { color: var(--on-accent); background: var(--accent); }
+    .card {
+      min-width: 0;
+      padding: clamp(14px, 2vw, 23px);
+      margin-bottom: 16px;
+      border: 1px solid var(--line);
+      border-radius: var(--card-radius);
+      background: var(--glass);
+      box-shadow: 0 13px 30px -22px var(--shadow);
+    }
+    .daily-card { padding: 0; background: transparent; border: 0; box-shadow: none; }
+    .card-title { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; font-size: 18px; }
+    .count-pill { border-radius: var(--pill); padding: 3px 9px; background: var(--soft); color: var(--muted); font-size: 12px; white-space: nowrap; font-weight: 550; }
+    .count-pill:empty { display: none; }
+    #dailyList { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 16px; padding-bottom: 5px; }
+    #dailyList > p, #dailyList > .empty, #dailyList > .loading { grid-column: 1 / -1; }
+    .word-item { display: flex; align-items: flex-start; gap: 12px; padding: 13px 0; border-bottom: 1px solid var(--line); }
+    .word-item:last-child { border-bottom: 0; }
+    #dailyList .word-item {
+      position: relative;
+      isolation: isolate;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 13px;
+      min-width: 0;
+      padding: 16px;
+      border: 1px solid var(--line);
+      border-top-color: var(--shine);
+      border-radius: var(--card-radius);
+      background: var(--glass);
+      box-shadow: 0 12px 23px -20px var(--shadow);
+      transition: transform .16s ease, border-color .16s ease;
+    }
+    #dailyList .word-item::after {
+      content: "";
+      position: absolute;
+      inset: auto 14px -5px;
+      height: 5px;
+      border-radius: 0 0 18px 18px;
+      background: var(--blue-haze);
+      border: 1px solid var(--line);
+      z-index: -1;
+      pointer-events: none;
+    }
+    #dailyList .word-item:focus-within { border-color: var(--accent); }
+    @media (hover: hover) { #dailyList .word-item:hover { transform: translateY(-2px); border-color: var(--accent); } }
+    .word-main { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+    .word-head { display: flex; align-items: baseline; gap: 5px 8px; flex-wrap: wrap; }
+    .word-text { font-size: 21px; font-weight: 740; line-height: 1.2; letter-spacing: -.02em; }
+    .word-phonetic, .word-example, .history-meaning { color: var(--muted); font-size: 13px; }
+    .word-meaning { margin-top: 5px; font-size: 14px; }
+    .word-example { margin-top: 5px; font-style: italic; }
+    .word-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; flex-shrink: 0; }
+    #dailyList .word-actions { width: 100%; padding-top: 10px; border-top: 1px solid var(--line); }
+    .btn {
+      min-height: 34px;
+      padding: 5px 13px;
+      border: 1px solid transparent;
+      border-radius: var(--pill);
+      font-size: 13px;
+      font-weight: 650;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .btn:hover:not(:disabled) { border-color: currentColor; }
+    .btn-primary { background: var(--accent); color: var(--on-accent); }
+    .btn-success { background: var(--good-soft); color: var(--good); }
+    .btn-warning { background: var(--warn-soft); color: var(--warn); }
+    .btn-outline { border-color: var(--line); background: var(--surface); color: var(--fg); }
+    .btn-danger { background: var(--danger-soft); color: var(--danger); }
+    .btn-sm { padding-inline: 11px; font-size: 12px; }
+    .btn-block { width: 100%; padding: 9px; }
+    .btn:disabled { opacity: .55; cursor: default; }
+    .status-badge, .word-pos { border-radius: var(--pill); padding: 2px 8px; font-size: 11px; font-weight: 650; white-space: nowrap; }
+    .word-pos { color: var(--accent); background: var(--accent-soft); }
+    .status-mastered { background: var(--good-soft); color: var(--good); }
+    .status-review { background: var(--warn-soft); color: var(--warn); }
+    .status-new { background: var(--soft); color: var(--muted); }
+    .fav-btn {
+      display: grid;
+      place-items: center;
+      width: 35px;
+      height: 35px;
+      padding: 0;
+      border: 1px solid var(--line);
+      border-radius: 50%;
+      color: var(--muted);
+      background: var(--surface);
+      font-size: 16px;
+      cursor: pointer;
+    }
+    .fav-btn.active { color: var(--warn); background: var(--warn-soft); }
+    .fav-btn:hover { border-color: var(--accent); }
+    .search-bar, .library-actions { display: flex; gap: 8px; margin-bottom: 12px; }
+    .search-bar input, .form-group input, .form-group textarea {
+      min-width: 0;
+      padding: 8px 12px;
+      border: 1px solid var(--line);
+      border-radius: 13px;
+      background: var(--soft);
+    }
+    .search-bar input { flex: 1; }
+    .form-group { display: grid; gap: 4px; margin-bottom: 10px; }
+    .form-group label { color: var(--muted); font-size: 13px; }
+    .form-group textarea { resize: vertical; min-height: 60px; }
+    .loading, .empty { padding: 23px 11px; text-align: center; color: var(--muted); }
+    .toast {
+      position: fixed;
+      bottom: max(16px, env(safe-area-inset-bottom));
+      left: 50%;
+      transform: translateX(-50%);
+      max-width: 90%;
+      width: max-content;
+      padding: 8px 18px;
+      border: 1px solid var(--line);
+      border-radius: var(--pill);
+      background: var(--surface);
+      box-shadow: 0 10px 24px -12px var(--shadow);
+      text-align: center;
+      opacity: 0;
+      transition: opacity .2s ease;
+      pointer-events: none;
+      z-index: 3;
+    }
+    .toast.show { opacity: 1; }
+    .toast.error { color: var(--danger); }
+    .toast.success { color: var(--good); }
+    .modal {
+      max-height: 90dvh;
+      width: min(460px, calc(100% - 32px));
+      overflow: auto;
+      padding: 20px;
+      border: 1px solid var(--shine);
+      border-radius: var(--card-radius);
+      background: var(--surface);
+      color: var(--fg);
+    }
+    .modal::backdrop { background: var(--veil); backdrop-filter: blur(5px); }
+    .modal h2 { margin-bottom: 14px; font-size: 18px; }
+    .modal-actions, .pagination, .stepper { display: flex; align-items: center; gap: 8px; }
+    .modal-actions { justify-content: end; margin-top: 15px; }
+    .modal-error { color: var(--danger); overflow-wrap: anywhere; }
+    .modal-error:empty, .pagination:empty { display: none; }
+    .pagination { justify-content: center; flex-wrap: wrap; margin-top: 14px; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .history-date { margin-block: 13px 5px; color: var(--accent); font-weight: 650; font-variant-numeric: tabular-nums; }
+    .history-date:first-child { margin-top: 0; }
+    .history-word {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto;
+      align-items: baseline;
+      gap: 8px;
+      padding: 8px 0;
+      border-bottom: 1px solid var(--line);
+      overflow-wrap: anywhere;
+    }
+    .config-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-block: 12px; }
+    .config-row .desc, #configHint { font-size: 12px; color: var(--muted); }
+    #configHint { margin-top: 8px; text-align: center; }
+    .stepper button {
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      border: 1px solid var(--line);
+      background: var(--surface);
+      color: var(--accent);
+      cursor: pointer;
+    }
+    .stepper .value { min-width: 28px; font: 650 17px var(--font-mono); text-align: center; }
+    @media (max-width: 890px) { #dailyList { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    @media (max-width: 530px) {
+      #dailyList { grid-template-columns: minmax(0, 1fr); }
+      .hero-title { gap: 8px; flex-wrap: wrap; }
+      .stats > div { padding-inline: 8px; }
+      #libraryList .word-item { flex-wrap: wrap; }
+    }
+    @media (prefers-reduced-transparency: reduce) {
+      .tabs, .card:not(.daily-card), #dailyList .word-item { background: var(--surface); backdrop-filter: none; }
+      .modal::backdrop { backdrop-filter: none; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { transition: none !important; }
+    }
+  </style>
+</head>
+<body>
+  <header class="container page-header">
+    <div class="hero">
+      <div class="hero-title">
+        <h1>六级学习系统</h1>
+        <select class="theme-select" id="wordsTheme" aria-label="外观">
+          <option value="system">跟随系统</option>
+          <option value="light">浅色</option>
+          <option value="dark">深色</option>
+        </select>
+      </div>
+      <div class="stats" id="headerStats" aria-label="学习统计">
+        <div><span class="stat-label">连续学习</span><span class="stat-number"><b id="streakDays">0</b> 天</span></div>
+        <div><span class="stat-label">累计学习</span><span class="stat-number"><b id="totalLearned">0</b> 词</span></div>
+        <div><span class="stat-label">已经掌握</span><span class="stat-number"><b id="totalMastered">0</b> 词</span></div>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <nav class="tabs" aria-label="词汇学习">
+      <button class="tab" data-tab="daily" aria-controls="tab-daily" aria-pressed="true">每日单词</button>
+      <button class="tab" data-tab="library" aria-controls="tab-library" aria-pressed="false">词库管理</button>
+      <button class="tab" data-tab="history" aria-controls="tab-history" aria-pressed="false">历史回顾</button>
+      <button class="tab" data-tab="settings" aria-controls="tab-settings" aria-pressed="false">设置</button>
+    </nav>
+
+    <!-- 每日单词 -->
+    <div id="tab-daily">
+      <section class="card daily-card" aria-labelledby="dailyDate">
+        <h2 class="card-title">
+          <span id="dailyDate">今日单词</span>
+          <span id="dailyCount" class="count-pill"></span>
+        </h2>
+        <div id="dailyList"><div class="loading">加载中...</div></div>
+      </section>
+    </div>
+
+    <!-- 词库管理 -->
+    <div id="tab-library" hidden>
+      <div class="card">
+        <div class="search-bar">
+          <input type="text" id="searchInput" aria-label="搜索单词" placeholder="搜索单词...">
+          <button class="btn btn-primary" id="searchBtn">搜索</button>
+        </div>
+        <div class="library-actions">
+          <button class="btn btn-success btn-sm" id="addWordBtn">+ 新增单词</button>
+          <button class="btn btn-outline btn-sm" id="importBtn">批量导入</button>
+          <input type="file" id="importFile" hidden accept=".csv,.json">
+        </div>
+        <div id="libraryList"><div class="loading">加载中...</div></div>
+        <div class="pagination" id="libraryPagination"></div>
+      </div>
+    </div>
+
+    <!-- 历史回顾 -->
+    <div id="tab-history" hidden>
+      <div class="card">
+        <h2 class="card-title">历史记录</h2>
+        <div id="historyList"><div class="loading">加载中...</div></div>
+        <div class="pagination" id="historyPagination"></div>
+      </div>
+    </div>
+
+    <!-- 设置 -->
+    <div id="tab-settings" hidden>
+      <div class="card">
+        <h2 class="card-title">学习设置</h2>
+        <div class="config-row">
+          <div>
+            <div class="label">每日单词数量</div>
+            <div class="desc">修改后从次日起生效</div>
+          </div>
+          <div class="stepper">
+            <button id="decCount" aria-label="减少每日数量">−</button>
+            <span class="value" id="dailyCountValue">10</span>
+            <button id="incCount" aria-label="增加每日数量">+</button>
+          </div>
+        </div>
+        <button class="btn btn-primary btn-block" id="saveConfigBtn">保存设置</button>
+        <div id="configHint" role="status"></div>
+      </div>
+    </div>
+  </main>
+
+  <!-- 单词编辑弹窗 -->
+  <dialog class="modal" id="wordModal" aria-labelledby="wordModalTitle">
+    <form id="wordForm">
+      <h2 id="wordModalTitle">新增单词</h2>
+      <div class="form-group">
+        <label for="formWord">单词 *</label>
+        <input type="text" id="formWord" autofocus required placeholder="例如：abandon">
+      </div>
+      <div class="form-group">
+        <label for="formPhonetic">音标</label>
+        <input type="text" id="formPhonetic" placeholder="例如：/əˈbændən/">
+      </div>
+      <div class="form-group">
+        <label for="formPos">词性</label>
+        <input type="text" id="formPos" placeholder="例如：v.">
+      </div>
+      <div class="form-group">
+        <label for="formMeaning">释义 *</label>
+        <textarea id="formMeaning" required placeholder="例如：放弃；抛弃"></textarea>
+      </div>
+      <div class="form-group">
+        <label for="formExample">例句</label>
+        <textarea id="formExample" placeholder="例如：He abandoned his car in the snow."></textarea>
+      </div>
+      <p class="modal-error" id="wordFormError" role="alert"></p>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-outline" id="cancelWordBtn">取消</button>
+        <button type="submit" class="btn btn-primary" id="saveWordBtn">保存</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog class="modal" id="deleteModal" aria-labelledby="deleteTitle">
+    <form method="dialog">
+      <h2 id="deleteTitle">删除单词</h2>
+      <p id="deleteMessage"></p>
+      <div class="modal-actions">
+        <button class="btn btn-outline" value="cancel" autofocus>取消</button>
+        <button class="btn btn-danger" value="delete">删除</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div class="toast" id="toast" role="status"></div>
+
+  <script>
+    // ============ 工具函数 ============
+    const $ = (sel) => document.querySelector(sel);
+    const $$ = (sel) => document.querySelectorAll(sel);
+
+    function showToast(msg, type = '') {
+      const toast = $('#toast');
+      toast.textContent = msg;
+      toast.className = 'toast show ' + type;
+      clearTimeout(toast._timer);
+      toast._timer = setTimeout(() => { toast.className = 'toast ' + type; }, 2500);
+    }
+
+    async function api(path, options = {}) {
+      try {
+        const res = await fetch(path, {
+          headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+          ...options,
+        });
+        if (res.status === 204) return null;
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data.message || data.detail || `请求失败 (${res.status})`);
+        }
+        return data;
+      } catch (err) {
+        if (err.name === 'TypeError') {
+          throw new Error('网络连接失败，请检查后端服务');
+        }
+        throw err;
+      }
+    }
+
+    function todayStr() {
+      const d = new Date();
+      return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+    }
+
+    function escapeHtml(str) {
+      if (!str) return '';
+      return String(str).replace(/[&<>"']/g, (c) => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+      }[c]));
+    }
+
+    // ============ 全局状态 ============
+    const state = {
+      currentTab: 'daily',
+      dailyWords: [],
+      libraryPage: 1,
+      libraryPageSize: 20,
+      libraryTotal: 0,
+      libraryQuery: '',
+      historyPage: 1,
+      historyPageSize: 10,
+      historyTotal: 0,
+      config: { daily_count: 10, effective_from: null },
+      editingWordId: null,
+      deleteWordId: null,
+    };
+
+    // ============ 统计信息 ============
+    async function loadStats() {
+      try {
+        const data = await api('/api/stats');
+        $('#streakDays').textContent = data.streak_days || 0;
+        $('#totalLearned').textContent = data.total_learned || 0;
+        $('#totalMastered').textContent = data.total_mastered || 0;
+      } catch (err) {
+        console.warn('加载统计失败:', err.message);
+      }
+    }
+
+    // ============ 每日单词 ============
+    async function loadDaily() {
+      const list = $('#dailyList');
+      list.innerHTML = '<div class="loading">加载中...</div>';
+      try {
+        const data = await api('/api/daily?date=' + todayStr());
+        state.dailyWords = data.words || [];
+        $('#dailyDate').textContent = data.date + ' 单词';
+        $('#dailyCount').textContent = `共 ${data.count} 词`;
+        if (data.cycle_reset && data.message) {
+          showToast(data.message, 'success');
+        }
+        renderDaily();
+      } catch (err) {
+        list.innerHTML = `<div class="empty">加载失败：${escapeHtml(err.message)}</div>`;
+      }
+    }
+
+    function renderDaily() {
+      const list = $('#dailyList');
+      if (!state.dailyWords.length) {
+        list.innerHTML = '<div class="empty">今日暂无单词，请先在词库中添加</div>';
+        return;
+      }
+      list.innerHTML = state.dailyWords.map((w) => wordItemHtml(w, true)).join('');
+      bindWordActions(list, true);
+    }
+
+    function wordItemHtml(w, showActions) {
+      const statusClass = w.status === 'mastered' ? 'status-mastered' : w.status === 'review' ? 'status-review' : 'status-new';
+      const statusText = w.status === 'mastered' ? '已掌握' : w.status === 'review' ? '待复习' : '未学习';
+      return `
+        <div class="word-item" data-id="${w.id}">
+          <div class="word-main">
+            <div class="word-head">
+              <span class="word-text">${escapeHtml(w.word)}</span>
+              ${w.phonetic ? `<span class="word-phonetic">${escapeHtml(w.phonetic)}</span>` : ''}
+              ${w.pos ? `<span class="word-pos">${escapeHtml(w.pos)}</span>` : ''}
+              <span class="status-badge ${statusClass}">${statusText}</span>
+            </div>
+            <div class="word-meaning">${escapeHtml(w.meaning)}</div>
+            ${w.example ? `<div class="word-example">${escapeHtml(w.example)}</div>` : ''}
+          </div>
+          ${showActions ? `
+          <div class="word-actions">
+            <button class="fav-btn ${w.is_favorite ? 'active' : ''}" data-action="fav" title="收藏" aria-pressed="${Boolean(w.is_favorite)}">★</button>
+            <button class="btn btn-success btn-sm" data-action="mastered">掌握</button>
+            <button class="btn btn-warning btn-sm" data-action="review">复习</button>
+          </div>` : ''}
+        </div>`;
+    }
+
+    function bindWordActions(container, isDaily) {
+      container.querySelectorAll('.word-item').forEach((item) => {
+        const wordId = parseInt(item.dataset.id, 10);
+        const word = state.dailyWords.find((w) => w.id === wordId) ||
+                     (state.libraryItems || []).find((w) => w.id === wordId);
+        if (!word) return;
+
+        const favBtn = item.querySelector('[data-action="fav"]');
+        if (favBtn) {
+          favBtn.addEventListener('click', async () => {
+            const newFav = !word.is_favorite;
+            try {
+              await api('/api/progress', {
+                method: 'POST',
+                body: JSON.stringify({ word_id: wordId, date: todayStr(), status: word.status || 'review', is_favorite: newFav }),
+              });
+              word.is_favorite = newFav;
+              favBtn.classList.toggle('active', newFav);
+              favBtn.setAttribute('aria-pressed', String(newFav));
+              showToast(newFav ? '已收藏' : '已取消收藏', 'success');
+            } catch (err) {
+              showToast(err.message, 'error');
+            }
+          });
+        }
+
+        const masteredBtn = item.querySelector('[data-action="mastered"]');
+        if (masteredBtn) {
+          masteredBtn.addEventListener('click', () => updateProgress(word, 'mastered', item));
+        }
+
+        const reviewBtn = item.querySelector('[data-action="review"]');
+        if (reviewBtn) {
+          reviewBtn.addEventListener('click', () => updateProgress(word, 'review', item));
+        }
+      });
+    }
+
+    async function updateProgress(word, status, itemEl) {
+      try {
+        const res = await api('/api/progress', {
+          method: 'POST',
+          body: JSON.stringify({ word_id: word.id, date: todayStr(), status }),
+        });
+        word.status = status;
+        const badge = itemEl.querySelector('.status-badge');
+        if (badge) {
+          badge.className = 'status-badge ' + (status === 'mastered' ? 'status-mastered' : 'status-review');
+          badge.textContent = status === 'mastered' ? '已掌握' : '待复习';
+        }
+        showToast(status === 'mastered' ? '已标记为掌握' : '已加入复习', 'success');
+        if (res && res.streak_days !== undefined) {
+          $('#streakDays').textContent = res.streak_days;
+        }
+        loadStats();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    }
+
+    // ============ 词库管理 ============
+    async function loadLibrary() {
+      const list = $('#libraryList');
+      list.innerHTML = '<div class="loading">加载中...</div>';
+      try {
+        const params = new URLSearchParams({
+          page: state.libraryPage,
+          page_size: state.libraryPageSize,
+        });
+        if (state.libraryQuery) params.set('q', state.libraryQuery);
+        const data = await api('/api/words?' + params.toString());
+        state.libraryTotal = data.total;
+        state.libraryItems = data.items || [];
+        renderLibrary();
+      } catch (err) {
+        list.innerHTML = `<div class="empty">加载失败：${escapeHtml(err.message)}</div>`;
+      }
+    }
+
+    function renderLibrary() {
+      const list = $('#libraryList');
+      if (!state.libraryItems.length) {
+        list.innerHTML = '<div class="empty">暂无单词</div>';
+        $('#libraryPagination').innerHTML = '';
+        return;
+      }
+      list.innerHTML = state.libraryItems.map((w) => `
+        <div class="word-item" data-id="${w.id}">
+          <div class="word-main">
+            <div class="word-head">
+              <span class="word-text">${escapeHtml(w.word)}</span>
+              ${w.phonetic ? `<span class="word-phonetic">${escapeHtml(w.phonetic)}</span>` : ''}
+              ${w.pos ? `<span class="word-pos">${escapeHtml(w.pos)}</span>` : ''}
+            </div>
+            <div class="word-meaning">${escapeHtml(w.meaning)}</div>
+            ${w.example ? `<div class="word-example">${escapeHtml(w.example)}</div>` : ''}
+          </div>
+          <div class="word-actions">
+            <button class="btn btn-outline btn-sm" data-action="edit">编辑</button>
+            <button class="btn btn-danger btn-sm" data-action="delete">删除</button>
+          </div>
+        </div>
+      `).join('');
+
+      list.querySelectorAll('.word-item').forEach((item) => {
+        const id = parseInt(item.dataset.id, 10);
+        const word = state.libraryItems.find((w) => w.id === id);
+        item.querySelector('[data-action="edit"]').addEventListener('click', () => openWordModal(word));
+        item.querySelector('[data-action="delete"]').addEventListener('click', () => requestDelete(word));
+      });
+
+      const totalPages = Math.ceil(state.libraryTotal / state.libraryPageSize) || 1;
+      $('#libraryPagination').innerHTML = `
+        <button class="btn btn-outline btn-sm" ${state.libraryPage <= 1 ? 'disabled' : ''} data-page="prev">上一页</button>
+        <span>${state.libraryPage} / ${totalPages}（共 ${state.libraryTotal} 词）</span>
+        <button class="btn btn-outline btn-sm" ${state.libraryPage >= totalPages ? 'disabled' : ''} data-page="next">下一页</button>
+      `;
+      $('#libraryPagination').querySelector('[data-page="prev"]').addEventListener('click', () => {
+        if (state.libraryPage > 1) { state.libraryPage--; loadLibrary(); }
+      });
+      $('#libraryPagination').querySelector('[data-page="next"]').addEventListener('click', () => {
+        if (state.libraryPage < totalPages) { state.libraryPage++; loadLibrary(); }
+      });
+    }
+
+    function openWordModal(word = null) {
+      state.editingWordId = word ? word.id : null;
+      $('#wordModalTitle').textContent = word ? '编辑单词' : '新增单词';
+      $('#formWord').value = word ? word.word : '';
+      $('#formPhonetic').value = word ? (word.phonetic || '') : '';
+      $('#formPos').value = word ? (word.pos || '') : '';
+      $('#formMeaning').value = word ? word.meaning : '';
+      $('#formExample').value = word ? (word.example || '') : '';
+      $('#wordFormError').textContent = '';
+      $('#wordModal').showModal();
+    }
+
+    function closeWordModal() {
+      $('#wordModal').close();
+      state.editingWordId = null;
+    }
+
+    async function saveWord(event) {
+      event.preventDefault();
+      $('#wordFormError').textContent = '';
+      const word = $('#formWord').value.trim();
+      const meaning = $('#formMeaning').value.trim();
+      if (!word) { $('#wordFormError').textContent = '请输入单词'; return; }
+      if (!meaning) { $('#wordFormError').textContent = '请输入释义'; return; }
+      const payload = {
+        word,
+        phonetic: $('#formPhonetic').value.trim() || null,
+        pos: $('#formPos').value.trim() || null,
+        meaning,
+        example: $('#formExample').value.trim() || null,
+      };
+      $('#saveWordBtn').disabled = true;
+      $('#cancelWordBtn').disabled = true;
+      try {
+        if (state.editingWordId) {
+          await api('/api/words/' + state.editingWordId, { method: 'PUT', body: JSON.stringify(payload) });
+          showToast('修改成功', 'success');
+        } else {
+          await api('/api/words', { method: 'POST', body: JSON.stringify(payload) });
+          showToast('添加成功', 'success');
+        }
+        closeWordModal();
+        loadLibrary();
+        loadStats();
+      } catch (err) {
+        $('#wordFormError').textContent = err.message;
+      } finally {
+        $('#saveWordBtn').disabled = false;
+        $('#cancelWordBtn').disabled = false;
+      }
+    }
+
+    function requestDelete(word) {
+      state.deleteWordId = word.id;
+      $('#deleteMessage').textContent = `确定删除单词「${word.word}」吗？`;
+      $('#deleteModal').returnValue = 'cancel';
+      $('#deleteModal').showModal();
+    }
+
+    async function deleteWord(id) {
+      try {
+        await api('/api/words/' + id, { method: 'DELETE' });
+        showToast('删除成功', 'success');
+        loadLibrary();
+        loadStats();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    }
+
+    async function importFile(file) {
+      const formData = new FormData();
+      formData.append('file', file);
+      try {
+        const res = await fetch('/api/words/import', { method: 'POST', body: formData });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.message || data.detail || '导入失败');
+        let msg = `导入完成：成功 ${data.imported} 条，跳过 ${data.skipped} 条`;
+        if (data.errors && data.errors.length) {
+          msg += `，${data.errors.length} 条错误`;
+        }
+        showToast(msg, 'success');
+        loadLibrary();
+        loadStats();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    }
+
+    // ============ 历史回顾 ============
+    async function loadHistory() {
+      const list = $('#historyList');
+      list.innerHTML = '<div class="loading">加载中...</div>';
+      try {
+        const params = new URLSearchParams({
+          page: state.historyPage,
+          page_size: state.historyPageSize,
+        });
+        const data = await api('/api/history?' + params.toString());
+        state.historyTotal = data.total;
+        renderHistory(data.items || []);
+      } catch (err) {
+        list.innerHTML = `<div class="empty">加载失败：${escapeHtml(err.message)}</div>`;
+      }
+    }
+
+    function renderHistory(items) {
+      const list = $('#historyList');
+      if (!items.length) {
+        list.innerHTML = '<div class="empty">暂无历史记录</div>';
+        $('#historyPagination').innerHTML = '';
+        return;
+      }
+      list.innerHTML = items.map((day) => `
+        <div class="history-date">${day.date}</div>
+        ${day.words.map((w) => `
+          <div class="history-word">
+            <span>${escapeHtml(w.word)} ${w.is_favorite ? '★' : ''}</span>
+            <span class="history-meaning">${escapeHtml(w.meaning)}</span>
+            <span class="status-badge ${w.status === 'mastered' ? 'status-mastered' : w.status === 'review' ? 'status-review' : 'status-new'}">
+              ${w.status === 'mastered' ? '已掌握' : w.status === 'review' ? '待复习' : '未学习'}
+            </span>
+          </div>
+        `).join('')}
+      `).join('');
+
+      const totalPages = Math.ceil(state.historyTotal / state.historyPageSize) || 1;
+      $('#historyPagination').innerHTML = `
+        <button class="btn btn-outline btn-sm" ${state.historyPage <= 1 ? 'disabled' : ''} data-page="prev">上一页</button>
+        <span>${state.historyPage} / ${totalPages}</span>
+        <button class="btn btn-outline btn-sm" ${state.historyPage >= totalPages ? 'disabled' : ''} data-page="next">下一页</button>
+      `;
+      $('#historyPagination').querySelector('[data-page="prev"]').addEventListener('click', () => {
+        if (state.historyPage > 1) { state.historyPage--; loadHistory(); }
+      });
+      $('#historyPagination').querySelector('[data-page="next"]').addEventListener('click', () => {
+        if (state.historyPage < totalPages) { state.historyPage++; loadHistory(); }
+      });
+    }
+
+    // ============ 设置 ============
+    async function loadConfig() {
+      try {
+        const data = await api('/api/config');
+        state.config = data;
+        $('#dailyCountValue').textContent = data.daily_count;
+        if (data.effective_from) {
+          $('#configHint').textContent = `当前设置将于 ${data.effective_from} 生效`;
+        } else {
+          $('#configHint').textContent = '';
+        }
+      } catch (err) {
+        showToast('加载配置失败：' + err.message, 'error');
+      }
+    }
+
+    async function saveConfig() {
+      const count = parseInt($('#dailyCountValue').textContent, 10);
+      try {
+        const data = await api('/api/config', {
+          method: 'PUT',
+          body: JSON.stringify({ daily_count: count }),
+        });
+        state.config = data;
+        $('#configHint').textContent = data.effective_from ? `已保存，将于 ${data.effective_from} 生效` : '已保存';
+        showToast('设置已保存', 'success');
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    }
+
+    // ============ Tab 切换 ============
+    function switchTab(tab) {
+      state.currentTab = tab;
+      $$('.tab').forEach((t) => t.setAttribute('aria-pressed', String(t.dataset.tab === tab)));
+      ['daily', 'library', 'history', 'settings'].forEach((t) => {
+        $('#tab-' + t).hidden = t !== tab;
+      });
+      if (tab === 'daily') loadDaily();
+      else if (tab === 'library') loadLibrary();
+      else if (tab === 'history') loadHistory();
+      else if (tab === 'settings') loadConfig();
+    }
+
+    // ============ 事件绑定 ============
+    function bindEvents() {
+      $$('.tab').forEach((t) => t.addEventListener('click', () => switchTab(t.dataset.tab)));
+
+      $('#searchBtn').addEventListener('click', () => {
+        state.libraryQuery = $('#searchInput').value.trim();
+        state.libraryPage = 1;
+        loadLibrary();
+      });
+      $('#searchInput').addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') $('#searchBtn').click();
+      });
+
+      $('#addWordBtn').addEventListener('click', () => openWordModal());
+      $('#cancelWordBtn').addEventListener('click', closeWordModal);
+      $('#wordForm').addEventListener('submit', saveWord);
+      $('#wordModal').addEventListener('cancel', event => {
+        if ($('#saveWordBtn').disabled) event.preventDefault();
+      });
+      $('#deleteModal').addEventListener('close', (event) => {
+        const id = state.deleteWordId;
+        state.deleteWordId = null;
+        if (event.currentTarget.returnValue === 'delete' && id !== null) deleteWord(id);
+      });
+
+      $('#importBtn').addEventListener('click', () => $('#importFile').click());
+      $('#importFile').addEventListener('change', (e) => {
+        const file = e.target.files[0];
+        if (file) importFile(file);
+        e.target.value = '';
+      });
+
+      $('#decCount').addEventListener('click', () => {
+        const v = parseInt($('#dailyCountValue').textContent, 10);
+        if (v > 1) $('#dailyCountValue').textContent = v - 1;
+      });
+      $('#incCount').addEventListener('click', () => {
+        const v = parseInt($('#dailyCountValue').textContent, 10);
+        if (v < 50) $('#dailyCountValue').textContent = v + 1;
+      });
+      $('#saveConfigBtn').addEventListener('click', saveConfig);
+    }
+
+    // ============ 初始化 ============
+    document.addEventListener('DOMContentLoaded', () => {
+      const theme = $('#wordsTheme');
+      try { theme.value = localStorage.getItem('madp-theme') || 'system'; } catch {}
+      if (!theme.value) theme.value = 'system';
+      document.documentElement.dataset.theme = theme.value;
+      theme.addEventListener('change', () => {
+        document.documentElement.dataset.theme = theme.value;
+        try { localStorage.setItem('madp-theme', theme.value); } catch {}
+      });
+      bindEvents();
+      loadStats();
+      loadDaily();
+    });
+  </script>
+</body>
+</html>

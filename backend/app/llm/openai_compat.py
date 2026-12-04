@@ -17,12 +17,14 @@ from app.llm import (
 )
 
 logger = logging.getLogger("madp.llm.openai_compat")
+DEEPSEEK_JSON_RETRY_TOKEN_LIMIT = 32768
 
 
 class OpenAICompatProvider(LLMProvider):
     def __init__(self, base_url: str, api_key: str, model: str = "deepseek-chat",
                  timeout: float = 120.0, max_retries: int = 3) -> None:
         self._base_url = base_url.rstrip("/")
+        self._is_deepseek = httpx.URL(self._base_url).host == "api.deepseek.com"
         self._api_key = api_key
         self._model = model
         self._timeout = timeout
@@ -51,7 +53,7 @@ class OpenAICompatProvider(LLMProvider):
     )
     async def generate(self, messages: list[ChatMessage], *, model: str | None = None,
                        temperature: float | None = None, max_tokens: int | None = None,
-                       timeout: float | None = None) -> LLMResponse:
+                       timeout: float | None = None, json_output: bool = False) -> LLMResponse:
         client = await self._get_client()
         payload: dict[str, Any] = {
             "model": model or self._model,
@@ -60,6 +62,9 @@ class OpenAICompatProvider(LLMProvider):
         }
         if max_tokens:
             payload["max_tokens"] = max_tokens
+        if json_output and self._is_deepseek:
+            payload["response_format"] = {"type": "json_object"}
+            payload["thinking"] = {"type": "disabled"}
         req_timeout = timeout or self._timeout
         t0 = time.monotonic()
         resp = await client.post("/chat/completions", json=payload, timeout=httpx.Timeout(req_timeout))
@@ -91,8 +96,26 @@ class OpenAICompatProvider(LLMProvider):
             enhanced[0] = ChatMessage(role="system", content=enhanced[0].content + instruction)
         else:
             enhanced.insert(0, ChatMessage(role="system", content=instruction.lstrip()))
-        resp = await self.generate(enhanced, model=model, temperature=temperature if temperature is not None else 0.1, max_tokens=max_tokens, timeout=timeout)
+        options = {
+            "model": model,
+            "temperature": temperature if temperature is not None else 0.1,
+            "timeout": timeout,
+        }
+        if self._is_deepseek:
+            options["json_output"] = True
+            max_tokens = max_tokens or 8192
+        resp = await self.generate(enhanced, max_tokens=max_tokens, **options)
+        if self._is_deepseek and (resp.finish_reason == "length" or not resp.text.strip()):
+            retry_tokens = max_tokens
+            if resp.finish_reason == "length" and max_tokens < DEEPSEEK_JSON_RETRY_TOKEN_LIMIT:
+                retry_tokens = min(max_tokens * 2, DEEPSEEK_JSON_RETRY_TOKEN_LIMIT)
+            if resp.finish_reason != "length" or retry_tokens > max_tokens:
+                resp = await self.generate(enhanced, max_tokens=retry_tokens, **options)
+        if resp.finish_reason == "length":
+            raise SchemaValidationError("模型输出达到 token 上限，JSON 被截断。请缩小本次需求范围后重试。")
         text = resp.text.strip()
+        if not text:
+            raise SchemaValidationError("模型返回了空的 JSON 内容。")
         if text.startswith("```"):
             text = re.sub(r"^```(?:json)?\s*", "", text)
             text = re.sub(r"\s*```$", "", text)
@@ -100,9 +123,11 @@ class OpenAICompatProvider(LLMProvider):
         try:
             result = json.loads(text)
         except json.JSONDecodeError as e:
-            raise SchemaValidationError(f"LLM output is not valid JSON: {e}\nRaw: {text[:500]}")
+            raise SchemaValidationError(f"LLM output is not valid JSON: {e}") from None
+        if not isinstance(result, dict):
+            raise SchemaValidationError("模型返回的 JSON 必须是一个对象。")
         required = schema.get("required", [])
-        if required and isinstance(result, dict):
+        if required:
             missing = [k for k in required if k not in result]
             if missing:
                 raise SchemaValidationError(f"JSON missing required fields: {missing}")

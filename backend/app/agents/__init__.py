@@ -9,7 +9,9 @@ import abc
 from dataclasses import dataclass, field
 from typing import Any
 
+from app.llm import ChatMessage
 from app.models import AgentRole, TaskStatus
+from app.skills import AgentSkill
 
 
 @dataclass
@@ -26,6 +28,7 @@ class AgentContext:
     agent_memory: list[dict[str, Any]] = field(default_factory=list)
     task_memory: dict[str, Any] = field(default_factory=dict)
     config: dict[str, Any] = field(default_factory=dict)
+    skills: tuple[AgentSkill, ...] = ()
 
 
 @dataclass
@@ -43,6 +46,12 @@ class AgentResult:
 class BaseAgent(abc.ABC):
     """Agent 抽象基类。"""
     role: AgentRole
+    supports_skills = False
+
+    @staticmethod
+    def system_message(ctx: AgentContext, prompt: str) -> ChatMessage:
+        sections = [f"## 技能 {skill.name}\n{skill.instructions}" for skill in ctx.skills]
+        return ChatMessage(role="system", content="\n\n".join([prompt, *sections]))
 
     @abc.abstractmethod
     async def run(self, ctx: AgentContext) -> AgentResult:

@@ -59,6 +59,7 @@ BACKEND_TECH_GUIDE = """
 
 class ArchitectAgent(BaseAgent):
     role = AgentRole.ARCHITECT
+    supports_skills = True
 
     def __init__(self, llm: LLMProvider) -> None:
         self._llm = llm
@@ -70,7 +71,7 @@ class ArchitectAgent(BaseAgent):
             project_name = pm_output.get("project_name", "unknown")
 
             messages = [
-                ChatMessage(role="system", content=ARCHITECT_SYSTEM_PROMPT + "\n" + BACKEND_TECH_GUIDE),
+                self.system_message(ctx, ARCHITECT_SYSTEM_PROMPT + "\n" + BACKEND_TECH_GUIDE),
                 ChatMessage(role="user", content=(
                     f"项目名称：{project_name}\n"
                     f"需求分析结果：\n{json.dumps(pm_output, ensure_ascii=False, indent=2)}\n\n"
