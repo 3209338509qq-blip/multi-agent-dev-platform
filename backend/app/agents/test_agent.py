@@ -60,7 +60,11 @@ async def _run_command(
 class TestAgent(BaseAgent):
     role = AgentRole.TEST
 
+    def __init__(self, python: str | None = None) -> None:
+        self._python = python or sys.executable
+
     async def run(self, ctx: AgentContext) -> AgentResult:
+        phase = "创建测试环境"
         try:
             backend_dir = (Path(ctx.workspace_path) / "src" / "backend").resolve()
             if not backend_dir.is_dir():
@@ -85,7 +89,7 @@ class TestAgent(BaseAgent):
                 venv = Path(temp_dir) / "venv"
                 code, output = await _run_command(
                     [uv, "--no-config", "venv", "--no-project", "--no-python-downloads",
-                     "--python", sys.executable, str(venv)],
+                     "--python", self._python, str(venv)],
                     backend_dir,
                 )
                 if code != 0:
@@ -100,8 +104,9 @@ class TestAgent(BaseAgent):
                 req_file = backend_dir / "requirements.txt"
                 if req_file.exists():
                     install.extend(["-r", str(req_file)])
+                phase = "安装测试依赖"
                 code, output = await _run_command(
-                    install, backend_dir,
+                    install, backend_dir, timeout=240,
                 )
                 if code != 0:
                     return AgentResult(
@@ -124,6 +129,7 @@ class TestAgent(BaseAgent):
                 }
                 env.pop("PYTHONPATH", None)
                 env.pop("PYTHONHOME", None)
+                phase = "执行项目测试"
                 code, output = await _run_command(
                     [python_cmd, "-m", "pytest", str(target), *ignore, "-v", "--tb=short",
                      f"--junitxml={report_path}"], backend_dir, env=env,
@@ -155,7 +161,7 @@ class TestAgent(BaseAgent):
                              "smoke_only": smoke_only, "report_valid": report_valid},
             )
         except asyncio.TimeoutError:
-            return AgentResult(status=TaskStatus.FAILED, error="测试或依赖安装超时")
+            return AgentResult(status=TaskStatus.FAILED, error=f"{phase}超时")
         except Exception as exc:
             logger.exception("Test Agent failed")
             return AgentResult(status=TaskStatus.FAILED, error=str(exc))

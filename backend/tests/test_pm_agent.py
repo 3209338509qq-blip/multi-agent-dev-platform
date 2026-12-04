@@ -236,6 +236,7 @@ async def test_real_agents_receive_upstream_json(setup_env):
     project_id = await _create_project_with_pm(ctx["tmp_path"], ctx["ws_root"])
     arch_output = {
         "tech_stack": {"backend": "FastAPI"},
+        "directory_structure": "app/\n" * 1500,
         "api_design": [{"method": "GET", "path": "/api/members"}],
         "database_schema": [{"table": "members"}],
         "architecture_doc": "# Member service",
@@ -257,6 +258,7 @@ async def test_real_agents_receive_upstream_json(setup_env):
     assert await orch.run() == ProjectStatus.COMPLETED
     assert "FR-1" in arch_llm.last_messages[-1].content
     assert "/api/members" in backend_llm.last_messages[-1].content
+    assert '"table": "members"' in backend_llm.last_messages[-1].content
     assert "/api/members" in frontend_llm.last_messages[-1].content
     assert "members" in frontend_llm.last_messages[-1].content
     workspace = Path(ctx["ws_root"]) / "projects" / project_id

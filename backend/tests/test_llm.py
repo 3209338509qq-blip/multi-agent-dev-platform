@@ -113,6 +113,75 @@ class TestOpenAICompatProvider:
         assert count > 0
 
 
+@pytest.mark.parametrize(("first_content", "finish_reason", "retry_budget"), [
+    ('{"architecture_doc": "unfinished', "length", 16000),
+    ("  ", "stop", 8000),
+])
+async def test_deepseek_retries_incomplete_json(first_content, finish_reason, retry_budget):
+    requests = []
+
+    def respond(request):
+        assert request.url.path == "/chat/completions"
+        requests.append(json.loads(request.content))
+        if len(requests) == 1:
+            content, reason = first_content, finish_reason
+        else:
+            content, reason = '{"architecture_doc": "设计完成"}', "stop"
+        return httpx.Response(200, json={"choices": [
+            {"message": {"content": content}, "finish_reason": reason},
+        ]})
+
+    provider = OpenAICompatProvider("https://api.deepseek.com", "fixture", "deepseek-flash")
+    async with httpx.AsyncClient(base_url="https://api.deepseek.com", transport=httpx.MockTransport(respond)) as client:
+        provider._client = client
+        result = await provider.generate_json(
+            [ChatMessage(role="user", content="生成设计")],
+            schema={"type": "object", "required": ["architecture_doc"]},
+            max_tokens=8000,
+        )
+    assert result == {"architecture_doc": "设计完成"}
+    assert [payload["max_tokens"] for payload in requests] == [8000, retry_budget]
+    for payload in requests:
+        assert payload["response_format"] == {"type": "json_object"}
+        assert payload["thinking"] == {"type": "disabled"}
+        assert "JSON" in payload["messages"][0]["content"]
+
+
+async def test_deepseek_stops_retrying_at_token_cap():
+    limits = []
+
+    def respond(request):
+        limits.append(json.loads(request.content)["max_tokens"])
+        return httpx.Response(200, json={"choices": [
+            {"message": {"content": '{"draft": "unfinished'}, "finish_reason": "length"},
+        ]})
+
+    provider = OpenAICompatProvider("https://api.deepseek.com", "fixture", "deepseek-flash")
+    async with httpx.AsyncClient(base_url="https://api.deepseek.com", transport=httpx.MockTransport(respond)) as client:
+        provider._client = client
+        with pytest.raises(SchemaValidationError, match="JSON 被截断"):
+            await provider.generate_json([ChatMessage(role="user", content="test")], schema={}, max_tokens=24000)
+    assert limits == [24000, 32768]
+
+
+async def test_other_compatible_endpoints_keep_existing_json_request():
+    def respond(request):
+        payload = json.loads(request.content)
+        assert "response_format" not in payload
+        assert "thinking" not in payload
+        return httpx.Response(200, json={"choices": [
+            {"message": {"content": '```json\n{"result": true}\n```'}, "finish_reason": "stop"},
+        ]})
+
+    base_url = "https://compatible.example/v1"
+    provider = OpenAICompatProvider(base_url, "fixture", "test-model")
+    async with httpx.AsyncClient(base_url=base_url, transport=httpx.MockTransport(respond)) as client:
+        provider._client = client
+        assert await provider.generate_json(
+            [ChatMessage(role="user", content="test")], schema={"required": ["result"]},
+        ) == {"result": True}
+
+
 # ---------- 真机 smoke test（MiMo） ----------
 
 @pytest.mark.asyncio

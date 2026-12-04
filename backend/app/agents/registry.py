@@ -76,7 +76,7 @@ def create_default_registry() -> AgentRegistry:
     registry.register(ArchitectAgent(llm))
     registry.register(BackendAgent(llm))
     registry.register(FrontendAgent(llm))
-    registry.register(TestAgent())
+    registry.register(TestAgent(python=settings.test_python))
     registry.register(ReviewAgent(llm))
     registry.register(DebugAgent(llm))
     registry.register(GitAgent())

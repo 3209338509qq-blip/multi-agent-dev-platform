@@ -36,6 +36,7 @@ class Settings(BaseSettings):
     # ---- 工作区与运行参数 ----
     workspace_root: str = str(BASE_DIR.parent / "workspace")
     sandbox_backend: str = "local"          # local | docker
+    test_python: str | None = None
     agent_timeout_seconds: float = 1800.0
     task_max_retries: int = 2
     debug_max_rounds: int = 3

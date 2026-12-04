@@ -176,7 +176,7 @@ test("integrated demo with FastAPI, SQLite, Vite and Chromium", { timeout: 90000
     await page.getByText("暂无可用成果文件", { exact: true }).waitFor();
     assert(await page.getByRole("button", { name: "下载 ZIP" }).isDisabled());
     await page.getByRole("button", { name: "运行 Agent" }).click();
-    await page.getByText("7/7 tasks completed", { exact: true }).waitFor();
+    await page.getByText("7/7 已完成", { exact: true }).waitFor();
     await page.getByText("project_completed", { exact: true }).waitFor();
     assert.equal(byRole(await getProject(page, id), "test").output_data.passed, 1);
 
@@ -304,7 +304,7 @@ test("integrated demo with FastAPI, SQLite, Vite and Chromium", { timeout: 90000
 
     await writeFile(join(state, "release-" + id), "");
     await page.getByRole("button", { name: "重新运行" }).click();
-    await page.getByText("7/7 tasks completed", { exact: true }).waitFor();
+    await page.getByText("7/7 已完成", { exact: true }).waitFor();
     await page.getByText("project_completed", { exact: true }).waitFor();
     const completed = await getProject(page, id);
     assert.deepEqual(roles.map((role) => retained(byRole(completed, role))), before);

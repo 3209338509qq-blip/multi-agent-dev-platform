@@ -13,6 +13,8 @@ from app.llm import ChatMessage, LLMProvider
 from app.models import AgentRole, TaskStatus
 
 logger = logging.getLogger("madp.agents.review")
+SOURCE_LIMIT = 160_000
+SOURCE_SUFFIXES = {".py", ".html", ".css", ".js", ".ts", ".tsx", ".md", ".txt"}
 
 REVIEW_SYSTEM_PROMPT = """你是一个资深代码审查员（Review Agent）。审查代码质量并输出结论。
 
@@ -32,6 +34,8 @@ REVIEW_SYSTEM_PROMPT = """你是一个资深代码审查员（Review Agent）。
 3. 代码规范（命名、注释、模块化）
 4. 架构合理性（分层、耦合度）
 5. 潜在性能问题
+
+根据用户需求和 README 声明的运行范围评估问题。已确认会导致功能错误、数据损坏或安全问题的缺陷应阻止交付，指出文件、代码依据与触发条件。把风格建议和超出当前需求的功能建议列为非阻断项。明确说明缺少证据或未看到的代码。
 """
 
 
@@ -43,34 +47,42 @@ class ReviewAgent(BaseAgent):
 
     async def run(self, ctx: AgentContext) -> AgentResult:
         try:
-            # 读取所有源码文件
             src_path = Path(ctx.workspace_path) / "src"
-            source_files = {}
-            if src_path.exists():
-                for f in src_path.rglob("*.py"):
-                    try:
-                        source_files[str(f.relative_to(src_path))] = f.read_text(encoding="utf-8")[:5000]
-                    except Exception:
-                        pass
-                for f in src_path.rglob("*.html"):
-                    try:
-                        source_files[str(f.relative_to(src_path))] = f.read_text(encoding="utf-8")[:5000]
-                    except Exception:
-                        pass
+            remaining = SOURCE_LIMIT
+            excerpts = []
+            omitted = []
+            for path in sorted(src_path.rglob("*")):
+                relative = path.relative_to(src_path)
+                if (path.suffix.lower() not in SOURCE_SUFFIXES or path.is_symlink() or not path.is_file()
+                        or any(part.startswith(".") or part in {"node_modules", "__pycache__", "dist", "venv"}
+                               for part in relative.parts)):
+                    continue
+                try:
+                    with path.open(encoding="utf-8") as source:
+                        content = source.read(remaining + 1)
+                except (OSError, UnicodeError):
+                    omitted.append(relative.as_posix())
+                    continue
+                if len(content) > remaining:
+                    omitted.append(relative.as_posix())
+                    continue
+                excerpts.append(f"\n=== {relative.as_posix()} ===\n{content}\n")
+                remaining -= len(content)
 
-            if not source_files:
+            if not excerpts:
                 return AgentResult(
                     status=TaskStatus.FAILED,
                     error="未找到源码文件",
                 )
 
-            source_context = ""
-            for path, content in source_files.items():
-                source_context += f"\n=== {path} ===\n{content}\n"
-
+            requirement = (ctx.input_data or {}).get("requirement", "")
+            scope = ", ".join(omitted) or "无"
             messages = [
                 ChatMessage(role="system", content=REVIEW_SYSTEM_PROMPT),
-                ChatMessage(role="user", content=f"请审查以下代码：\n{source_context[:10000]}"),
+                ChatMessage(role="user", content=(
+                    f"用户需求：{requirement}\n未读取文件：{scope}\n"
+                    f"请审查以下文件：\n{''.join(excerpts)}"
+                )),
             ]
 
             schema = {"type": "object", "required": ["verdict", "summary"]}

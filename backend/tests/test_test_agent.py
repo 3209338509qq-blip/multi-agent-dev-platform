@@ -97,12 +97,14 @@ async def test_install_failure_stops_before_pytest(tmp_path, monkeypatch):
     (backend / "requirements.txt").write_text("nonexistent-package\n")
     calls = []
 
-    async def command(args, cwd):
+    async def command(args, cwd, **options):
         calls.append(args[2])
+        if args[2] == "venv":
+            assert args[args.index("--python") + 1] == "3.12"
         return (0, "") if args[2] == "venv" else (1, "dependency resolution failed")
 
     monkeypatch.setattr(agent_module, "_run_command", command)
-    result = await PipelineTestAgent().run(AgentContext(
+    result = await PipelineTestAgent(python="3.12").run(AgentContext(
         task_id="test", project_id="project", agent_role=AgentRole.TEST,
         title="测试", description="", workspace_path=str(tmp_path),
     ))
