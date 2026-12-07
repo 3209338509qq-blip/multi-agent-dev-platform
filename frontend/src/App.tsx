@@ -25,15 +25,37 @@ function useHashRoute(): [Page, (page: Page) => void] {
 
 export default function App() {
   const [page, navigate] = useHashRoute();
+  const demo = document.querySelector('meta[name="madp-mode"][content="offline-demo"]') !== null;
+  const [theme, setTheme] = useState(() => {
+    try { return localStorage.getItem("madp-theme") || "system"; }
+    catch { return "system"; }
+  });
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try { localStorage.setItem("madp-theme", theme); } catch { /* storage is optional */ }
+  }, [theme]);
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100">
-      <header className="sticky top-0 z-50 border-b border-slate-800 bg-slate-950/90 backdrop-blur px-6 py-3 flex items-center gap-4">
-        <button onClick={() => navigate({ type: "home" })} className="text-lg font-bold hover:text-blue-400 transition">MADP</button>
-        <span className="text-xs text-slate-500">Multi-Agent Dev Platform</span>
+    <div className="app-shell">
+      <header className="topbar">
+        <div className="topbar-inner">
+          <button onClick={() => navigate({ type: "home" })} className="brand">
+            <span className="brand-mark" aria-hidden="true">M</span>
+            <span><strong>MADP</strong><small>多 Agent 研发平台</small></span>
+          </button>
+          <div className="topbar-actions">
+            {demo && <span className="status-pill" data-status="running" title="使用固定示例，不调用在线模型">离线演示 · 固定示例</span>}
+            <select id="theme" aria-label="外观" value={theme} onChange={event => setTheme(event.target.value)}>
+              <option value="system">跟随系统</option>
+              <option value="light">浅色</option>
+              <option value="dark">深色</option>
+            </select>
+          </div>
+        </div>
       </header>
-      <main className="mx-auto max-w-6xl px-4 py-6">
-        {page.type === "home" && <ProjectList onOpen={(id) => navigate({ type: "project", id })} />}
-        {page.type === "project" && <ProjectDetail projectId={page.id} onBack={() => navigate({ type: "home" })} />}
+      <main className="workspace">
+        {page.type === "home" && <ProjectList supportsSkills={!demo} onOpen={(id) => navigate({ type: "project", id })} />}
+        {page.type === "project" && <ProjectDetail key={page.id} projectId={page.id} onBack={() => navigate({ type: "home" })} />}
       </main>
     </div>
   );

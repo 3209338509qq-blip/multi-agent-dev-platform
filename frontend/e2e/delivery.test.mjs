@@ -1,0 +1,342 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createServer as createTCPServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { chromium } from "playwright";
+import { createServer as createViteServer } from "vite";
+
+const backendDir = fileURLToPath(new URL("../../backend/", import.meta.url));
+const frontendDir = fileURLToPath(new URL("../", import.meta.url));
+const python = resolve(process.env.MADP_E2E_PYTHON || join(backendDir, ".venv/bin/python"));
+const evidenceDir = process.env.MADP_E2E_EVIDENCE_DIR;
+
+async function availablePort() {
+  const probe = createTCPServer();
+  await new Promise((done, fail) => {
+    probe.once("error", fail);
+    probe.listen(0, "127.0.0.1", done);
+  });
+  const { port } = probe.address();
+  await new Promise((done) => probe.close(done));
+  return port;
+}
+
+async function until(description, check, timeout = 15000) {
+  const stop = Date.now() + timeout;
+  while (Date.now() < stop) {
+    const value = await check();
+    if (value) return value;
+    await delay(50);
+  }
+  assert.fail("Timed out waiting for " + description);
+}
+
+async function json(response, status = 200) {
+  const body = await response.json();
+  assert.equal(response.status(), status, JSON.stringify(body));
+  return body;
+}
+
+async function exists(path) {
+  return access(path).then(() => true, () => false);
+}
+
+const projectURL = (base, id) => base + "/#/projects/" + id;
+const projectAPI = (id) => "/api/projects/" + id;
+const byRole = (project, role) => project.tasks.find((task) => task.agent_role === role);
+const retained = ({ id, output_data, dependency_ids, finished_at }) => ({
+  id, output_data, dependency_ids: [...dependency_ids].sort(), finished_at,
+});
+const getProject = async (page, id) => json(await page.request.get(projectAPI(id)));
+
+async function history(page, id, after = 0) {
+  const events = [];
+  while (true) {
+    const pageEvents = await json(await page.request.get(projectAPI(id) + "/events", {
+      params: { after_seq: after },
+    }));
+    if (!pageEvents.length) return events;
+    events.push(...pageEvents);
+    after = pageEvents.at(-1).seq + 1;
+  }
+}
+
+function renderedSeqs(page) {
+  return page.getByRole("log").locator("[data-event-seq]").evaluateAll(
+    (nodes) => nodes.map((node) => Number(node.dataset.eventSeq)),
+  );
+}
+
+async function evidence(page, filename) {
+  if (evidenceDir) await page.screenshot({ path: join(evidenceDir, filename), fullPage: true });
+}
+
+test("integrated demo with FastAPI, SQLite, Vite and Chromium", { timeout: 90000 }, async (t) => {
+  const state = await mkdtemp(join(tmpdir(), "madp-browser-"));
+  let backendPort;
+  let backendURL;
+  const log = [];
+  const pageErrors = [];
+  let backend;
+  let vite;
+  let browser;
+
+  async function startBackend() {
+    backend = spawn(python, ["tests/browser_fixture.py"], {
+      cwd: backendDir,
+      env: {
+        ...process.env,
+        DATABASE_URL: "sqlite+aiosqlite:///" + join(state, "data/platform.db"),
+        WORKSPACE_ROOT: join(state, "workspace"),
+        TASK_MAX_RETRIES: "0",
+        LLM_API_KEY: "",
+        MADP_E2E_STATE: state,
+        MADP_E2E_BACKEND_PORT: String(backendPort),
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    backend.stdout.on("data", (data) => log.push(data.toString()));
+    backend.stderr.on("data", (data) => log.push(data.toString()));
+    backend.on("error", (error) => log.push(String(error)));
+    await until("backend health", async () => {
+      if (backend.exitCode !== null || backend.signalCode !== null) {
+        throw new Error(log.join(""));
+      }
+      return fetch(backendURL + "/health").then((r) => r.ok, () => false);
+    });
+  }
+
+  async function stopBackend(signal) {
+    if (!backend?.pid || backend.exitCode !== null || backend.signalCode !== null) return;
+    const exited = once(backend, "exit");
+    backend.kill(signal);
+    const [, received] = await exited;
+    if (signal === "SIGKILL") assert.equal(received, signal);
+  }
+
+  t.after(async () => {
+    try {
+      await browser?.close();
+      await vite?.close();
+      await stopBackend("SIGTERM");
+      if (evidenceDir) await writeFile(join(evidenceDir, "backend.log"), log.join(""));
+      assert.deepEqual(pageErrors, []);
+    } finally {
+      await rm(state, { recursive: true, force: true });
+    }
+  });
+  if (evidenceDir) await mkdir(evidenceDir, { recursive: true });
+  backendPort = await availablePort();
+  backendURL = "http://127.0.0.1:" + backendPort;
+  await startBackend();
+  vite = await createViteServer({
+    root: frontendDir,
+    // 加载仓库 Vite 配置，只覆盖两个目标的测试端口。
+    server: {
+      host: "127.0.0.1", port: 0, strictPort: true,
+      proxy: { "/api": { target: backendURL }, "/ws": { target: backendURL } },
+    },
+  });
+  await vite.listen();
+  const base = "http://127.0.0.1:" + vite.httpServer.address().port;
+  browser = await chromium.launch();
+
+  async function openPage() {
+    const context = await browser.newContext({ baseURL: base, acceptDownloads: true });
+    const page = await context.newPage();
+    page.on("pageerror", (error) => pageErrors.push(error.message));
+    return page;
+  }
+
+  async function createProject(page, name, requirement) {
+    return json(await page.request.post("/api/projects", {
+      data: { name, requirement, config: { acceptance_flag: "配置保留" } },
+    }), 201);
+  }
+
+  await t.test("create, run, preview UTF-8 and download exact ZIP bytes", async (s) => {
+    const page = await openPage();
+    s.after(() => page.context().close());
+    await page.goto(base);
+    await page.getByRole("button", { name: /新建项目/ }).click();
+    await page.getByPlaceholder("项目名称").fill("成果交付验收");
+    const planSkill = page.getByRole("checkbox", { name: /验收驱动的计划/ });
+    const webSkill = page.getByRole("checkbox", { name: /Web 应用可测性/ });
+    await planSkill.waitFor();
+    assert(await webSkill.isChecked());
+    await planSkill.uncheck();
+    await page.getByPlaceholder("描述你的软件需求...").fill("验收中文成果生成");
+    const created = page.waitForResponse((r) => r.url().endsWith("/api/projects") && r.request().method() === "POST");
+    await page.getByRole("button", { name: "创建项目", exact: true }).click();
+    const { id, status, config } = await json(await created, 201);
+    assert.deepEqual(config.skill_ids, ["webapp-testing", "verification-before-completion"]);
+    assert.equal(status, "planning");
+    assert.deepEqual(await json(await page.request.get(projectAPI(id) + "/artifacts")), { files: [] });
+    await page.getByText("暂无可用成果文件", { exact: true }).waitFor();
+    assert(await page.getByRole("button", { name: "下载 ZIP" }).isDisabled());
+    await page.getByRole("button", { name: "运行 Agent" }).click();
+    await page.getByText("7/7 已完成", { exact: true }).waitFor();
+    await page.getByText("project_completed", { exact: true }).waitFor();
+    assert.equal(byRole(await getProject(page, id), "test").output_data.passed, 1);
+    assert.equal(await page.getByText("技能 · webapp-testing", { exact: true }).count(), 2);
+    assert.equal(await page.getByText("技能 · acceptance-plan", { exact: true }).count(), 0);
+
+    await page.getByRole("button", { name: "刷新文件" }).click();
+    await page.getByRole("button", { name: /raw\.bin/ }).click();
+    await page.getByRole("alert").filter({ hasText: "Only UTF-8 text can be previewed" }).waitFor();
+    assert.equal(await page.getByRole("button", { name: /fixture-secret/ }).count(), 0);
+    assert.equal((await page.request.get(projectAPI(id) + "/artifacts/file", {
+      params: { path: "src/backend/.fixture-secret" },
+    })).status(), 403);
+    await page.getByRole("button", { name: /说明\.txt/ }).click();
+    const chinese = "成果验收：你好，世界！\n";
+    await page.locator("pre code").getByText(chinese.trim()).waitFor();
+    assert.equal(await page.locator("pre code").textContent(), chinese);
+
+    const downloading = page.waitForEvent("download");
+    await page.getByRole("button", { name: "下载 ZIP" }).click();
+    const download = await downloading;
+    assert.equal(download.suggestedFilename(), "project-" + id + ".zip");
+    const zipPath = join(state, "delivery.zip");
+    await download.saveAs(zipPath);
+    const archived = JSON.parse(execFileSync(python, [
+      "-c",
+      "import json,sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); print(json.dumps({n:z.read(n).hex() for n in z.namelist()}))",
+      zipPath,
+    ], { encoding: "utf8" }));
+    const expected = {
+      "src/backend/说明.txt": Buffer.from(chinese).toString("hex"),
+      "src/backend/raw.bin": "00ff10",
+      "src/backend/requirements.txt": Buffer.from("# No additional packages for this fixture\n").toString("hex"),
+      "src/backend/tests/test_demo.py": Buffer.from("def test_delivery():\n    assert 2 + 2 == 4\n").toString("hex"),
+      "src/frontend/index.html": Buffer.from("<p>验收前端</p>\n").toString("hex"),
+    };
+    assert.deepEqual(archived, expected);
+    s.diagnostic("ZIP entries verified byte-for-byte: " + Object.keys(archived).join(", "));
+    await evidence(page, "01-delivery.png");
+  });
+
+  await t.test("failed generated tests keep diagnostics and block Git", async (s) => {
+    const page = await openPage();
+    s.after(() => page.context().close());
+    const { id } = await createProject(page, "失败诊断验收", "验收断言失败与配置");
+    await page.goto(projectURL(base, id));
+    await page.getByRole("button", { name: "运行 Agent" }).click();
+    await page.getByText("project_failed", { exact: true }).waitFor();
+    await page.getByText("查看测试诊断", { exact: true }).click();
+    await page.locator(".task-diagnostic pre").getByText(/fixture assertion failed/).waitFor();
+    const project = await getProject(page, id);
+    assert.equal(byRole(project, "test").output_data.failed, 1);
+    assert.equal(byRole(project, "review").status, "blocked");
+    assert.equal(byRole(project, "git").status, "blocked");
+    await page.evaluate(() => scrollTo(0, 0));
+    await evidence(page, "04-failed-diagnostics.png");
+  });
+
+  await t.test("concurrent run, cancel offline, and replay 2 pages without gaps or duplicates", async (s) => {
+    const controller = await openPage();
+    const observer = await openPage();
+    s.after(() => Promise.all([controller.context().close(), observer.context().close()]));
+    const { id } = await createProject(controller, "取消与事件验收", "验收暂停与配置");
+    const cursorRequests = [];
+    let offline = false;
+    let observerSocket;
+    await observer.routeWebSocket(/\/ws\/projects\//, (socket) => {
+      cursorRequests.push(Number(new URL(socket.url()).searchParams.get("after_seq")));
+      if (offline) return socket.close();
+      observerSocket = socket;
+      socket.connectToServer();
+    });
+    await Promise.all([observer.goto(projectURL(base, id)), controller.goto(projectURL(base, id))]);
+    const starts = await Promise.all([controller, observer, controller].map(
+      (page) => page.request.post(projectAPI(id) + "/run"),
+    ));
+    assert.deepEqual(starts.map((r) => r.status()).sort(), [200, 409, 409]);
+    await until("paused backend task", async () => byRole(await getProject(controller, id), "backend")?.status === "running");
+    await observer.getByText("agent_started", { exact: true }).first().waitFor();
+    offline = true;
+    await observerSocket.close();
+    const seen = await renderedSeqs(observer);
+    const { count } = await json(await controller.request.post("/api/e2e/projects/" + id + "/legacy-events"));
+    await controller.getByRole("button", { name: "取消运行" }).click();
+    await controller.getByText("project_cancelled", { exact: true }).waitFor();
+    assert(await exists(join(state, "stopped-" + id)));
+    assert.deepEqual(await renderedSeqs(observer), seen);
+    const cancelled = await getProject(controller, id);
+    assert.equal(cancelled.status, "cancelled");
+    assert.equal(byRole(cancelled, "backend").status, "cancelled");
+    assert.equal(byRole(cancelled, "pm").status, "success");
+    assert.equal(byRole(cancelled, "architect").status, "success");
+
+    const rest = await history(controller, id);
+    assert(rest.length > 500);
+    assert.equal(rest.filter((event) => event.type === "project_cancelled").length, 1);
+    const legacy = rest.filter((event) => event.type === "legacy_fixture");
+    assert.equal(legacy.length, count);
+    assert(legacy.every((event) => event.payload.seq === event.seq && event.seq > 0));
+    const inclusive = await json(await controller.request.get(projectAPI(id) + "/events", {
+      params: { after_seq: seen.at(-1) },
+    }));
+    assert.equal(inclusive[0].seq, seen.at(-1));
+
+    offline = false;
+    await observer.getByText("project_cancelled", { exact: true }).waitFor();
+    const seqs = rest.map((event) => event.seq);
+    assert.deepEqual(await renderedSeqs(observer), seqs);
+    assert.deepEqual(await renderedSeqs(controller), seqs);
+    assert.equal(new Set(seqs).size, seqs.length);
+    assert(cursorRequests.slice(1).includes(seen.at(-1) + 1));
+    const hash = createHash("sha256").update(JSON.stringify(seqs)).digest("hex");
+    s.diagnostic("Two sessions and REST agreed on " + rest.length + " ordered events, including " + count +
+      " legacy rows. Ordered cursor SHA-256: " + hash);
+    await evidence(observer, "02-reconnected.png");
+  });
+
+  await t.test("SIGKILL and restart preserve successful task IDs, outputs, and dependencies", async (s) => {
+    const page = await openPage();
+    s.after(() => page.context().close());
+    const { id } = await createProject(page, "重启恢复验收", "验收暂停与配置");
+    await page.goto(projectURL(base, id));
+    await page.getByRole("button", { name: "运行 Agent" }).click();
+    const interrupted = await until("backend running after PM, Architect, and Frontend finished", async () => {
+      const project = await getProject(page, id);
+      return byRole(project, "backend")?.status === "running" &&
+        byRole(project, "frontend").status === "success" && project;
+    });
+    const roles = ["pm", "architect", "frontend"];
+    const before = roles.map((role) => retained(byRole(interrupted, role)));
+    assert.deepEqual(before[1].dependency_ids, [before[0].id]);
+    assert.deepEqual(before[2].dependency_ids, [before[1].id]);
+    await stopBackend("SIGKILL");
+    assert.equal(await exists(join(state, "stopped-" + id)), false);
+    await startBackend();
+    await page.reload();
+    await page.getByRole("button", { name: "重新运行" }).waitFor();
+    const recovered = await getProject(page, id);
+    assert.equal(recovered.status, "failed");
+    assert.equal(byRole(recovered, "backend").status, "failed");
+    assert.deepEqual(roles.map((role) => retained(byRole(recovered, role))), before);
+    const recovery = (await history(page, id)).filter((event) => event.type === "project_failed");
+    assert.equal(recovery.length, 1);
+    assert.match(recovery[0].payload.reason, /backend restart/);
+
+    await writeFile(join(state, "release-" + id), "");
+    await page.getByRole("button", { name: "重新运行" }).click();
+    await page.getByText("7/7 已完成", { exact: true }).waitFor();
+    await page.getByText("project_completed", { exact: true }).waitFor();
+    const completed = await getProject(page, id);
+    assert.deepEqual(roles.map((role) => retained(byRole(completed, role))), before);
+    assert.deepEqual(completed.tasks.map((task) => task.id).sort(), interrupted.tasks.map((task) => task.id).sort());
+    const terminals = (await history(page, id)).filter((event) => /^project_(failed|completed|cancelled)$/.test(event.type));
+    assert.deepEqual(terminals.map((event) => event.type), ["project_failed", "project_completed"]);
+    s.diagnostic("SIGKILL left the SQLite file intact; one recovery event and one subsequent completion were recorded.");
+    await evidence(page, "03-recovered.png");
+  });
+});

@@ -4,11 +4,33 @@ create_default_registry() 注册全部 8 个 Agent（使用配置的 LLM Provide
 测试通过 set_registry() 注入 ScriptedAgent 覆盖。
 """
 from __future__ import annotations
-from app.agents import BaseAgent
 from app.orchestrator.orchestrator import AgentRegistry
 from app.models import AgentRole
 
 _registry: AgentRegistry | None = None
+
+
+class ModelConfigurationError(ValueError):
+    """The default model cannot be used with the current local settings."""
+
+
+def _validate_model_settings(settings) -> None:
+    import httpx
+
+    if settings.llm_provider.strip() != "openai_compatible":
+        raise ModelConfigurationError("当前仅支持 OpenAI 兼容模型。请设置 LLM_PROVIDER=openai_compatible。")
+    if not settings.llm_api_key.strip():
+        raise ModelConfigurationError("未配置模型密钥。请在 .env 中填写 LLM_API_KEY，然后重启后端。")
+    if not settings.llm_model.strip():
+        raise ModelConfigurationError("未配置模型名称。请在 .env 中填写 LLM_MODEL，然后重启后端。")
+
+    try:
+        url = httpx.URL(settings.llm_base_url.strip())
+    except httpx.InvalidURL:
+        raise ModelConfigurationError("模型地址无效。请检查 .env 中的 LLM_BASE_URL。") from None
+    if (url.scheme not in {"http", "https"} or not url.host or url.userinfo
+            or url.query or url.fragment):
+        raise ModelConfigurationError("模型地址无效。请检查 .env 中的 LLM_BASE_URL。")
 
 
 def get_registry() -> AgentRegistry:
@@ -38,11 +60,13 @@ def create_default_registry() -> AgentRegistry:
 
     settings = get_settings()
 
+    _validate_model_settings(settings)
+
     # 创建 LLM Provider
     llm = OpenAICompatProvider(
-        base_url=settings.llm_base_url,
-        api_key=settings.llm_api_key,
-        model=settings.llm_model,
+        base_url=settings.llm_base_url.strip(),
+        api_key=settings.llm_api_key.strip(),
+        model=settings.llm_model.strip(),
         timeout=settings.llm_timeout_seconds,
         max_retries=settings.llm_max_retries,
     )
@@ -52,7 +76,7 @@ def create_default_registry() -> AgentRegistry:
     registry.register(ArchitectAgent(llm))
     registry.register(BackendAgent(llm))
     registry.register(FrontendAgent(llm))
-    registry.register(TestAgent())
+    registry.register(TestAgent(python=settings.test_python))
     registry.register(ReviewAgent(llm))
     registry.register(DebugAgent(llm))
     registry.register(GitAgent())
