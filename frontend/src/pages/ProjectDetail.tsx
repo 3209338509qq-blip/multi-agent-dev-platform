@@ -1,7 +1,6 @@
 import ProjectArtifacts from "./ProjectArtifacts";
 import { useEffect, useState, useCallback, useRef } from "react";
 import { getProject, runProject, cancelProject, connectWS, type Project, type Task, type Event } from "../api";
-
 import { projectStatus } from "../status";
 
 const TASK_STATUS: Record<string, string> = {
@@ -10,11 +9,20 @@ const TASK_STATUS: Record<string, string> = {
 };
 
 const ROLES: Record<string, { name: string; code: string }> = {
-  pm: {name: "需求分析", code: "PM"}, architect: {name: "架构设计", code: "AR"},
-  backend: {name: "后端开发", code: "BE"}, frontend: {name: "前端开发", code: "FE"},
-  test: {name: "自动测试", code: "QA"}, review: {name: "代码审查", code: "CR"},
-  debug: {name: "问题修复", code: "DB"}, git: {name: "Git 交付", code: "GT"},
+  pm: { name: "需求分析", code: "PM" }, architect: { name: "架构设计", code: "AR" },
+  backend: { name: "后端开发", code: "BE" }, frontend: { name: "前端开发", code: "FE" },
+  test: { name: "自动测试", code: "QA" }, review: { name: "代码审查", code: "CR" },
+  debug: { name: "问题修复", code: "DB" }, git: { name: "Git 交付", code: "GT" },
 };
+
+function formatDuration(start: string | null, end: string | null): string | null {
+  if (!start || !end) return null;
+  const ms = new Date(end).getTime() - new Date(start).getTime();
+  if (!Number.isFinite(ms) || ms < 0) return null;
+  if (ms < 1000) return `${ms}ms`;
+  const sec = ms / 1000;
+  return sec < 60 ? `${sec.toFixed(1)}s` : `${Math.floor(sec / 60)}m${Math.round(sec % 60)}s`;
+}
 
 export default function ProjectDetail({ projectId, onBack }: { projectId: string; onBack: () => void }) {
   const [project, setProject] = useState<(Project & { tasks: Task[] }) | null>(null);
@@ -114,18 +122,41 @@ export default function ProjectDetail({ projectId, onBack }: { projectId: string
       </section>
 
       {error && <p role="alert" className="error-note">{error}</p>}
+
       <div className="detail-grid">
         <section className="panel">
-          <div className="section-head"><h2>任务进度</h2><span className="mono subtle">{doneCount}/{tasks.length} 已完成</span></div>
-          <progress className="progress" max={100} value={percent} aria-label="任务完成度" />
+          <div className="section-head">
+            <h2>任务进度</h2>
+            <span className="mono subtle">{doneCount}/{tasks.length} 已完成</span>
+          </div>
+          <div className="progress-track" role="progressbar" aria-label="任务完成度" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
+            <div className="progress-fill" style={{ width: `${percent}%` }} />
+          </div>
+          {tasks.length > 1 && (
+            <div className="pipeline-strip" aria-label="Agent 流水线阶段">
+              {tasks.map(t => {
+                const role = ROLES[t.agent_role] ?? { name: t.agent_role, code: "··" };
+                return (
+                  <div key={t.id} className="pipeline-step" data-status={t.status}>
+                    <span className="pipeline-step-dot" aria-hidden="true" />
+                    <div className="pipeline-step-copy">
+                      <strong>{role.code} · {role.name}</strong>
+                      <small>{TASK_STATUS[t.status] ?? t.status}</small>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
           <ul className="task-list">
             {tasks.map(t => {
-              const role = ROLES[t.agent_role] ?? {name: t.agent_role, code: "··"};
+              const role = ROLES[t.agent_role] ?? { name: t.agent_role, code: "··" };
               const skills = activeSkills.get(t.id) ?? [];
               const diagnostic = t.agent_role === "test" ? t.output_data?.output : undefined;
+              const duration = formatDuration(t.started_at, t.finished_at);
               return (
                 <li key={t.id} className="task-row">
-                  <span className="role-mark" aria-hidden="true">{role.code}</span>
+                  <span className="role-mark" data-status={t.status} aria-hidden="true">{role.code}</span>
                   <div className="task-copy">
                     <strong>{role.name}</strong>
                     <small>{t.title} · {t.dependency_ids.length ? t.dependency_ids.length + " 个依赖" : "入口任务"}</small>
@@ -138,8 +169,11 @@ export default function ProjectDetail({ projectId, onBack }: { projectId: string
                       </details>
                     )}
                   </div>
-                  <span className="status-pill" data-status={t.status}>{TASK_STATUS[t.status] ?? t.status}</span>
-                  {t.retry_count > 0 && <small className="subtle">×{t.retry_count}</small>}
+                  <div className="task-meta">
+                    {duration && <span className="task-duration">{duration}</span>}
+                    <span className="status-pill" data-status={t.status}>{TASK_STATUS[t.status] ?? t.status}</span>
+                    {t.retry_count > 0 && <small className="subtle mono">×{t.retry_count}</small>}
+                  </div>
                 </li>
               );
             })}
@@ -148,7 +182,10 @@ export default function ProjectDetail({ projectId, onBack }: { projectId: string
         </section>
 
         <section className="panel">
-          <div className="section-head"><h2>实时事件</h2><span className="mono subtle">{events.length}</span></div>
+          <div className="section-head">
+            <h2>实时事件</h2>
+            <span className="mono subtle">{events.length}</span>
+          </div>
           <div ref={logRef} role="log" aria-label="实时事件" className="event-log">
             {events.map(e => (
               <div key={e.seq} data-event-seq={e.seq} className="event-row" data-event-kind={e.type.includes("fail") ? "failed" : e.type.includes("complete") ? "success" : "neutral"}>
@@ -161,7 +198,7 @@ export default function ProjectDetail({ projectId, onBack }: { projectId: string
         </section>
       </div>
 
-      <ProjectArtifacts key={projectId} projectId={projectId} />
+      <ProjectArtifacts key={projectId} projectId={projectId} projectStatus={project.status} />
     </div>
   );
 }

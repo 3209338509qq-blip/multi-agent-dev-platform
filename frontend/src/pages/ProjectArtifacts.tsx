@@ -1,66 +1,136 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { listArtifacts, previewArtifact, downloadArtifacts, type Artifact, type ArtifactPreview } from "../api";
 
-export default function ProjectArtifacts({ projectId }: { projectId: string }) {
+function formatSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+export default function ProjectArtifacts({ projectId, projectStatus }: { projectId: string; projectStatus?: string }) {
   const [files, setFiles] = useState<Artifact[]>([]);
   const [preview, setPreview] = useState<ArtifactPreview | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [previewing, setPreviewing] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [fileQuery, setFileQuery] = useState("");
   const request = useRef(0);
   const listRequest = useRef(0);
-  async function refresh() {
+  const copyTimer = useRef<number | undefined>(undefined);
+
+  const refresh = useCallback(async () => {
     const current = ++listRequest.current;
     ++request.current;
-    setPreview(null); setPreviewing(false); setLoading(true); setError("");
+    setPreview(null); setPreviewing(false); setLoading(true); setError(""); setCopied(false);
     try {
       const result = await listArtifacts(projectId);
       if (current === listRequest.current) setFiles(result.files);
     } catch (e) {
       if (current === listRequest.current) { setFiles([]); setError(String(e)); }
-    } finally { if (current === listRequest.current) setLoading(false); }
-  }
-  useEffect(() => {
-    refresh();
-    return () => { ++request.current; ++listRequest.current; };
+    } finally {
+      if (current === listRequest.current) setLoading(false);
+    }
   }, [projectId]);
+
+  useEffect(() => {
+    void refresh();
+    return () => {
+      ++request.current;
+      ++listRequest.current;
+      window.clearTimeout(copyTimer.current);
+    };
+  }, [refresh]);
+
+  useEffect(() => {
+    if (projectStatus === "completed") {
+      void refresh();
+    }
+  }, [projectStatus, refresh]);
+
   async function select(path: string) {
     const current = ++request.current;
-    setPreview(null); setError(""); setPreviewing(true);
+    setPreview(null); setError(""); setPreviewing(true); setCopied(false);
     try {
       const result = await previewArtifact(projectId, path);
       if (current === request.current) setPreview(result);
-    } catch (e) { if (current === request.current) setError(String(e)); }
-    finally { if (current === request.current) setPreviewing(false); }
+    } catch (e) {
+      if (current === request.current) setError(String(e));
+    } finally {
+      if (current === request.current) setPreviewing(false);
+    }
   }
+
   async function download() {
     setDownloading(true); setError("");
     try { await downloadArtifacts(projectId); }
     catch (e) { setError(String(e)); }
     finally { setDownloading(false); }
   }
-  return <section className="panel">
-    <div className="section-head artifact-head">
-      <h2>成果文件</h2>
-      <div className="actions">
-        <button onClick={refresh} disabled={loading} className="button compact">{loading ? "加载中…" : "刷新文件"}</button>
-        <button onClick={download} disabled={loading || downloading || !files.length} className="button primary compact">{downloading ? "打包中…" : "下载 ZIP"}</button>
+
+  async function copyPreview() {
+    if (!preview) return;
+    try {
+      await navigator.clipboard.writeText(preview.content);
+      setCopied(true);
+      window.clearTimeout(copyTimer.current);
+      copyTimer.current = window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setError("无法自动写入剪贴板，请手动选中代码复制");
+    }
+  }
+
+  const query = fileQuery.trim().toLowerCase();
+  const visibleFiles = query ? files.filter(f => f.path.toLowerCase().includes(query)) : files;
+
+  return (
+    <section className="panel">
+      <div className="section-head artifact-head">
+        <h2>成果文件{files.length > 0 ? ` (${files.length})` : ""}</h2>
+        <div className="actions">
+          <button onClick={refresh} disabled={loading} className="button compact">{loading ? "加载中…" : "刷新文件"}</button>
+          <button onClick={download} disabled={loading || downloading || !files.length} className="button primary compact">{downloading ? "打包中…" : "下载 ZIP"}</button>
+        </div>
       </div>
-    </div>
-    <p className="artifact-note">运行期间文件可能变化。仅预览 256 KiB 以内的 UTF-8 文本。</p>
-    {error && <p role="alert" className="error-note artifact-note">{error}</p>}
-    <div className="artifact-grid">
-      <div className="file-list">
-        {!loading && !files.length && <p className="empty">暂无可用成果文件</p>}
-        {files.map(file => <button key={file.path} onClick={() => select(file.path)} className="file-row" aria-pressed={preview?.path === file.path}>
-          <span>{file.path}</span><small>{file.size} B</small>
-        </button>)}
+      <p className="artifact-note">运行期间文件可能变化。仅预览 256 KiB 以内的 UTF-8 文本。</p>
+      {error && <p role="alert" className="error-note artifact-note">{error}</p>}
+      <div className="artifact-grid">
+        <div className="file-sidebar">
+          {files.length > 5 && (
+            <div className="file-filter">
+              <input
+                type="search"
+                aria-label="筛选成果文件"
+                placeholder="筛选文件路径…"
+                value={fileQuery}
+                onChange={event => setFileQuery(event.target.value)}
+              />
+            </div>
+          )}
+          <div className="file-list">
+            {!loading && !files.length && <p className="empty">暂无可用成果文件</p>}
+            {!loading && files.length > 0 && !visibleFiles.length && <p className="empty">无匹配文件</p>}
+            {visibleFiles.map(file => (
+              <button key={file.path} onClick={() => select(file.path)} className="file-row" aria-pressed={preview?.path === file.path}>
+                <span>{file.path}</span>
+                <small>{formatSize(file.size)}</small>
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="file-preview">
+          <div className="preview-bar">
+            <p className="preview-path subtle">{previewing ? "读取中…" : preview?.path || "选择左侧文件查看源码"}</p>
+            {preview && (
+              <button type="button" onClick={copyPreview} className="button compact ghost">
+                {copied ? "已复制" : "复制代码"}
+              </button>
+            )}
+          </div>
+          {preview && <pre><code>{preview.content}</code></pre>}
+        </div>
       </div>
-      <div className="file-preview">
-        <p className="subtle">{previewing ? "读取中…" : preview?.path || "选择文件查看代码"}</p>
-        {preview && <pre><code>{preview.content}</code></pre>}
-      </div>
-    </div>
-  </section>;
+    </section>
+  );
 }

@@ -136,11 +136,12 @@ test("integrated demo with FastAPI, SQLite, Vite and Chromium", { timeout: 90000
   backendPort = await availablePort();
   backendURL = "http://127.0.0.1:" + backendPort;
   await startBackend();
+  const vitePort = await availablePort();
   vite = await createViteServer({
     root: frontendDir,
     // 加载仓库 Vite 配置，只覆盖两个目标的测试端口。
     server: {
-      host: "127.0.0.1", port: 0, strictPort: true,
+      host: "127.0.0.1", port: vitePort, strictPort: true,
       proxy: { "/api": { target: backendURL }, "/ws": { target: backendURL } },
     },
   });

@@ -1,7 +1,28 @@
 import { useEffect, useState, useCallback } from "react";
 import { listProjects, createProject, listSkills, type AgentSkill, type Project } from "../api";
-
 import { projectStatus } from "../status";
+
+type FilterKind = "all" | "active" | "completed" | "failed";
+
+const ACTIVE_STATUSES = new Set(["architecting", "coding", "testing", "reviewing"]);
+
+const PRESETS = [
+  {
+    label: "个人词汇练习",
+    name: "每日词汇复习助手",
+    requirement: "构建一个个人英语词汇每日复习 Web 应用，支持词库管理、按遗忘曲线推送今日单词、掌握度标记与学习进度统计。",
+  },
+  {
+    label: "班费收支管理",
+    name: "班级财务记账系统",
+    requirement: "开发一个班费收支管理系统，支持成员列表、收入/支出流水录入、分类筛选、余额汇总与月度报表。",
+  },
+  {
+    label: "极简待办看板",
+    name: "轻量任务看板",
+    requirement: "实现一个个人任务看板应用，支持待办/进行中/已完成三列状态切换、优先级标签、截止日期提醒与关键词搜索。",
+  },
+];
 
 export default function ProjectList({ onOpen, supportsSkills }: {
   onOpen: (id: string) => void; supportsSkills: boolean;
@@ -15,6 +36,8 @@ export default function ProjectList({ onOpen, supportsSkills }: {
   const [skills, setSkills] = useState<AgentSkill[]>([]);
   const [selectedSkillIds, setSelectedSkillIds] = useState<string[] | null>(null);
   const [skillError, setSkillError] = useState(false);
+  const [filter, setFilter] = useState<FilterKind>("all");
+  const [query, setQuery] = useState("");
   const skillIds = selectedSkillIds ?? skills.map(skill => skill.name);
 
   useEffect(() => {
@@ -55,29 +78,54 @@ export default function ProjectList({ onOpen, supportsSkills }: {
   };
 
   const completed = projects.filter(project => project.status === "completed").length;
-  const active = projects.filter(project => ["architecting", "coding", "testing", "reviewing"].includes(project.status)).length;
+  const active = projects.filter(project => ACTIVE_STATUSES.has(project.status)).length;
+  const keyword = query.trim().toLowerCase();
+  const visibleProjects = projects.filter(project => {
+    if (filter === "active" && !ACTIVE_STATUSES.has(project.status)) return false;
+    if (filter === "completed" && project.status !== "completed") return false;
+    if (filter === "failed" && project.status !== "failed" && project.status !== "cancelled") return false;
+    if (keyword && !`${project.name} ${project.requirement}`.toLowerCase().includes(keyword)) return false;
+    return true;
+  });
 
   return (
     <div className="page-stack">
       <section className="workspace-heading">
         <div>
-          <p className="eyebrow">研发工作台</p>
+          <p className="eyebrow">Multi-Agent Workspace</p>
           <h1>项目列表</h1>
+          <p className="requirement">输入软件需求，自动编排需求拆解、架构设计、前后端编码、测试验证与代码审查。</p>
         </div>
-        <button type="button" onClick={() => setShowCreate(true)} className="button primary">＋ 新建项目</button>
+        <button type="button" onClick={() => setShowCreate(open => !open)} className="button primary">
+          {showCreate ? "收起表单" : "＋ 新建项目"}
+        </button>
       </section>
 
       <div className="metrics" aria-label="项目统计">
         <div><span>全部项目</span><strong>{projects.length}</strong></div>
-        <div><span>运行中</span><strong>{active}</strong></div>
-        <div><span>已交付</span><strong>{completed}</strong></div>
+        <div data-tone="active"><span>运行中</span><strong>{active}</strong></div>
+        <div data-tone="good"><span>已交付</span><strong>{completed}</strong></div>
       </div>
 
       {error && <p role="alert" className="error-note">{error}</p>}
 
       {showCreate && (
         <form className="panel form-panel" onSubmit={event => { event.preventDefault(); void handleCreate(); }}>
-          <h2>新建项目</h2>
+          <div className="form-head">
+            <h2>新建项目</h2>
+            <div className="preset-row" aria-label="快速模板">
+              {PRESETS.map(preset => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  className="preset-chip"
+                  onClick={() => { setName(preset.name); setReq(preset.requirement); }}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+          </div>
           <label htmlFor="project-name">项目名称</label>
           <input id="project-name" value={name} onChange={e => setName(e.target.value)} placeholder="项目名称" required autoFocus />
           <label htmlFor="project-requirement">软件需求</label>
@@ -107,13 +155,49 @@ export default function ProjectList({ onOpen, supportsSkills }: {
         </form>
       )}
 
+      {projects.length > 0 && (
+        <div className="list-toolbar">
+          <div className="filter-tabs" role="group" aria-label="按状态筛选">
+            {([
+              ["all", "全部"],
+              ["active", "运行中"],
+              ["completed", "已交付"],
+              ["failed", "失败/取消"],
+            ] as const).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                className="filter-tab"
+                aria-pressed={filter === key}
+                onClick={() => setFilter(key)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <input
+            type="search"
+            className="search-input"
+            aria-label="搜索项目"
+            placeholder="搜索项目名称或需求…"
+            value={query}
+            onChange={event => setQuery(event.target.value)}
+          />
+        </div>
+      )}
+
       <section className="project-list" aria-label="项目">
-        {projects.length === 0 && <p className="panel empty">暂无项目</p>}
-        {projects.map(p => (
+        {projects.length === 0 && <p className="panel empty">暂无项目，点击右上角「新建项目」开始一次多 Agent 研发交付。</p>}
+        {projects.length > 0 && visibleProjects.length === 0 && <p className="panel empty">没有匹配当前筛选条件的项目</p>}
+        {visibleProjects.map(p => (
           <button key={p.id} onClick={() => onOpen(p.id)} className="project-row">
-            <span className="project-glyph" aria-hidden="true">▤</span>
-            <span className="project-copy"><strong>{p.name}</strong><span>{p.requirement}</span></span>
+            <span className="project-glyph" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M4 7V5a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7Z" />
+              </svg>
+            </span>
             <span className="status-pill" data-status={p.status}>{projectStatus(p.status)}</span>
+            <span className="project-copy"><strong>{p.name}</strong><span>{p.requirement}</span></span>
             <time dateTime={p.created_at}>{new Date(p.created_at).toLocaleDateString("zh-CN")}</time>
             <span className="chevron" aria-hidden="true">›</span>
           </button>
