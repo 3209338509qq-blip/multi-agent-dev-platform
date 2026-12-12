@@ -1119,3 +1119,51 @@ h2 {
     animation: none !important;
   }
 }
+
+.work-views { justify-self: start; align-self: flex-start; width: fit-content; max-width: 100%; }
+.work-views .filter-tab { padding: 8px 14px; font-size: 13px; }
+.pipeline-step { text-align: left; color: var(--fg); }
+.pipeline-step:is(:hover, [aria-pressed="true"]) {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.task-open {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  color: var(--fg);
+  text-align: left;
+  font-size: 13px;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+.task-open:is(:hover, [aria-pressed="true"]), .inspect-body .task-open { color: var(--accent); }
+.task-inspector { display: grid; gap: 14px; min-width: 0; grid-template-columns: minmax(0,1fr); }
+.task-inspector h2 { overflow-wrap: anywhere; }
+.task-inspector .button { flex: none; }
+.inspect-body { padding: 16px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; font-size: 13px; overflow-wrap: anywhere; }
+.inspect-body .button { justify-self: start; }
+.event-filter { padding: 12px 12px 0; }
+.event-filter input { min-width: 0; width: 100%; }
+.history .section-head { flex-wrap: wrap; }
+.history .actions { max-width: 100%; flex-wrap: wrap; }
+.history select {
+  color: var(--fg); background: var(--surface); border: 1px solid var(--line);
+  border-radius: var(--radius-sm); padding: 7px; max-width: min(100%, 320px); font-size: 13px;
+}
+.run-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 80px 72px;
+  align-items: center; gap: 12px; padding: 15px 18px; font-size: 13px; overflow-wrap: anywhere;
+}
+.run-row + .run-row { border-top: 1px solid var(--line); }
+.run-row small { display: block; margin-top: 4px; color: var(--muted); }
+.run-row .task-error { grid-column: 1 / -1; }
+.run-row .status-pill { justify-self: end; }
+@media (max-width: 640px) {
+  .work-views .filter-tab { padding: 7px 9px; font-size: 12px; }
+  .run-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .run-row > div { grid-column: 1; }
+  .run-row .status-pill { grid-area: 1 / 2; }
+  .run-row .mono { grid-area: 2 / 2; }
+  .task-meta { flex-direction: column; }
+}

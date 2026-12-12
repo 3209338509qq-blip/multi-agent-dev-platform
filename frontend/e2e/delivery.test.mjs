@@ -162,12 +162,32 @@ test("integrated demo with FastAPI, SQLite, Vite and Chromium", { timeout: 90000
     }), 201);
   }
 
+  await t.test("reconnect recovers a failed detail request without new events", async (s) => {
+    const page = await openPage();
+    s.after(() => page.context().close());
+    const { id, name } = await createProject(page, "详情恢复验收", "等待网络恢复");
+    let offline = true;
+    await page.route("**" + projectAPI(id), (route) => offline
+      ? route.fulfill({ status: 503, json: { detail: "详情暂不可用" } })
+      : route.continue());
+    await page.routeWebSocket(/\/ws\/projects\//, (socket) => {
+      if (offline) return socket.close();
+      // Keep the recovered connection idle so no replay can trigger a refresh.
+      socket.onMessage(() => {});
+    });
+    await page.goto(projectURL(base, id));
+    await page.getByRole("alert").filter({ hasText: "详情暂不可用" }).waitFor({ timeout: 5000 });
+    offline = false;
+    await page.getByRole("heading", { name }).waitFor({ timeout: 5000 });
+    assert.equal(await page.getByRole("alert").count(), 0);
+  });
+
   await t.test("create, run, preview UTF-8 and download exact ZIP bytes", async (s) => {
     const page = await openPage();
     s.after(() => page.context().close());
     await page.goto(base);
     await page.getByRole("button", { name: /新建项目/ }).click();
-    await page.getByPlaceholder("项目名称").fill("成果交付验收");
+    await page.getByRole("textbox", { name: "项目名称", exact: true }).fill("成果交付验收");
     const planSkill = page.getByRole("checkbox", { name: /验收驱动的计划/ });
     const webSkill = page.getByRole("checkbox", { name: /Web 应用可测性/ });
     await planSkill.waitFor();
@@ -184,11 +204,33 @@ test("integrated demo with FastAPI, SQLite, Vite and Chromium", { timeout: 90000
     assert(await page.getByRole("button", { name: "下载 ZIP" }).isDisabled());
     await page.getByRole("button", { name: "运行 Agent" }).click();
     await page.getByText("7/7 已完成", { exact: true }).waitFor();
+    await page.getByText(/本次运行 Token 用量 [1-9]/).waitFor();
     await page.getByText("project_completed", { exact: true }).waitFor();
     assert.equal(byRole(await getProject(page, id), "test").output_data.passed, 1);
     assert.equal(await page.getByText("技能 · webapp-testing", { exact: true }).count(), 2);
     assert.equal(await page.getByText("技能 · acceptance-plan", { exact: true }).count(), 0);
 
+    await page.getByRole("button", { name: "架构设计 ›" }).click();
+    await page.getByText("查看任务产出").click();
+    await page.getByRole("region", { name: "任务详情" }).getByText(/api_design/).waitFor();
+    await page.getByRole("searchbox", { name: "筛选事件类型" }).fill("agent_completed");
+    assert.equal(await page.getByRole("log").locator("[data-event-seq]").count(), 1);
+    await page.getByRole("button", { name: "查看该任务的执行记录" }).click();
+    const runs = page.getByRole("region", { name: "运行记录" });
+    await runs.getByText(/Agent 执行记录 · 1 次/).waitFor();
+    await runs.getByRole("combobox").selectOption("");
+    await runs.getByText(/Agent 执行记录 · 7 次/).waitFor();
+    assert.equal(await runs.getByRole("article").count(), 7);
+    await page.setViewportSize({ width: 390, height: 844 });
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.getByRole("button", { name: "测试与审查" }).click();
+    await page.getByText("通过 1", { exact: true }).waitFor();
+    await page.getByText("暂无审查结论").waitFor();
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.getByRole("button", { name: "任务协作" }).click();
+    await page.getByRole("button", { name: "取消筛选" }).click();
+    await page.getByRole("searchbox", { name: "筛选事件类型" }).clear();
     await page.getByRole("button", { name: "刷新文件" }).click();
     await page.getByRole("button", { name: /raw\.bin/ }).click();
     await page.getByRole("alert").filter({ hasText: "Only UTF-8 text can be previewed" }).waitFor();
@@ -233,6 +275,10 @@ test("integrated demo with FastAPI, SQLite, Vite and Chromium", { timeout: 90000
     await page.getByText("project_failed", { exact: true }).waitFor();
     await page.getByText("查看测试诊断", { exact: true }).click();
     await page.locator(".task-diagnostic pre").getByText(/fixture assertion failed/).waitFor();
+    await page.getByRole("button", { name: "测试与审查" }).click();
+    await page.getByText("失败 1", { exact: true }).waitFor();
+    await page.getByText("已阻塞", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "任务协作" }).click();
     const project = await getProject(page, id);
     assert.equal(byRole(project, "test").output_data.failed, 1);
     assert.equal(byRole(project, "review").status, "blocked");

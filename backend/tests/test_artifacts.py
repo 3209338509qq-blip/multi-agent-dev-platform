@@ -62,6 +62,24 @@ async def test_reject_paths(client, path):
     assert (await c.get(url + "/file", params={"path": path})).status_code == 403
 
 
+async def test_invalid_names_do_not_break_valid_downloads(client):
+    c, url, root, _ = client
+    (root / "ok.txt").write_text("ok")
+    (root / r"src\main.py").write_text("invalid")
+    (root / r"bad\dir").mkdir()
+    (root / r"bad\dir" / "nested.txt").write_text("invalid")
+    (root / "Node_Modules").mkdir()
+    (root / "Node_Modules" / "dep.js").write_text("excluded")
+    assert (await c.get(url)).json() == {"files": [{"path": "ok.txt", "size": 2}]}
+    for path in [r"src\main.py", r"bad\dir/nested.txt", "Node_Modules/dep.js"]:
+        assert (await c.get(url + "/file", params={"path": path})).status_code == 403
+    download = await c.get(url + "/download")
+    assert download.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(download.content)) as archive:
+        assert archive.namelist() == ["ok.txt"]
+        assert archive.read("ok.txt") == b"ok"
+
+
 async def test_symlinks_and_special_files(client, tmp_path):
     c, url, root, _ = client
     (tmp_path / "secret").write_text("hidden")

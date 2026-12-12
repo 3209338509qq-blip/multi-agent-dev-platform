@@ -3,10 +3,12 @@
 所有 API 输入输出都通过此处的 schema 校验，确保类型安全与 OpenAPI 文档自动生成。
 """
 from __future__ import annotations
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum
 from typing import Any
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, Field, ConfigDict, field_validator
+
+from app.models import RunStatus
 
 
 class ProjectStatus(str, Enum):
@@ -82,6 +84,33 @@ class ProjectOut(BaseModel):
 
 class ProjectDetailOut(ProjectOut):
     tasks: list[TaskOut] = Field(default_factory=list)
+
+
+class AgentRunOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: str
+    task_id: str
+    agent_role: AgentRole
+    status: RunStatus
+    model: str | None
+    prompt_tokens: int
+    completion_tokens: int
+    duration_ms: int
+    error: str | None
+    started_at: datetime
+    finished_at: datetime | None
+
+
+    @field_validator("started_at", "finished_at")
+    @classmethod
+    def restore_utc(cls, value: datetime | None) -> datetime | None:
+        # SQLite drops the timezone from UTC timestamps.
+        return value.replace(tzinfo=timezone.utc) if value and value.tzinfo is None else value
+
+
+class AgentRunPage(BaseModel):
+    total: int
+    items: list[AgentRunOut]
 
 
 class EventOut(BaseModel):

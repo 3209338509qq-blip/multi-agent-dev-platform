@@ -8,8 +8,8 @@ import logging
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
-from sqlalchemy import select, update
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -19,7 +19,7 @@ from app.models import (
     ACTIVE_PROJECT_STATUSES, AgentRole, AgentRun, Project, ProjectStatus, RunStatus, Task, TaskStatus,
 )
 from app.schemas import (
-    EventOut, ProjectCreate, ProjectDetailOut, ProjectOut, TaskOut,
+    AgentRunPage, EventOut, ProjectCreate, ProjectDetailOut, ProjectOut, TaskOut,
 )
 from app.services.event_bus import EventBus, Event as BusEvent, EventCommitError, read_project_events
 from app.services.event_types import PROJECT_CANCELLED, PROJECT_CREATED, PROJECT_FAILED, TASK_CANCELLED
@@ -150,6 +150,29 @@ async def list_tasks(project_id: str, db: AsyncSession = Depends(get_db)):
         o.dependency_ids = [d.depends_on_id for d in t.dependencies]
         out.append(o)
     return out
+
+
+@router.get("/{project_id}/runs", response_model=AgentRunPage)
+async def list_runs(
+    project_id: str,
+    task_id: str | None = None,
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    db: AsyncSession = Depends(get_db),
+):
+    if not await db.get(Project, project_id):
+        raise HTTPException(404, "Project not found")
+
+    filters = [AgentRun.project_id == project_id]
+    if task_id is not None:
+        filters.append(AgentRun.task_id == task_id)
+    total = await db.scalar(select(func.count()).select_from(AgentRun).where(*filters))
+    items = await db.scalars(
+        select(AgentRun).where(*filters)
+        .order_by(AgentRun.started_at.desc(), AgentRun.id.desc())
+        .offset(offset).limit(limit)
+    )
+    return {"total": total, "items": items.all()}
 
 
 @router.get("/{project_id}/events", response_model=list[EventOut])

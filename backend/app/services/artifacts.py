@@ -17,8 +17,13 @@ EXCLUDED = {"node_modules", "__pycache__", "venv", "dist", "build"}
 
 
 def allowed(parts):
-    return all(p and not p.startswith(".") and p not in EXCLUDED
-               and not p.lower().endswith((".pem", ".key", ".pyc")) for p in parts)
+    # Inventory and direct reads must agree, even on case-insensitive volumes.
+    return all(
+        p and not p.startswith(".") and "\\" not in p and "\x00" not in p
+        and p.lower() not in EXCLUDED
+        and not p.lower().endswith((".pem", ".key", ".pyc"))
+        for p in parts
+    )
 
 
 @contextmanager
@@ -51,8 +56,7 @@ def project_root(workspace_root: str, project_id: str, workspace_path: str):
 @contextmanager
 def open_file(root, path):
     parts = path.split("/")
-    if (not allowed(parts) or any(p in {".", ".."} for p in parts)
-            or "\\" in path or "\x00" in path):
+    if not allowed(parts):
         raise HTTPException(403, "Invalid or excluded artifact path")
     fds = []
     try:

@@ -28,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents import AgentContext, AgentResult, BaseAgent
 import app.database as _db_module  # 用模块引用确保 patch 可见
+from app.llm.usage import RunBudget, track_usage
 from app.models import (
     ACTIVE_PROJECT_STATUSES, AgentRole, AgentRun, Project, ProjectStatus, RunStatus,
     Task, TaskDependency, TaskStatus, uuid_str,
@@ -81,6 +82,8 @@ class Orchestrator:
         self._memory = memory
         self._settings = settings
         self._scheduler = Scheduler()
+        self._budget = RunBudget(settings.project_token_budget)
+        self._retry_timers: dict[str, asyncio.Task] = {}
         self._cancel_event = asyncio.Event()
         self._task_queue: asyncio.Queue[str] = asyncio.Queue()
         self._pending_results: dict[str, asyncio.Future[AgentResult]] = {}
@@ -119,14 +122,19 @@ class Orchestrator:
                 self._enqueue_ready_tasks()
 
             while not self._scheduler.is_terminal() and not self._cancel_event.is_set():
-                if not self._pending_results:
+                if not self._pending_results and not self._retry_timers:
                     raise RuntimeError("no runnable tasks remain")
                 done, _ = await asyncio.wait(
-                    [cancel_waiter, *self._pending_results.values()],
+                    [cancel_waiter, *self._pending_results.values(), *self._retry_timers.values()],
                     return_when=asyncio.FIRST_COMPLETED,
                 )
                 if cancel_waiter in done:
                     break
+
+                for task_id, timer in list(self._retry_timers.items()):
+                    if timer in done:
+                        del self._retry_timers[task_id]
+                        self._enqueue_task(task_id)
 
                 for task_id, future in list(self._pending_results.items()):
                     if future in done and not self._cancel_event.is_set():
@@ -139,6 +147,7 @@ class Orchestrator:
             failure = str(exc)
         finally:
             cancel_waiter.cancel()
+            workers.extend(self._retry_timers.values())
             for worker in workers:
                 worker.cancel()
             await asyncio.gather(cancel_waiter, *workers, return_exceptions=True)
@@ -255,9 +264,10 @@ class Orchestrator:
 
         run_status = RunStatus.FAILED
         try:
-            result = await asyncio.wait_for(
-                agent.run(ctx), timeout=self._settings.agent_timeout_seconds
-            )
+            with track_usage(self._budget) as usage:
+                result = await asyncio.wait_for(
+                    agent.run(ctx), timeout=self._settings.agent_timeout_seconds
+                )
             if result.status == TaskStatus.SUCCESS:
                 if role == AgentRole.PM and result.output_data and "tasks" in result.output_data:
                     result.output_data = {
@@ -272,6 +282,12 @@ class Orchestrator:
             logger.exception("Agent %s crashed on task %s", role.value, task_id)
             result = AgentResult(status=TaskStatus.FAILED, error=str(exc))
 
+        if usage.calls:
+            result.prompt_tokens = usage.prompt_tokens
+            result.completion_tokens = usage.completion_tokens
+            result.model = usage.model
+        if usage.permanent_failure:
+            result.retryable = False
         duration_ms = int((time.monotonic() - t0) * 1000)
         result.duration_ms = duration_ms
 
@@ -303,7 +319,9 @@ class Orchestrator:
         await self._event_bus.emit(BusEvent(
             type=AGENT_COMPLETED if result.status == TaskStatus.SUCCESS else AGENT_FAILED,
             project_id=self._project_id, task_id=task_id, run_id=run_id,
-            payload={"status": result.status.value, "duration_ms": duration_ms},
+            payload={"status": result.status.value, "duration_ms": duration_ms,
+                     "prompt_tokens": result.prompt_tokens, "completion_tokens": result.completion_tokens,
+                     "run_tokens": self._budget.used, "token_budget": self._budget.limit},
         ))
 
         return result
@@ -345,7 +363,7 @@ class Orchestrator:
             task = await db.get(Task, task_id)
             task.error = result.error
             task.output_data = result.output_data
-            retry = task.retry_count < task.max_retries
+            retry = result.retryable and task.retry_count < task.max_retries
             if retry:
                 TaskStateMachine.transition(TaskStatus.FAILED, TaskStatus.RETRYING, task_id)
                 self._scheduler.mark_retrying(task_id)
@@ -369,10 +387,7 @@ class Orchestrator:
                 payload={"retry_count": task.retry_count, "error": result.error},
             ))
             delay = min(2 ** (task.retry_count - 1), 30)
-            try:
-                await asyncio.wait_for(self._cancel_event.wait(), timeout=delay)
-            except asyncio.TimeoutError:
-                self._enqueue_task(task_id)
+            self._retry_timers[task_id] = asyncio.create_task(asyncio.sleep(delay))
             return
 
         for blocked_id in blocked:

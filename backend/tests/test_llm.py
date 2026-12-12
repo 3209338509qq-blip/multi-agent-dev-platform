@@ -212,3 +212,40 @@ async def test_mimo_smoke():
         assert tokens >= 0
     finally:
         await provider.close()
+
+
+@pytest.mark.parametrize("status,retries,expected", [(401, 3, 1), (429, 0, 1), (503, 1, 2)])
+async def test_http_retry_policy(status, retries, expected, monkeypatch):
+    from tenacity import wait_none
+    from app.llm.usage import RunBudget, track_usage
+    monkeypatch.setattr("app.llm.openai_compat.wait_exponential", lambda **kw: wait_none())
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        return httpx.Response(status)
+
+    provider = OpenAICompatProvider("https://example.test", "test", max_retries=retries)
+    async with httpx.AsyncClient(base_url="https://example.test", transport=httpx.MockTransport(respond)) as client:
+        provider._client = client
+        with track_usage(RunBudget(100)) as usage, pytest.raises(httpx.HTTPStatusError):
+            await provider.generate([])
+    assert len(requests) == expected
+    assert usage.permanent_failure == (status == 401)
+
+
+async def test_usage_counts_truncated_response_and_accepts_null_usage():
+    from app.llm.usage import RunBudget, track_usage
+    responses = iter([
+        {"choices": [{"message": {"content": ""}, "finish_reason": "length"}],
+         "usage": {"prompt_tokens": 12, "completion_tokens": 4}},
+        {"choices": [{"message": {"content": "{}"}}], "usage": None},
+    ])
+    url = "https://api.deepseek.com"
+    provider = OpenAICompatProvider(url, "test")
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, json=next(responses)))
+    async with httpx.AsyncClient(base_url=url, transport=transport) as client:
+        provider._client = client
+        with track_usage(RunBudget(100)) as usage:
+            assert await provider.generate_json([], {}) == {}
+    assert usage.calls == 2 and usage.total_tokens == usage.budget.used == 16

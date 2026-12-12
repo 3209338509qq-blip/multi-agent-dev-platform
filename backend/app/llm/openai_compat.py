@@ -8,13 +8,22 @@ from typing import Any
 
 import httpx
 from tenacity import (
-    retry, stop_after_attempt, wait_exponential,
-    retry_if_exception_type, before_sleep_log,
+    AsyncRetrying, stop_after_attempt, wait_exponential,
+    retry_if_exception, before_sleep_log,
 )
 
 from app.llm import (
     ChatMessage, LLMProvider, LLMResponse, SchemaValidationError,
 )
+
+from app.llm.usage import check_budget, mark_permanent_failure, record_usage
+
+
+def _is_retryable(exc: BaseException) -> bool:
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code in (408, 429) or exc.response.status_code >= 500
+    return isinstance(exc, httpx.TransportError)
+
 
 logger = logging.getLogger("madp.llm.openai_compat")
 DEEPSEEK_JSON_RETRY_TOKEN_LIMIT = 32768
@@ -44,13 +53,6 @@ class OpenAICompatProvider(LLMProvider):
         if self._client and not self._client.is_closed:
             await self._client.aclose()
 
-    @retry(
-        retry=retry_if_exception_type((httpx.HTTPStatusError, httpx.ReadTimeout, httpx.ConnectTimeout)),
-        stop=stop_after_attempt(3),
-        wait=wait_exponential(multiplier=1, min=2, max=30),
-        before_sleep=before_sleep_log(logger, logging.WARNING),
-        reraise=True,
-    )
     async def generate(self, messages: list[ChatMessage], *, model: str | None = None,
                        temperature: float | None = None, max_tokens: int | None = None,
                        timeout: float | None = None, json_output: bool = False) -> LLMResponse:
@@ -67,24 +69,36 @@ class OpenAICompatProvider(LLMProvider):
             payload["thinking"] = {"type": "disabled"}
         req_timeout = timeout or self._timeout
         t0 = time.monotonic()
-        resp = await client.post("/chat/completions", json=payload, timeout=httpx.Timeout(req_timeout))
-        if resp.status_code == 429 or resp.status_code >= 500:
-            resp.raise_for_status()
-        if resp.status_code >= 400:
-            raise httpx.HTTPStatusError(f"LLM API error {resp.status_code}: {resp.text}", request=resp.request, response=resp)
+        async for attempt in AsyncRetrying(
+            retry=retry_if_exception(_is_retryable),
+            stop=stop_after_attempt(1 + max(0, self._max_retries)),
+            wait=wait_exponential(multiplier=1, min=2, max=30),
+            before_sleep=before_sleep_log(logger, logging.WARNING),
+            reraise=True,
+        ):
+            with attempt:
+                check_budget()
+                resp = await client.post("/chat/completions", json=payload, timeout=httpx.Timeout(req_timeout))
+                if resp.status_code >= 400:
+                    if resp.status_code < 500 and resp.status_code not in (408, 429):
+                        mark_permanent_failure()
+                    resp.raise_for_status()
         data = resp.json()
         choice = data["choices"][0]
         msg = choice["message"]
-        usage = data.get("usage", {})
+        usage = data.get("usage") or {}
         duration_ms = int((time.monotonic() - t0) * 1000)
         logger.info("LLM %s: %dms, prompt=%d, completion=%d", payload["model"], duration_ms, usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0))
         # MiMo 等推理模型：thinking 在 reasoning_content，answer 在 content
         # 当 content 为空时保留空字符串（不 fallback 到 reasoning），由调用方决定
-        return LLMResponse(
+        response = LLMResponse(
             text=msg.get("content") or "", model=data.get("model", payload["model"]),
             prompt_tokens=usage.get("prompt_tokens", 0), completion_tokens=usage.get("completion_tokens", 0),
             total_tokens=usage.get("total_tokens", 0), finish_reason=choice.get("finish_reason"), raw=data,
         )
+
+        record_usage(response)
+        return response
 
     async def generate_json(self, messages: list[ChatMessage], schema: dict[str, Any], *,
                             model: str | None = None, temperature: float | None = None,

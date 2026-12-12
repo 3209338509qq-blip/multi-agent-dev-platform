@@ -59,7 +59,7 @@ export function getEvents(id: string, afterSeq = 0): Promise<Event[]> {
   return request("/projects/" + encodeURIComponent(id) + "/events?after_seq=" + afterSeq);
 }
 
-export function connectWS(projectId: string, onEvent: (event: Event) => void): () => void {
+export function connectWS(projectId: string, onEvent: (event: Event) => void, onReconnect?: () => void): () => void {
   const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
   const url = protocol + "//" + window.location.host + "/ws/projects/" + encodeURIComponent(projectId);
   let socket: WebSocket;
@@ -68,9 +68,12 @@ export function connectWS(projectId: string, onEvent: (event: Event) => void): (
   let retryDelay = 500;
   let closed = false;
 
-  function connect() {
+  function connect(reconnecting = false) {
     socket = new WebSocket(url + "?after_seq=" + nextSeq);
-    socket.onopen = () => { retryDelay = 500; };
+    socket.onopen = () => {
+      retryDelay = 500;
+      if (reconnecting && !closed) onReconnect?.();
+    };
     socket.onmessage = (message) => {
       let event: Event;
       try {
@@ -84,7 +87,7 @@ export function connectWS(projectId: string, onEvent: (event: Event) => void): (
     };
     socket.onclose = () => {
       if (closed) return;
-      timer = window.setTimeout(connect, retryDelay);
+      timer = window.setTimeout(() => connect(true), retryDelay);
       retryDelay = Math.min(retryDelay * 2, 5000);
     };
   }
@@ -124,4 +127,16 @@ export async function downloadArtifacts(id: string): Promise<void> {
   a.download = `project-${id}.zip`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export interface AgentRun {
+  id: string; task_id: string; agent_role: string; status: string;
+  model: string | null; prompt_tokens: number; completion_tokens: number;
+  duration_ms: number; error: string | null; started_at: string; finished_at: string | null;
+}
+
+export function listRuns(id: string, taskId: string, offset: number, limit: number) {
+  const params = new URLSearchParams({ offset: String(offset), limit: String(limit) });
+  if (taskId) params.set("task_id", taskId);
+  return request<{ total: number; items: AgentRun[] }>(`/projects/${encodeURIComponent(id)}/runs?${params}`);
 }
