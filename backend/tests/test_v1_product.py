@@ -147,7 +147,10 @@ async def test_orchestrator_test_debug_test_self_healing(tmp_path, monkeypatch):
     reg.register(FixingDebug())
     reg.register(ScriptedAgent(AgentRole.REVIEW))
 
-    settings = SimpleNamespace(max_parallel_tasks=2, agent_timeout_seconds=30, task_max_retries=0, debug_max_rounds=2)
+    settings = SimpleNamespace(
+        max_parallel_tasks=2, agent_timeout_seconds=30, task_max_retries=0,
+        debug_max_rounds=2, project_token_budget=0,
+    )
     orch = Orchestrator(project_id, reg, EventBus(), MemoryService(str(ws_root)), settings)
     final_status = await orch.run()
 

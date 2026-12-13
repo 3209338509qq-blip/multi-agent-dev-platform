@@ -82,8 +82,6 @@ class PMAgent(BaseAgent):
             return AgentResult(
                 status=TaskStatus.SUCCESS,
                 output_data=result,
-                prompt_tokens=result.get("usage", {}).get("prompt_tokens", 0),
-                completion_tokens=result.get("usage", {}).get("completion_tokens", 0),
             )
 
         except Exception as e:

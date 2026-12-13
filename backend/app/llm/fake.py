@@ -10,6 +10,7 @@ from typing import Any
 from app.llm import (
     ChatMessage, LLMProvider, LLMResponse, SchemaValidationError,
 )
+from app.llm.usage import check_budget, record_usage
 
 
 class FakeProvider(LLMProvider):
@@ -21,23 +22,30 @@ class FakeProvider(LLMProvider):
     async def generate(self, messages: list[ChatMessage], *, model: str | None = None,
                        temperature: float | None = None, max_tokens: int | None = None,
                        timeout: float | None = None) -> LLMResponse:
+        check_budget()
         self.call_count += 1
         self.last_messages = list(messages)
-        return LLMResponse(
+        return self._respond(model)
+
+    def _respond(self, model: str | None) -> LLMResponse:
+        response = LLMResponse(
             text=self._script.get("text", '{"result": "ok"}'),
             model=model or "fake-model",
             prompt_tokens=self._script.get("prompt_tokens", 50),
             completion_tokens=self._script.get("completion_tokens", 30),
-            total_tokens=self._script.get("total_tokens", 80),
+            total_tokens=self._script.get("total_tokens", self._script.get("prompt_tokens", 50) + self._script.get("completion_tokens", 30)),
             finish_reason="stop",
         )
+        record_usage(response)
+        return response
 
     async def generate_json(self, messages: list[ChatMessage], schema: dict[str, Any], *,
                             model: str | None = None, temperature: float | None = None,
                             max_tokens: int | None = None, timeout: float | None = None) -> dict[str, Any]:
+        check_budget()
         self.call_count += 1
         self.last_messages = list(messages)
-        text = self._script.get("text", '{"result": "ok"}')
+        text = self._respond(model).text
         try:
             result = json.loads(text)
         except json.JSONDecodeError as e:

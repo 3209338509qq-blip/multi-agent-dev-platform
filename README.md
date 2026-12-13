@@ -6,6 +6,8 @@
 
 ## 核心特性
 
+- **Token 预算控制**：项目详情实时显示本次运行累计 Token 用量，达到 `PROJECT_TOKEN_BUDGET`（默认 600,000，设为 0 关闭）后自动停止新模型请求。
+
 - **8-Agent 异步 DAG 编排**：自研 `Orchestrator + Scheduler + TaskStateMachine`，前后端并行生成、任务依赖校验、原子并发领取、优雅取消与断电/重启自动恢复。
 - **Test ⇄ Debug 自动修复闭环**：`TestAgent` 在临时隔离 `venv` 中运行真实 `pytest` 与 JUnit 报告校验，剥离宿主机敏感环境变量；测试失败时自动调用 `DebugAgent` 定位根因、经路径安全校验落盘补丁并自动复测（最多 `DEBUG_MAX_ROUNDS` 轮）。
 - **多轮增量迭代**：在已交付或失败的项目上直接补充修改需求，保留 PM 与架构产物，基于现有代码增量重跑编码、测试、审查与交付。

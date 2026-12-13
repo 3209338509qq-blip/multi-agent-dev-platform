@@ -269,3 +269,68 @@ async def test_timeout_is_not_overwritten_as_completed(setup_db):
     assert await orch.run() == ProjectStatus.FAILED
     async with db_mod.async_session_factory() as db:
         assert (await db.get(Project, project_id)).status == ProjectStatus.FAILED
+
+
+async def test_retry_delay_does_not_hold_up_independent_branch(setup_db):
+    ctx = setup_db
+    pid = await _create_project_with_tasks(ctx["tmp_path"], [
+        {"id": "api", "role": "backend", "title": "API", "max_retries": 1},
+        {"id": "ui", "role": "frontend", "title": "UI"},
+        {"id": "check", "role": "review", "title": "Review", "deps": ["ui"]},
+    ], ctx["ws_root"])
+    retrying = asyncio.Event()
+    original_emit = ctx["event_bus"].emit
+
+    async def observe(event):
+        await original_emit(event)
+        if event.type == "task_retrying":
+            retrying.set()
+
+    ctx["event_bus"].emit = observe
+    order = []
+
+    class Branch(ScriptedAgent):
+        async def run(self, task):
+            if self.role == AgentRole.FRONTEND:
+                await retrying.wait()
+            order.append(self.role)
+            return await super().run(task)
+
+    registry = AgentRegistry()
+    registry.register(Branch(AgentRole.BACKEND, {"behavior": "fail"}))
+    registry.register(Branch(AgentRole.FRONTEND))
+    registry.register(Branch(AgentRole.REVIEW))
+    orch = Orchestrator(pid, registry, ctx["event_bus"], ctx["memory"], ctx["settings"])
+    assert await asyncio.wait_for(orch.run(), 5) == ProjectStatus.FAILED
+    assert order == [AgentRole.BACKEND, AgentRole.FRONTEND, AgentRole.REVIEW, AgentRole.BACKEND]
+
+
+async def test_budget_blocks_next_model_request_without_task_retries(setup_db):
+    from sqlalchemy import select
+    from app.llm.fake import FakeProvider
+    from app.models import AgentRun
+
+    ctx = setup_db
+    ctx["settings"].project_token_budget = 80
+    pid = await _create_project_with_tasks(ctx["tmp_path"], [
+        {"id": "api", "role": "backend", "title": "API"},
+        {"id": "ui", "role": "frontend", "title": "UI", "deps": ["api"]},
+    ], ctx["ws_root"])
+    provider = FakeProvider()
+
+    class ModelAgent(ScriptedAgent):
+        async def run(self, task):
+            await provider.generate_json([], {})
+            return await super().run(task)
+
+    registry = AgentRegistry()
+    for role in (AgentRole.BACKEND, AgentRole.FRONTEND):
+        registry.register(ModelAgent(role, {"prompt_tokens": 999}))
+    orch = Orchestrator(pid, registry, ctx["event_bus"], ctx["memory"], ctx["settings"])
+    assert await orch.run() == ProjectStatus.FAILED
+    assert provider.call_count == 1
+    async with db_mod.async_session_factory() as db:
+        run = await db.scalar(select(AgentRun).where(AgentRun.task_id == "api"))
+        assert (run.prompt_tokens, run.completion_tokens, run.model) == (50, 30, "fake-model")
+        task = await db.get(Task, "ui")
+        assert task.retry_count == 0 and "80/80" in task.error
