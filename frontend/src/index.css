@@ -1112,6 +1112,97 @@ h2 {
     -webkit-backdrop-filter: none;
   }
 }
+.detail-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.inline-confirm {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+.button.danger {
+  background: var(--crit);
+  border-color: var(--crit);
+  color: #fff;
+}
+.success-note {
+  border-radius: var(--radius-md);
+  padding: 10px 14px;
+  background: var(--good-soft);
+  border: 1px solid var(--good-border);
+  color: var(--good);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.repo-link-row { margin-top: 10px; }
+.repo-link-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: none;
+}
+.repo-link-pill:hover { text-decoration: underline; }
+.checkbox-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+.checkbox-inline input[type="checkbox"] { width: auto; accent-color: var(--accent); }
+.metrics-mini strong { font-size: 21px; }
+.task-detail-box {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--glass-recessed);
+  border: 1px solid var(--line);
+}
+.run-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.run-chip {
+  font: 11px var(--font-mono);
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--glass-surface-strong);
+  border: 1px solid var(--line);
+  color: var(--fg-secondary);
+}
+.task-detail-box pre {
+  margin: 0;
+  max-height: 220px;
+  overflow: auto;
+  font: 11.5px/1.55 var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.preview-mode-toggle { padding: 2px; }
+.preview-mode-toggle .filter-tab { padding: 3px 9px; font-size: 11px; }
+.sandbox-frame {
+  display: block;
+  width: 100%;
+  height: 360px;
+  margin-top: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: #ffffff;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     scroll-behavior: auto !important;

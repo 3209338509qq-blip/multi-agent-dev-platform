@@ -10,6 +10,7 @@ function formatSize(bytes: number): string {
 export default function ProjectArtifacts({ projectId, projectStatus }: { projectId: string; projectStatus?: string }) {
   const [files, setFiles] = useState<Artifact[]>([]);
   const [preview, setPreview] = useState<ArtifactPreview | null>(null);
+  const [viewMode, setViewMode] = useState<"code" | "live">("code");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [downloading, setDownloading] = useState(false);
@@ -23,7 +24,7 @@ export default function ProjectArtifacts({ projectId, projectStatus }: { project
   const refresh = useCallback(async () => {
     const current = ++listRequest.current;
     ++request.current;
-    setPreview(null); setPreviewing(false); setLoading(true); setError(""); setCopied(false);
+    setPreview(null); setPreviewing(false); setLoading(true); setError(""); setCopied(false); setViewMode("code");
     try {
       const result = await listArtifacts(projectId);
       if (current === listRequest.current) setFiles(result.files);
@@ -51,7 +52,7 @@ export default function ProjectArtifacts({ projectId, projectStatus }: { project
 
   async function select(path: string) {
     const current = ++request.current;
-    setPreview(null); setError(""); setPreviewing(true); setCopied(false);
+    setPreview(null); setError(""); setPreviewing(true); setCopied(false); setViewMode("code");
     try {
       const result = await previewArtifact(projectId, path);
       if (current === request.current) setPreview(result);
@@ -83,6 +84,7 @@ export default function ProjectArtifacts({ projectId, projectStatus }: { project
 
   const query = fileQuery.trim().toLowerCase();
   const visibleFiles = query ? files.filter(f => f.path.toLowerCase().includes(query)) : files;
+  const isHtml = Boolean(preview && /\.html?$/i.test(preview.path));
 
   return (
     <section className="panel">
@@ -93,7 +95,7 @@ export default function ProjectArtifacts({ projectId, projectStatus }: { project
           <button onClick={download} disabled={loading || downloading || !files.length} className="button primary compact">{downloading ? "打包中…" : "下载 ZIP"}</button>
         </div>
       </div>
-      <p className="artifact-note">运行期间文件可能变化。仅预览 256 KiB 以内的 UTF-8 文本。</p>
+      <p className="artifact-note">运行期间文件可能变化。仅预览 256 KiB 以内的 UTF-8 文本；HTML 文件支持安全沙箱实时渲染。</p>
       {error && <p role="alert" className="error-note artifact-note">{error}</p>}
       <div className="artifact-grid">
         <div className="file-sidebar">
@@ -122,13 +124,29 @@ export default function ProjectArtifacts({ projectId, projectStatus }: { project
         <div className="file-preview">
           <div className="preview-bar">
             <p className="preview-path subtle">{previewing ? "读取中…" : preview?.path || "选择左侧文件查看源码"}</p>
-            {preview && (
-              <button type="button" onClick={copyPreview} className="button compact ghost">
-                {copied ? "已复制" : "复制代码"}
-              </button>
-            )}
+            <div className="actions">
+              {isHtml && (
+                <div className="filter-tabs preview-mode-toggle" role="group" aria-label="预览模式">
+                  <button type="button" className="filter-tab" aria-pressed={viewMode === "code"} onClick={() => setViewMode("code")}>源码</button>
+                  <button type="button" className="filter-tab" aria-pressed={viewMode === "live"} onClick={() => setViewMode("live")}>沙箱预览</button>
+                </div>
+              )}
+              {preview && (
+                <button type="button" onClick={copyPreview} className="button compact ghost">
+                  {copied ? "已复制" : "复制代码"}
+                </button>
+              )}
+            </div>
           </div>
-          {preview && <pre><code>{preview.content}</code></pre>}
+          {preview && viewMode === "code" && <pre><code>{preview.content}</code></pre>}
+          {preview && isHtml && viewMode === "live" && (
+            <iframe
+              className="sandbox-frame"
+              sandbox="allow-scripts"
+              title={`预览 ${preview.path}`}
+              srcDoc={preview.content}
+            />
+          )}
         </div>
       </div>
     </section>

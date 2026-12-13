@@ -91,3 +91,38 @@ class EventOut(BaseModel):
     task_id: str | None = None
     payload: dict[str, Any] | None = None
     ts: datetime
+
+
+class ProjectIterateRequest(BaseModel):
+    feedback: str = Field(..., min_length=1, max_length=4000)
+
+
+class GitHubPublishRequest(BaseModel):
+    repo_name: str = Field(..., min_length=1, max_length=100, pattern=r"^[A-Za-z0-9._-]+$")
+    private: bool = Field(default=True)
+    description: str = Field(default="", max_length=350)
+
+
+class AgentRunOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: str
+    task_id: str
+    agent_role: AgentRole
+    status: str
+    model: str | None = None
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    duration_ms: int = 0
+    error: str | None = None
+    started_at: datetime
+    finished_at: datetime | None = None
+
+
+class ProjectMetricsOut(BaseModel):
+    project_id: str
+    total_runs: int
+    total_prompt_tokens: int
+    total_completion_tokens: int
+    total_tokens: int
+    total_duration_ms: int
+    runs: list[AgentRunOut] = Field(default_factory=list)

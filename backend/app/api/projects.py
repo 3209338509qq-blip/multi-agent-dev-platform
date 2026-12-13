@@ -19,7 +19,8 @@ from app.models import (
     ACTIVE_PROJECT_STATUSES, AgentRole, AgentRun, Project, ProjectStatus, RunStatus, Task, TaskStatus,
 )
 from app.schemas import (
-    EventOut, ProjectCreate, ProjectDetailOut, ProjectOut, TaskOut,
+    AgentRunOut, EventOut, GitHubPublishRequest, ProjectCreate, ProjectDetailOut,
+    ProjectIterateRequest, ProjectMetricsOut, ProjectOut, TaskOut,
 )
 from app.services.event_bus import EventBus, Event as BusEvent, EventCommitError, read_project_events
 from app.services.event_types import PROJECT_CANCELLED, PROJECT_CREATED, PROJECT_FAILED, TASK_CANCELLED
@@ -158,6 +159,83 @@ async def list_events(project_id: str, after_seq: int = 0, db: AsyncSession = De
     return [event.to_dict() for event in events]
 
 
+@router.get("/{project_id}/metrics", response_model=ProjectMetricsOut)
+async def get_project_metrics(project_id: str, db: AsyncSession = Depends(get_db)):
+    project = await db.get(Project, project_id)
+    if not project:
+        raise HTTPException(404, "Project not found")
+    result = await db.execute(
+        select(AgentRun).where(AgentRun.project_id == project_id).order_by(AgentRun.started_at)
+    )
+    runs = list(result.scalars().all())
+    prompt_tokens = sum(r.prompt_tokens or 0 for r in runs)
+    completion_tokens = sum(r.completion_tokens or 0 for r in runs)
+    duration_ms = sum(r.duration_ms or 0 for r in runs)
+    return ProjectMetricsOut(
+        project_id=project_id,
+        total_runs=len(runs),
+        total_prompt_tokens=prompt_tokens,
+        total_completion_tokens=completion_tokens,
+        total_tokens=prompt_tokens + completion_tokens,
+        total_duration_ms=duration_ms,
+        runs=[
+            AgentRunOut(
+                id=r.id,
+                task_id=r.task_id,
+                agent_role=r.agent_role,
+                status=r.status.value if hasattr(r.status, "value") else str(r.status),
+                model=r.model,
+                prompt_tokens=r.prompt_tokens or 0,
+                completion_tokens=r.completion_tokens or 0,
+                duration_ms=r.duration_ms or 0,
+                error=r.error,
+                started_at=r.started_at,
+                finished_at=r.finished_at,
+            )
+            for r in runs
+        ],
+    )
+
+
+@router.delete("/{project_id}")
+async def delete_project(project_id: str, request: Request):
+    import os
+    import shutil
+    from sqlalchemy import delete as sa_delete
+    from app.models import Event as StoredEvent, TaskDependency
+
+    settings = _get_settings()
+    async with request.app.state.project_run_lock:
+        if project_id in request.app.state.project_runs:
+            raise HTTPException(409, "项目正在运行中，请先取消后再删除")
+
+        async with database.async_session_factory() as db:
+            project = await db.get(Project, project_id)
+            if not project:
+                raise HTTPException(404, "Project not found")
+            if project.status in ACTIVE_PROJECT_STATUSES:
+                raise HTTPException(409, "项目正在运行中，请先取消后再删除")
+
+            workspace_path = project.workspace_path
+            task_ids = list(await db.scalars(select(Task.id).where(Task.project_id == project_id)))
+            if task_ids:
+                await db.execute(sa_delete(TaskDependency).where(TaskDependency.task_id.in_(task_ids)))
+            await db.execute(sa_delete(AgentRun).where(AgentRun.project_id == project_id))
+            await db.execute(sa_delete(StoredEvent).where(StoredEvent.project_id == project_id))
+            await db.execute(sa_delete(Task).where(Task.project_id == project_id))
+            await db.delete(project)
+            await db.commit()
+
+    # 仅安全清理位于配置 workspace_root/projects/<project_id> 内的目录
+    configured = Path(os.path.abspath(settings.workspace_root))
+    base = configured.resolve()
+    relative = Path("projects") / project_id
+    target = Path(os.path.abspath(workspace_path))
+    if target in (configured / relative, base / relative) and target.exists() and not target.is_symlink():
+        shutil.rmtree(target, ignore_errors=True)
+    return {"status": "deleted", "project_id": project_id}
+
+
 # ---------- 成果（只读）----------
 
 @router.get("/{project_id}/artifacts")
@@ -270,6 +348,157 @@ async def cancel_project(project_id: str, request: Request):
         if status != ProjectStatus.CANCELLED:
             raise HTTPException(409, "Project run has already finished")
     return {"status": "cancelled", "project_id": project_id}
+
+
+@router.post("/{project_id}/iterate")
+async def iterate_project(project_id: str, body: ProjectIterateRequest, request: Request):
+    """在已有项目上追加增量迭代需求，保留 PM/架构产物并重跑编码、测试、审查与交付。"""
+    from app.agents.registry import ModelConfigurationError, get_registry
+
+    feedback = body.feedback.strip()
+    if not feedback:
+        raise HTTPException(422, "迭代需求不能为空")
+
+    settings = _get_settings()
+    async with request.app.state.project_run_lock:
+        runs = request.app.state.project_runs
+        if project_id in runs:
+            raise HTTPException(409, "Project already has an active run")
+
+        async with database.async_session_factory() as db:
+            now = datetime.now(timezone.utc)
+            project = await db.get(Project, project_id)
+            if not project:
+                raise HTTPException(404, "Project not found")
+            if project.status not in {ProjectStatus.COMPLETED, ProjectStatus.FAILED, ProjectStatus.CANCELLED}:
+                raise HTTPException(409, f"Project status is {project.status.value}, cannot iterate")
+
+            try:
+                registry = get_registry()
+            except ModelConfigurationError as exc:
+                raise HTTPException(503, str(exc)) from exc
+
+            cfg = dict(project.config or {})
+            iterations = list(cfg.get("iterations") or [])
+            iteration_no = len(iterations) + 1
+            iterations.append({"round": iteration_no, "feedback": feedback, "ts": now.isoformat()})
+            cfg["iterations"] = iterations
+
+            project.requirement = f"{project.requirement}\n\n[迭代需求 #{iteration_no}]\n{feedback}"
+            project.config = cfg
+            project.status = ProjectStatus.CODING
+            project.updated_at = now
+
+            all_tasks = list(await db.scalars(select(Task).where(Task.project_id == project_id)))
+            has_downstream = any(t.agent_role != AgentRole.PM for t in all_tasks)
+            reset_roles = (
+                {AgentRole.BACKEND, AgentRole.FRONTEND, AgentRole.TEST, AgentRole.REVIEW, AgentRole.DEBUG, AgentRole.GIT}
+                if has_downstream else {AgentRole.PM}
+            )
+            await db.execute(
+                update(Task).where(
+                    Task.project_id == project_id,
+                    Task.agent_role.in_(reset_roles),
+                ).values(
+                    status=TaskStatus.PENDING, retry_count=0, started_at=None, finished_at=None,
+                    output_data=None, error=None,
+                )
+            )
+            await db.execute(
+                update(AgentRun).where(
+                    AgentRun.project_id == project_id, AgentRun.status == RunStatus.RUNNING,
+                ).values(status=RunStatus.FAILED, finished_at=now, error="previous run interrupted")
+            )
+            orch = Orchestrator(
+                project_id, registry, _get_event_bus(), MemoryService(settings.workspace_root), settings,
+            )
+            await db.commit()
+
+        task = asyncio.create_task(_run_orchestrator(orch, project_id, runs))
+        runs[project_id] = (orch, task)
+    return {"status": "started", "project_id": project_id, "iteration": iteration_no}
+
+
+@router.post("/{project_id}/publish-github")
+async def publish_project_to_github(
+    project_id: str, body: GitHubPublishRequest, db: AsyncSession = Depends(get_db),
+):
+    """通过本机已登录的 GitHub CLI (gh) 将项目成果一键推送到新 GitHub 仓库。"""
+    import os
+    from shutil import which
+    from app.agents.git import DEFAULT_GITIGNORE, _run_git
+
+    project = await db.get(Project, project_id)
+    if not project:
+        raise HTTPException(404, "Project not found")
+
+    gh = which("gh")
+    if not gh:
+        raise HTTPException(503, "本机未安装 GitHub CLI (gh)，请先执行 brew install gh 并登录")
+
+    settings = _get_settings()
+    configured = Path(os.path.abspath(settings.workspace_root))
+    base = configured.resolve()
+    relative = Path("projects") / project_id
+    repo_path = Path(os.path.abspath(project.workspace_path))
+    if repo_path not in (configured / relative, base / relative) or not repo_path.is_dir():
+        raise HTTPException(404, "项目工作区不存在")
+    if not (repo_path / "src").exists():
+        raise HTTPException(400, "项目尚未生成可推送的源码文件")
+
+    # 确保本机 gh 已登录
+    auth_proc = await asyncio.create_subprocess_exec(
+        gh, "auth", "status", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+    )
+    await asyncio.wait_for(auth_proc.communicate(), timeout=5.0)
+    if auth_proc.returncode != 0:
+        raise HTTPException(503, "GitHub CLI 尚未登录，请先在终端运行 gh auth login")
+
+    # 确保安全 .gitignore 与 git 初始提交
+    gitignore = repo_path / ".gitignore"
+    if not gitignore.exists():
+        gitignore.write_text(DEFAULT_GITIGNORE, encoding="utf-8")
+    if not (repo_path / ".git").exists():
+        code, _, err = await _run_git(["init"], repo_path)
+        if code != 0:
+            raise HTTPException(500, f"Git 初始化失败：{err[:300]}")
+        await _run_git(["config", "user.email", "agent@madp.local"], repo_path)
+        await _run_git(["config", "user.name", "MADP Agent"], repo_path)
+    await _run_git(["add", "-A"], repo_path)
+    _, status_out, _ = await _run_git(["status", "--porcelain"], repo_path)
+    if status_out.strip():
+        code, _, err = await _run_git(["commit", "-m", f"feat: {project.name} delivered by MADP"], repo_path)
+        if code != 0:
+            raise HTTPException(500, f"Git 提交失败：{err[:300]}")
+
+    visibility = "--private" if body.private else "--public"
+    cmd = [gh, "repo", "create", body.repo_name, visibility, "--source", ".", "--remote", "origin", "--push"]
+    if body.description.strip():
+        cmd.extend(["--description", body.description.strip()])
+
+    proc = await asyncio.create_subprocess_exec(
+        *cmd, cwd=str(repo_path), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+    )
+    try:
+        stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=45.0)
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.communicate()
+        raise HTTPException(504, "推送 GitHub 超时，请检查网络连接后重试")
+
+    output = stdout.decode("utf-8", errors="replace").strip()
+    if proc.returncode != 0:
+        raise HTTPException(502, f"创建或推送 GitHub 仓库失败：{output[-400:]}")
+
+    import re
+    url_match = re.search(r"https://github\.com/[^\s]+", output)
+    repo_url = url_match.group(0).rstrip(".") if url_match else ""
+    cfg = dict(project.config or {})
+    if repo_url:
+        cfg["github_url"] = repo_url
+        project.config = cfg
+        await db.commit()
+    return {"repo_url": repo_url, "repo_name": body.repo_name, "private": body.private, "output": output[-400:]}
 
 
 async def _cancel_inactive_project(project_id: str) -> None:

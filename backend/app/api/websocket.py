@@ -32,7 +32,10 @@ async def project_events_ws(websocket: WebSocket, project_id: str, after_seq: in
         while True:
             done, _ = await asyncio.wait([receive, wake], return_when=asyncio.FIRST_COMPLETED)
             if receive in done:
-                message = receive.result()
+                try:
+                    message = receive.result()
+                except ValueError:
+                    message = None
                 if isinstance(message, dict):
                     if message.get("type") == "ping":
                         await websocket.send_json({"type": "pong"})

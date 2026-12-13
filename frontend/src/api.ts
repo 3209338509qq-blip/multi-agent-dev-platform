@@ -55,6 +55,79 @@ export function cancelProject(id: string): Promise<{ status: string }> {
   return request("/projects/" + encodeURIComponent(id) + "/cancel", { method: "POST" });
 }
 
+export interface SystemStatus {
+  version: string;
+  sandbox_backend: string;
+  debug_max_rounds: number;
+  llm: {
+    configured: boolean;
+    provider: string;
+    model: string;
+    base_url_host: string | null;
+    error: string | null;
+  };
+  github: {
+    cli_available: boolean;
+    authenticated: boolean;
+    account: string | null;
+  };
+}
+
+export interface AgentRun {
+  id: string;
+  task_id: string;
+  agent_role: string;
+  status: string;
+  model: string | null;
+  prompt_tokens: number;
+  completion_tokens: number;
+  duration_ms: number;
+  error: string | null;
+  started_at: string;
+  finished_at: string | null;
+}
+
+export interface ProjectMetrics {
+  project_id: string;
+  total_runs: number;
+  total_prompt_tokens: number;
+  total_completion_tokens: number;
+  total_tokens: number;
+  total_duration_ms: number;
+  runs: AgentRun[];
+}
+
+export function getSystemStatus(): Promise<SystemStatus> {
+  return request("/system/status");
+}
+
+export function getProjectMetrics(id: string): Promise<ProjectMetrics> {
+  return request("/projects/" + encodeURIComponent(id) + "/metrics");
+}
+
+export function deleteProject(id: string): Promise<{ status: string; project_id: string }> {
+  return request("/projects/" + encodeURIComponent(id), { method: "DELETE" });
+}
+
+export function iterateProject(id: string, feedback: string): Promise<{ status: string; project_id: string; iteration: number }> {
+  return request("/projects/" + encodeURIComponent(id) + "/iterate", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ feedback }),
+  });
+}
+
+export function publishToGitHub(
+  id: string,
+  data: { repo_name: string; private: boolean; description?: string },
+): Promise<{ repo_url: string; repo_name: string; private: boolean }> {
+  return request("/projects/" + encodeURIComponent(id) + "/publish-github", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(data),
+  });
+}
+
 export function getEvents(id: string, afterSeq = 0): Promise<Event[]> {
   return request("/projects/" + encodeURIComponent(id) + "/events?after_seq=" + afterSeq);
 }

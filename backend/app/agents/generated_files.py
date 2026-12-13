@@ -5,11 +5,12 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from app.agents import AgentContext
 
 
-def write_generated_files(ctx: AgentContext, files: object) -> list[str]:
+def write_generated_files(ctx: AgentContext, files: object, *, subdir: str | None = None) -> list[str]:
     if not isinstance(files, list) or not files:
         raise ValueError("模型未返回可写入的文件")
 
-    root = Path(ctx.workspace_path).resolve() / "src" / ctx.agent_role.value
+    target_dir = subdir if subdir is not None else ctx.agent_role.value
+    root = Path(ctx.workspace_path).resolve() / "src" / target_dir
     manifest: dict[Path, str] = {}
     relative_paths: set[str] = set()
     for file in files:

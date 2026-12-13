@@ -122,13 +122,16 @@ class TestAgent(BaseAgent):
                         SMOKE_TEST.replace("Path(__file__).resolve().parent.parent", "Path.cwd()"),
                         encoding="utf-8",
                     )
-                env = {
-                    **os.environ,
-                    "PATH": os.pathsep.join([str(scripts), os.environ.get("PATH", "")]),
-                    "VIRTUAL_ENV": str(venv),
+                safe_keys = {
+                    "HOME", "USER", "LOGNAME", "TMPDIR", "TEMP", "TMP",
+                    "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TZ",
+                    "SYSTEMROOT", "COMSPEC", "PATHEXT", "WINDIR",
+                    "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE",
                 }
-                env.pop("PYTHONPATH", None)
-                env.pop("PYTHONHOME", None)
+                env = {k: v for k, v in os.environ.items() if k in safe_keys}
+                env["PATH"] = os.pathsep.join([str(scripts), os.environ.get("PATH", "")])
+                env["VIRTUAL_ENV"] = str(venv)
+                env["PYTHONDONTWRITEBYTECODE"] = "1"
                 phase = "执行项目测试"
                 code, output = await _run_command(
                     [python_cmd, "-m", "pytest", str(target), *ignore, "-v", "--tb=short",

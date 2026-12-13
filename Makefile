@@ -35,8 +35,11 @@ compose-up: ## 一键启动 backend+frontend+postgres+redis
 down: ## 停止 compose 服务
 	docker compose down 2>/dev/null || docker-compose down
 
-demo: ## 运行班费管理系统 Demo（Phase 11 实现）
-	./scripts/demo.sh
+start: ## 一键启动本地工作台并自动打开浏览器
+	./scripts/start.sh
+
+demo: ## 启动离线示例工作台（无需模型密钥）
+	cd backend && uv run python ../scripts/offline_demo.py
 
 clean: ## 清理构建产物（保留 workspace 与源码）
 	rm -rf backend/.venv frontend/node_modules frontend/dist backend/.pytest_cache backend/data

@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from "react";
+import { getSystemStatus, type SystemStatus } from "./api";
 import ProjectList from "./pages/ProjectList";
 import ProjectDetail from "./pages/ProjectDetail";
 import "./index.css";
@@ -26,6 +27,7 @@ function useHashRoute(): [Page, (page: Page) => void] {
 export default function App() {
   const [page, navigate] = useHashRoute();
   const demo = document.querySelector('meta[name="madp-mode"][content="offline-demo"]') !== null;
+  const [sysStatus, setSysStatus] = useState<SystemStatus | null>(null);
   const [theme, setTheme] = useState(() => {
     try { return localStorage.getItem("madp-theme") || "system"; }
     catch { return "system"; }
@@ -35,6 +37,17 @@ export default function App() {
     document.documentElement.dataset.theme = theme;
     try { localStorage.setItem("madp-theme", theme); } catch { /* storage is optional */ }
   }, [theme]);
+
+  useEffect(() => {
+    if (demo) return;
+    let active = true;
+    getSystemStatus().then(
+      status => { if (active) setSysStatus(status); },
+      () => { /* optional status pill */ },
+    );
+    return () => { active = false; };
+  }, [demo]);
+
   return (
     <div className="app-shell">
       <header className="topbar">
@@ -52,6 +65,15 @@ export default function App() {
           </button>
           <div className="topbar-actions">
             {demo && <span className="status-pill" data-status="running" title="使用固定示例，不调用在线模型">离线演示 · 固定示例</span>}
+            {!demo && sysStatus && (
+              <span
+                className="status-pill"
+                data-status={sysStatus.llm.configured ? "success" : "blocked"}
+                title={sysStatus.llm.configured ? `已就绪：${sysStatus.llm.model} (${sysStatus.llm.base_url_host || ""})` : (sysStatus.llm.error || "请在 .env 中配置模型参数")}
+              >
+                {sysStatus.llm.configured ? `模型就绪 · ${sysStatus.llm.model}` : "未配置模型密钥"}
+              </span>
+            )}
             <select id="theme" aria-label="外观" value={theme} onChange={event => setTheme(event.target.value)}>
               <option value="system">跟随系统</option>
               <option value="light">浅色</option>

@@ -20,6 +20,7 @@ frontend/dist/
 # ---- 运行时工作区（生成的子项目各自有独立 git 仓库）----
 workspace/projects/*
 !workspace/projects/.gitkeep
+backend/workspace/projects/*
 backend/data/
 
 # ---- 系统 ----
