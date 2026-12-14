@@ -10,6 +10,7 @@ htmlcov/
 # ---- Node ----
 node_modules/
 frontend/dist/
+dist/
 *.tsbuildinfo
 
 # ---- 环境与密钥 ----

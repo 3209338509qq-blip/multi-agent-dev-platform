@@ -31,6 +31,7 @@ class SystemConfigUpdate(BaseModel):
     llm_base_url: str = Field(..., min_length=1, max_length=500)
     llm_model: str = Field(..., min_length=1, max_length=200)
     llm_api_key: str | None = Field(default=None, max_length=500)
+    sandbox_backend: str = Field(default="local", pattern=r"^(local|docker)$")
     debug_max_rounds: int = Field(default=3, ge=0, le=10)
     project_token_budget: int = Field(default=600_000, ge=0, le=50_000_000)
     max_parallel_tasks: int = Field(default=2, ge=1, le=8)
@@ -133,10 +134,12 @@ async def system_status() -> dict[str, object]:
     except httpx.InvalidURL:
         base_host = None
 
-    github = await _check_github_cli()
+    from app.sandbox import is_docker_available
+    github, docker_ready = await asyncio.gather(_check_github_cli(), is_docker_available())
     return {
         "version": __version__,
         "sandbox_backend": settings.sandbox_backend,
+        "docker_available": docker_ready,
         "debug_max_rounds": settings.debug_max_rounds,
         "llm": {
             "configured": configured,
@@ -157,6 +160,7 @@ async def get_system_config() -> dict[str, object]:
         "llm_base_url": settings.llm_base_url.strip(),
         "llm_model": settings.llm_model.strip(),
         "has_api_key": bool(settings.llm_api_key.strip()),
+        "sandbox_backend": settings.sandbox_backend.strip(),
         "debug_max_rounds": settings.debug_max_rounds,
         "project_token_budget": settings.project_token_budget,
         "max_parallel_tasks": settings.max_parallel_tasks,
@@ -174,6 +178,7 @@ async def update_system_config(body: SystemConfigUpdate) -> dict[str, object]:
         "LLM_PROVIDER": "openai_compatible",
         "LLM_BASE_URL": base_url,
         "LLM_MODEL": model,
+        "SANDBOX_BACKEND": body.sandbox_backend,
         "DEBUG_MAX_ROUNDS": str(body.debug_max_rounds),
         "PROJECT_TOKEN_BUDGET": str(body.project_token_budget),
         "MAX_PARALLEL_TASKS": str(body.max_parallel_tasks),

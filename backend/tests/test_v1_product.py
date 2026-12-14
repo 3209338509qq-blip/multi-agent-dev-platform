@@ -322,3 +322,67 @@ async def test_v11_hot_reload_config_and_preview_runner(tmp_path, monkeypatch):
         await preview_runner.stop_all()
         get_settings.cache_clear()
         await db_module.engine.dispose()
+
+
+async def test_v12_custom_skills_crud_and_docker_sandbox(tmp_path, monkeypatch):
+    from app.config import get_settings
+    from app.sandbox import build_docker_pytest_command
+
+    db_file = tmp_path / "v12.db"
+    ws_root = tmp_path / "ws"
+    monkeypatch.setenv("WORKSPACE_ROOT", str(ws_root))
+    monkeypatch.setattr(db_module, "engine", db_module.create_async_engine(f"sqlite+aiosqlite:///{db_file}"))
+    monkeypatch.setattr(
+        db_module, "async_session_factory",
+        db_module.async_sessionmaker(db_module.engine, expire_on_commit=False),
+    )
+    get_settings.cache_clear()
+    await db_module.init_db()
+
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            # 1. 拒绝非法 slug 与覆盖内置技能
+            assert (await client.post("/api/skills", json={
+                "name": "../bad", "title": "坏", "description": "坏", "roles": ["backend"], "instructions": "x",
+            })).status_code == 422
+            assert (await client.post("/api/skills", json={
+                "name": "acceptance-plan", "title": "覆盖", "description": "覆盖", "roles": ["pm"], "instructions": "x",
+            })).status_code == 422
+
+            # 2. 创建自定义技能并验证列表/详情/项目可选
+            created = await client.post("/api/skills", json={
+                "name": "api-envelope",
+                "title": "统一 API 响应信封",
+                "description": "后端所有接口统一返回 code/message/data",
+                "roles": ["backend", "review"],
+                "instructions": "所有 FastAPI 接口统一返回 {code, message, data}。",
+            })
+            assert created.status_code == 201
+            assert created.json()["builtin"] is False
+
+            listing = (await client.get("/api/skills")).json()
+            custom_row = next(s for s in listing if s["name"] == "api-envelope")
+            assert custom_row["builtin"] is False
+            assert "instructions" not in custom_row
+
+            detail = (await client.get("/api/skills/api-envelope")).json()
+            assert "code, message, data" in detail["instructions"]
+
+            proj = await client.post("/api/projects", json={
+                "name": "带自定义技能", "requirement": "测试", "config": {"skill_ids": ["api-envelope"]},
+            })
+            assert proj.status_code == 201
+
+            # 3. 内置技能不可删除，自定义技能可删除
+            assert (await client.delete("/api/skills/acceptance-plan")).status_code == 403
+            assert (await client.delete("/api/skills/api-envelope")).status_code == 200
+            assert (await client.get("/api/skills/api-envelope")).status_code == 404
+
+        # 4. Docker 沙箱命令安全参数校验
+        cmd = build_docker_pytest_command("/usr/local/bin/docker", tmp_path / "src", tmp_path / "out", "tests")
+        assert "--network" in cmd and "none" in cmd
+        assert "--memory" in cmd and "512m" in cmd
+        assert any(arg.endswith(":/work:ro") for arg in cmd)
+    finally:
+        get_settings.cache_clear()
+        await db_module.engine.dispose()

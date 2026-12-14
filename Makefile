@@ -38,6 +38,9 @@ down: ## 停止 compose 服务
 start: ## 一键启动本地工作台并自动打开浏览器
 	./scripts/start.sh
 
+macos-app: ## 打包 macOS 桌面应用 dist/MADP.app
+	./scripts/build-macos-app.sh
+
 demo: ## 启动离线示例工作台（无需模型密钥）
 	cd backend && uv run python ../scripts/offline_demo.py
 

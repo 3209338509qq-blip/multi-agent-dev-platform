@@ -28,11 +28,33 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
 }
 
 export interface AgentSkill {
-  name: string; title: string; description: string; roles: string[]; source: string;
+  name: string; title: string; description: string; roles: string[]; source: string; builtin?: boolean;
+}
+
+export interface AgentSkillDetail extends AgentSkill {
+  instructions: string;
 }
 
 export function listSkills(): Promise<AgentSkill[]> {
   return request("/skills");
+}
+
+export function getSkillDetail(name: string): Promise<AgentSkillDetail> {
+  return request("/skills/" + encodeURIComponent(name));
+}
+
+export function createSkill(data: {
+  name: string; title: string; description: string; roles: string[]; instructions: string;
+}): Promise<AgentSkillDetail> {
+  return request("/skills", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(data),
+  });
+}
+
+export function deleteSkill(name: string): Promise<{ status: string; name: string }> {
+  return request("/skills/" + encodeURIComponent(name), { method: "DELETE" });
 }
 
 export function listProjects(): Promise<Project[]> {
@@ -106,6 +128,7 @@ export interface SystemConfig {
   llm_base_url: string;
   llm_model: string;
   has_api_key: boolean;
+  sandbox_backend: string;
   debug_max_rounds: number;
   project_token_budget: number;
   max_parallel_tasks: number;
@@ -127,6 +150,7 @@ export function updateSystemConfig(data: {
   llm_base_url: string;
   llm_model: string;
   llm_api_key?: string;
+  sandbox_backend?: string;
   debug_max_rounds: number;
   project_token_budget: number;
   max_parallel_tasks: number;

@@ -20,6 +20,7 @@ export default function SettingsModal({ onClose, onSaved }: {
   const [model, setModel] = useState("deepseek-chat");
   const [apiKey, setApiKey] = useState("");
   const [hasKey, setHasKey] = useState(false);
+  const [sandbox, setSandbox] = useState("local");
   const [debugRounds, setDebugRounds] = useState(3);
   const [tokenBudget, setTokenBudget] = useState(600000);
   const [maxParallel, setMaxParallel] = useState(2);
@@ -39,6 +40,7 @@ export default function SettingsModal({ onClose, onSaved }: {
         setBaseUrl(cfg.llm_base_url);
         setModel(cfg.llm_model);
         setHasKey(cfg.has_api_key);
+        setSandbox(cfg.sandbox_backend || "local");
         setDebugRounds(cfg.debug_max_rounds);
         setTokenBudget(cfg.project_token_budget);
         setMaxParallel(cfg.max_parallel_tasks);
@@ -83,6 +85,7 @@ export default function SettingsModal({ onClose, onSaved }: {
         llm_base_url: baseUrl.trim(),
         llm_model: model.trim(),
         ...(apiKey.trim() ? { llm_api_key: apiKey.trim() } : {}),
+        sandbox_backend: sandbox,
         debug_max_rounds: debugRounds,
         project_token_budget: tokenBudget,
         max_parallel_tasks: maxParallel,
@@ -138,6 +141,12 @@ export default function SettingsModal({ onClose, onSaved }: {
               onChange={e => setApiKey(e.target.value)}
               placeholder={hasKey ? "••••••••••••••••（已配置）" : "sk-..."}
             />
+
+            <label htmlFor="cfg-sandbox">测试执行沙箱</label>
+            <select id="cfg-sandbox" value={sandbox} onChange={e => setSandbox(e.target.value)}>
+              <option value="local">本地隔离 venv（推荐，免装 Docker）</option>
+              <option value="docker">Docker 容器沙箱（无外网、只读源码）</option>
+            </select>
 
             <div className="modal-grid">
               <div>

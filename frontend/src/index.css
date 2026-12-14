@@ -1228,10 +1228,92 @@ h2 {
   overflow: auto;
   background: var(--glass-surface-strong);
 }
+.modal-wide { width: min(100%, 820px); }
 .modal-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
+}
+.modal-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.form-panel select {
+  width: 100%;
+  border: 1px solid var(--line);
+  background: var(--glass-recessed);
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+}
+.skills-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+  gap: 14px;
+}
+.skills-list {
+  display: grid;
+  gap: 8px;
+  max-height: 420px;
+  overflow: auto;
+}
+.skill-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  background: var(--glass-recessed);
+}
+.skill-item[data-selected="true"] {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+.skill-item-btn {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: none;
+  text-align: left;
+  padding: 0;
+  display: grid;
+  gap: 3px;
+}
+.skill-item-btn strong { font-size: 13px; }
+.skill-item-btn small { font: 11px var(--font-mono); color: var(--accent); }
+.skill-item-btn span { font-size: 12px; }
+.skill-item-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+}
+.skill-preview {
+  min-width: 0;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  background: var(--glass-recessed);
+  display: grid;
+  gap: 8px;
+  align-content: start;
+}
+.skill-preview pre {
+  margin: 0;
+  max-height: 300px;
+  overflow: auto;
+  padding: 10px;
+  border-radius: var(--radius-sm);
+  background: var(--glass-surface-strong);
+  border: 1px solid var(--line);
+  font: 12px/1.6 var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 680px) {
+  .skills-split, .modal-grid-2 { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 560px) {
   .modal-grid { grid-template-columns: minmax(0, 1fr); }

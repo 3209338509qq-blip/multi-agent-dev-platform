@@ -3,6 +3,7 @@ import { getSystemStatus, type SystemStatus } from "./api";
 import ProjectList from "./pages/ProjectList";
 import ProjectDetail from "./pages/ProjectDetail";
 import SettingsModal from "./pages/SettingsModal";
+import SkillsModal from "./pages/SkillsModal";
 import "./index.css";
 
 type Page = { type: "home" } | { type: "project"; id: string };
@@ -30,6 +31,7 @@ export default function App() {
   const demo = document.querySelector('meta[name="madp-mode"][content="offline-demo"]') !== null;
   const [sysStatus, setSysStatus] = useState<SystemStatus | null>(null);
   const [showSettings, setShowSettings] = useState(false);
+  const [showSkills, setShowSkills] = useState(false);
   const [theme, setTheme] = useState(() => {
     try { return localStorage.getItem("madp-theme") || "system"; }
     catch { return "system"; }
@@ -69,6 +71,11 @@ export default function App() {
           </button>
           <div className="topbar-actions">
             {demo && <span className="status-pill" data-status="running" title="使用固定示例，不调用在线模型">离线演示 · 固定示例</span>}
+            {!demo && (
+              <button type="button" onClick={() => setShowSkills(true)} className="button compact">
+                技能管理
+              </button>
+            )}
             {!demo && sysStatus && (
               <button
                 type="button"
@@ -97,6 +104,9 @@ export default function App() {
           onClose={() => setShowSettings(false)}
           onSaved={refreshSystemStatus}
         />
+      )}
+      {showSkills && (
+        <SkillsModal onClose={() => setShowSkills(false)} />
       )}
     </div>
   );
