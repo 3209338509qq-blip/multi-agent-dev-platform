@@ -101,6 +101,79 @@ export function getSystemStatus(): Promise<SystemStatus> {
   return request("/system/status");
 }
 
+export interface SystemConfig {
+  llm_provider: string;
+  llm_base_url: string;
+  llm_model: string;
+  has_api_key: boolean;
+  debug_max_rounds: number;
+  project_token_budget: number;
+  max_parallel_tasks: number;
+}
+
+export interface LLMTestResult {
+  ok: boolean;
+  model: string;
+  latency_ms: number;
+  reply?: string;
+  error?: string;
+}
+
+export function getSystemConfig(): Promise<SystemConfig> {
+  return request("/system/config");
+}
+
+export function updateSystemConfig(data: {
+  llm_base_url: string;
+  llm_model: string;
+  llm_api_key?: string;
+  debug_max_rounds: number;
+  project_token_budget: number;
+  max_parallel_tasks: number;
+}): Promise<SystemConfig> {
+  return request("/system/config", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(data),
+  });
+}
+
+export function testLLMConnection(data?: {
+  llm_base_url?: string;
+  llm_model?: string;
+  llm_api_key?: string;
+}): Promise<LLMTestResult> {
+  return request("/system/test-llm", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(data ?? {}),
+  });
+}
+
+export interface PreviewStatus {
+  running: boolean;
+  mode: string | null;
+  port: number | null;
+  url: string | null;
+  available_modes?: string[];
+}
+
+export function getPreviewStatus(id: string): Promise<PreviewStatus> {
+  return request("/projects/" + encodeURIComponent(id) + "/preview/status");
+}
+
+export function startPreview(id: string, mode: "auto" | "frontend" | "backend" = "auto"): Promise<PreviewStatus> {
+  return request("/projects/" + encodeURIComponent(id) + "/preview/start?mode=" + encodeURIComponent(mode), {
+    method: "POST",
+  });
+}
+
+export function stopPreview(id: string): Promise<PreviewStatus> {
+  return request("/projects/" + encodeURIComponent(id) + "/preview/stop", {
+    method: "POST",
+  });
+}
+
 export function getProjectMetrics(id: string): Promise<ProjectMetrics> {
   return request("/projects/" + encodeURIComponent(id) + "/metrics");
 }

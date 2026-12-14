@@ -30,6 +30,8 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         await shutdown_project_runs(app)
+        from app.services.preview_runner import preview_runner
+        await preview_runner.stop_all()
         event_bus.set_persistence(False)
         logger.info("Platform shutting down")
 

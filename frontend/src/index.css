@@ -1203,6 +1203,40 @@ h2 {
   background: #ffffff;
 }
 
+.status-pill-btn {
+  cursor: pointer;
+  transition: transform 0.14s ease, filter 0.14s ease;
+}
+.status-pill-btn:hover {
+  transform: translateY(-1px);
+  filter: brightness(0.97);
+}
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(15, 23, 42, 0.42);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+.modal-card {
+  width: min(100%, 580px);
+  max-height: min(90dvh, 720px);
+  overflow: auto;
+  background: var(--glass-surface-strong);
+}
+.modal-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+@media (max-width: 560px) {
+  .modal-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     scroll-behavior: auto !important;

@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { listArtifacts, previewArtifact, downloadArtifacts, type Artifact, type ArtifactPreview } from "../api";
+import {
+  listArtifacts, previewArtifact, downloadArtifacts,
+  getPreviewStatus, startPreview, stopPreview,
+  type Artifact, type ArtifactPreview, type PreviewStatus,
+} from "../api";
 
 function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -17,6 +21,8 @@ export default function ProjectArtifacts({ projectId, projectStatus }: { project
   const [previewing, setPreviewing] = useState(false);
   const [copied, setCopied] = useState(false);
   const [fileQuery, setFileQuery] = useState("");
+  const [previewSrv, setPreviewSrv] = useState<PreviewStatus | null>(null);
+  const [previewBusy, setPreviewBusy] = useState(false);
   const request = useRef(0);
   const listRequest = useRef(0);
   const copyTimer = useRef<number | undefined>(undefined);
@@ -26,8 +32,14 @@ export default function ProjectArtifacts({ projectId, projectStatus }: { project
     ++request.current;
     setPreview(null); setPreviewing(false); setLoading(true); setError(""); setCopied(false); setViewMode("code");
     try {
-      const result = await listArtifacts(projectId);
-      if (current === listRequest.current) setFiles(result.files);
+      const [result, srv] = await Promise.all([
+        listArtifacts(projectId),
+        getPreviewStatus(projectId).catch(() => null),
+      ]);
+      if (current === listRequest.current) {
+        setFiles(result.files);
+        if (srv) setPreviewSrv(srv);
+      }
     } catch (e) {
       if (current === listRequest.current) { setFiles([]); setError(String(e)); }
     } finally {
@@ -82,15 +94,62 @@ export default function ProjectArtifacts({ projectId, projectStatus }: { project
     }
   }
 
+  async function handleStartPreview(mode: "frontend" | "backend") {
+    setPreviewBusy(true); setError("");
+    try {
+      setPreviewSrv(await startPreview(projectId, mode));
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setPreviewBusy(false);
+    }
+  }
+
+  async function handleStopPreview() {
+    setPreviewBusy(true); setError("");
+    try {
+      const stopped = await stopPreview(projectId);
+      setPreviewSrv(prev => ({ ...stopped, available_modes: prev?.available_modes }));
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setPreviewBusy(false);
+    }
+  }
+
   const query = fileQuery.trim().toLowerCase();
   const visibleFiles = query ? files.filter(f => f.path.toLowerCase().includes(query)) : files;
   const isHtml = Boolean(preview && /\.html?$/i.test(preview.path));
+  const modes = previewSrv?.available_modes ?? [];
 
   return (
     <section className="panel">
       <div className="section-head artifact-head">
         <h2>成果文件{files.length > 0 ? ` (${files.length})` : ""}</h2>
         <div className="actions">
+          {previewSrv?.running && previewSrv.url ? (
+            <>
+              <a href={previewSrv.url} target="_blank" rel="noreferrer" className="repo-link-pill">
+                试跑中（{previewSrv.mode === "backend" ? "后端 API" : "前端"}）↗
+              </a>
+              <button type="button" onClick={handleStopPreview} disabled={previewBusy} className="button compact">
+                {previewBusy ? "停止中…" : "停止试跑"}
+              </button>
+            </>
+          ) : (
+            <>
+              {modes.includes("frontend") && (
+                <button type="button" onClick={() => handleStartPreview("frontend")} disabled={previewBusy} className="button compact">
+                  {previewBusy ? "启动中…" : "试跑前端"}
+                </button>
+              )}
+              {modes.includes("backend") && (
+                <button type="button" onClick={() => handleStartPreview("backend")} disabled={previewBusy} className="button compact">
+                  {previewBusy ? "启动中…" : "试跑后端 API"}
+                </button>
+              )}
+            </>
+          )}
           <button onClick={refresh} disabled={loading} className="button compact">{loading ? "加载中…" : "刷新文件"}</button>
           <button onClick={download} disabled={loading || downloading || !files.length} className="button primary compact">{downloading ? "打包中…" : "下载 ZIP"}</button>
         </div>

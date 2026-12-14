@@ -249,6 +249,9 @@ async def delete_project(project_id: str, request: Request):
             await db.delete(project)
             await db.commit()
 
+    from app.services.preview_runner import preview_runner
+    await preview_runner.stop(project_id)
+
     # 仅安全清理位于配置 workspace_root/projects/<project_id> 内的目录
     configured = Path(os.path.abspath(settings.workspace_root))
     base = configured.resolve()
@@ -290,6 +293,54 @@ async def _artifacts(project_id, db, mode, path=""):
     return await run_in_threadpool(
         artifacts, _get_settings().workspace_root, project.id, project.workspace_path, mode, path
     )
+
+
+def _resolve_project_workspace(project: Project) -> Path:
+    import os
+    settings = _get_settings()
+    configured = Path(os.path.abspath(settings.workspace_root))
+    base = configured.resolve()
+    relative = Path("projects") / project.id
+    target = Path(os.path.abspath(project.workspace_path))
+    if target not in (configured / relative, base / relative) or not target.is_dir():
+        raise HTTPException(404, "项目工作区不存在")
+    return target
+
+
+@router.get("/{project_id}/preview/status")
+async def preview_status(project_id: str, db: AsyncSession = Depends(get_db)):
+    from app.services.preview_runner import preview_runner
+    project = await db.get(Project, project_id)
+    if not project:
+        raise HTTPException(404, "Project not found")
+    workspace = _resolve_project_workspace(project)
+    return preview_runner.status(project_id, workspace)
+
+
+@router.post("/{project_id}/preview/start")
+async def preview_start(project_id: str, mode: str = "auto", db: AsyncSession = Depends(get_db)):
+    from app.services.preview_runner import preview_runner
+    if mode not in {"auto", "frontend", "backend"}:
+        raise HTTPException(422, "mode 必须为 auto、frontend 或 backend")
+    project = await db.get(Project, project_id)
+    if not project:
+        raise HTTPException(404, "Project not found")
+    workspace = _resolve_project_workspace(project)
+    try:
+        return await preview_runner.start(project_id, workspace, mode=mode, python=_get_settings().test_python)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+
+@router.post("/{project_id}/preview/stop")
+async def preview_stop(project_id: str, db: AsyncSession = Depends(get_db)):
+    from app.services.preview_runner import preview_runner
+    project = await db.get(Project, project_id)
+    if not project:
+        raise HTTPException(404, "Project not found")
+    return await preview_runner.stop(project_id)
 
 
 # ---------- 运行 / 取消 ----------

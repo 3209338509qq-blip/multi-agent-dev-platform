@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from "react";
 import { getSystemStatus, type SystemStatus } from "./api";
 import ProjectList from "./pages/ProjectList";
 import ProjectDetail from "./pages/ProjectDetail";
+import SettingsModal from "./pages/SettingsModal";
 import "./index.css";
 
 type Page = { type: "home" } | { type: "project"; id: string };
@@ -28,6 +29,7 @@ export default function App() {
   const [page, navigate] = useHashRoute();
   const demo = document.querySelector('meta[name="madp-mode"][content="offline-demo"]') !== null;
   const [sysStatus, setSysStatus] = useState<SystemStatus | null>(null);
+  const [showSettings, setShowSettings] = useState(false);
   const [theme, setTheme] = useState(() => {
     try { return localStorage.getItem("madp-theme") || "system"; }
     catch { return "system"; }
@@ -38,15 +40,17 @@ export default function App() {
     try { localStorage.setItem("madp-theme", theme); } catch { /* storage is optional */ }
   }, [theme]);
 
-  useEffect(() => {
+  const refreshSystemStatus = useCallback(() => {
     if (demo) return;
-    let active = true;
     getSystemStatus().then(
-      status => { if (active) setSysStatus(status); },
+      status => setSysStatus(status),
       () => { /* optional status pill */ },
     );
-    return () => { active = false; };
   }, [demo]);
+
+  useEffect(() => {
+    refreshSystemStatus();
+  }, [refreshSystemStatus]);
 
   return (
     <div className="app-shell">
@@ -66,13 +70,15 @@ export default function App() {
           <div className="topbar-actions">
             {demo && <span className="status-pill" data-status="running" title="使用固定示例，不调用在线模型">离线演示 · 固定示例</span>}
             {!demo && sysStatus && (
-              <span
-                className="status-pill"
+              <button
+                type="button"
+                className="status-pill status-pill-btn"
                 data-status={sysStatus.llm.configured ? "success" : "blocked"}
-                title={sysStatus.llm.configured ? `已就绪：${sysStatus.llm.model} (${sysStatus.llm.base_url_host || ""})` : (sysStatus.llm.error || "请在 .env 中配置模型参数")}
+                onClick={() => setShowSettings(true)}
+                title={sysStatus.llm.configured ? `点击修改模型设置 · ${sysStatus.llm.model} (${sysStatus.llm.base_url_host || ""})` : (sysStatus.llm.error || "点击配置模型参数")}
               >
-                {sysStatus.llm.configured ? `模型就绪 · ${sysStatus.llm.model}` : "未配置模型密钥"}
-              </span>
+                {sysStatus.llm.configured ? `模型就绪 · ${sysStatus.llm.model}` : "配置模型密钥"}
+              </button>
             )}
             <select id="theme" aria-label="外观" value={theme} onChange={event => setTheme(event.target.value)}>
               <option value="system">跟随系统</option>
@@ -86,6 +92,12 @@ export default function App() {
         {page.type === "home" && <ProjectList supportsSkills={!demo} onOpen={(id) => navigate({ type: "project", id })} />}
         {page.type === "project" && <ProjectDetail key={page.id} projectId={page.id} onBack={() => navigate({ type: "home" })} />}
       </main>
+      {showSettings && (
+        <SettingsModal
+          onClose={() => setShowSettings(false)}
+          onSaved={refreshSystemStatus}
+        />
+      )}
     </div>
   );
 }

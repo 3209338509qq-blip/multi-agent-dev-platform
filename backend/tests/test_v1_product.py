@@ -190,9 +190,10 @@ async def test_v1_product_apis_status_metrics_iterate_delete_and_github_validati
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             # 1. 系统状态不泄露密钥
+            from app import __version__
             st = await client.get("/api/system/status")
             assert st.status_code == 200
-            assert st.json()["version"] == "1.0.0"
+            assert st.json()["version"] == __version__
             assert "sk-secret-must-not-appear" not in st.text
 
             # 2. 创建并查询指标
@@ -238,5 +239,86 @@ async def test_v1_product_apis_status_metrics_iterate_delete_and_github_validati
             assert (await client.get(f"/api/projects/{pid}")).status_code == 404
     finally:
         registry_module._registry = old_reg
+        get_settings.cache_clear()
+        await db_module.engine.dispose()
+
+
+async def test_v11_hot_reload_config_and_preview_runner(tmp_path, monkeypatch):
+    import httpx
+    from app import config as config_module
+    from app.config import get_settings
+
+    db_file = tmp_path / "v11.db"
+    ws_root = tmp_path / "ws"
+    fake_env = tmp_path / ".env"
+    fake_env.write_text("# existing comment\nLLM_MODEL=old-model\n", encoding="utf-8")
+
+    monkeypatch.setenv("WORKSPACE_ROOT", str(ws_root))
+    monkeypatch.setattr(config_module, "ENV_FILE", fake_env)
+    monkeypatch.setattr(db_module, "engine", db_module.create_async_engine(f"sqlite+aiosqlite:///{db_file}"))
+    monkeypatch.setattr(
+        db_module, "async_session_factory",
+        db_module.async_sessionmaker(db_module.engine, expire_on_commit=False),
+    )
+    get_settings.cache_clear()
+    await db_module.init_db()
+    app.state.project_run_lock = __import__("asyncio").Lock()
+    app.state.project_runs = {}
+
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            # 1. 拒绝非法 URL 与换行注入
+            bad = await client.put("/api/system/config", json={
+                "llm_base_url": "ftp://invalid.local",
+                "llm_model": "deepseek-chat",
+            })
+            assert bad.status_code == 422
+
+            # 2. 热更新配置写入临时 .env 且不返回明文 Key
+            ok = await client.put("/api/system/config", json={
+                "llm_base_url": "https://api.deepseek.com/v1",
+                "llm_model": "deepseek-reasoner",
+                "llm_api_key": "sk-hot-reload-secret",
+                "debug_max_rounds": 4,
+                "project_token_budget": 500000,
+                "max_parallel_tasks": 3,
+            })
+            assert ok.status_code == 200
+            data = ok.json()
+            assert data["llm_model"] == "deepseek-reasoner"
+            assert data["has_api_key"] is True
+            assert data["debug_max_rounds"] == 4
+            assert "sk-hot-reload-secret" not in ok.text
+            assert "LLM_API_KEY=sk-hot-reload-secret" in fake_env.read_text(encoding="utf-8")
+            assert "# existing comment" in fake_env.read_text(encoding="utf-8")
+
+            # 3. 本地前端试跑启动、访问与停止
+            created = await client.post("/api/projects", json={"name": "试跑验证", "requirement": "前端页面"})
+            pid = created.json()["id"]
+            fe_dir = Path(created.json()["workspace_path"]) / "src" / "frontend"
+            fe_dir.mkdir(parents=True)
+            (fe_dir / "index.html").write_text("<h1>Hello MADP Preview</h1>", encoding="utf-8")
+
+            st0 = (await client.get(f"/api/projects/{pid}/preview/status")).json()
+            assert st0["running"] is False
+            assert "frontend" in st0["available_modes"]
+
+            started = await client.post(f"/api/projects/{pid}/preview/start?mode=frontend")
+            assert started.status_code == 200
+            info = started.json()
+            assert info["running"] is True
+            assert info["url"].startswith("http://127.0.0.1:")
+
+            async with httpx.AsyncClient() as http:
+                page = await http.get(info["url"])
+                assert page.status_code == 200
+                assert "Hello MADP Preview" in page.text
+
+            stopped = await client.post(f"/api/projects/{pid}/preview/stop")
+            assert stopped.status_code == 200
+            assert stopped.json()["running"] is False
+    finally:
+        from app.services.preview_runner import preview_runner
+        await preview_runner.stop_all()
         get_settings.cache_clear()
         await db_module.engine.dispose()
