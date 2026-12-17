@@ -29,3 +29,13 @@ def test_settings_defaults():
 
 def test_settings_cached_singleton():
     assert get_settings() is get_settings()
+
+
+async def test_preview_origin_cannot_run_platform_commands():
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1:8000") as client:
+        for origin in ("null", "http://127.0.0.1:45670", "https://example.invalid"):
+            result = await client.post("/api/projects", headers={"Origin": origin}, json={})
+            assert result.status_code == 403
+        for origin in ("http://127.0.0.1:8000", "http://localhost:5173"):
+            result = await client.post("/api/projects", headers={"Origin": origin}, json={})
+            assert result.status_code == 422  # allowed through to normal body validation

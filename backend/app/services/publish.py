@@ -1,0 +1,68 @@
+"""Publish exactly the current deliverables, without inheriting workspace Git history."""
+from __future__ import annotations
+
+import asyncio
+from contextlib import suppress
+import io
+import os
+from pathlib import Path
+import re
+import tempfile
+import zipfile
+
+from fastapi import HTTPException
+
+from app.agents.git import _run_git
+from app.schemas import GitHubPublishRequest
+
+
+async def _gh(gh: str, args: list[str], cwd: Path, timeout: int) -> tuple[int, str]:
+    proc = await asyncio.create_subprocess_exec(
+        gh, *args, cwd=cwd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+        env={**os.environ, "GH_PROMPT_DISABLED": "1", "GIT_TERMINAL_PROMPT": "0"},
+    )
+    try:
+        output, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except (asyncio.TimeoutError, asyncio.CancelledError):
+        with suppress(ProcessLookupError):
+            proc.kill()
+        await proc.communicate()
+        raise
+    return proc.returncode, output.decode("utf-8", "replace")
+
+
+def _unpack(data: bytes, target: Path) -> None:
+    # Only receives the archive constructed by services.artifacts, never an upload.
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        if not any(name.startswith("src/") for name in archive.namelist()):
+            raise HTTPException(400, "项目尚未生成可推送的源码文件")
+        archive.extractall(target)
+
+
+async def publish_snapshot(gh: str, data: bytes, body: GitHubPublishRequest) -> str:
+    with tempfile.TemporaryDirectory(prefix="madp-publish-") as tmp:
+        repo = Path(tmp)
+        await asyncio.to_thread(_unpack, data, repo)
+        try:
+            code, _ = await _gh(gh, ["auth", "status", "--hostname", "github.com"], repo, 8)
+            if code:
+                raise HTTPException(503, "GitHub CLI 尚未登录，请先在终端运行 gh auth login")
+            for args in (["init", "-b", "main"], ["add", "-f", "--", "."],
+                         ["-c", "user.name=MADP Agent", "-c", "user.email=agent@madp.local",
+                          "commit", "-m", "Initial MADP delivery"]):
+                code, _, _ = await _run_git(args, repo)
+                if code:
+                    raise HTTPException(500, "创建交付快照失败，请检查本机 Git 配置")
+            cmd = ["repo", "create", body.repo_name, "--private" if body.private else "--public",
+                   "--source", ".", "--remote", "origin", "--push"]
+            if body.description.strip():
+                cmd.append("--description=" + body.description.strip())
+            code, output = await _gh(gh, cmd, repo, 45)
+        except asyncio.TimeoutError:
+            raise HTTPException(504, "发布超时，请检查 GitHub 是否已创建同名仓库后再重试") from None
+        except OSError:
+            raise HTTPException(503, "无法启动本机 Git 或 GitHub CLI") from None
+        if code:
+            raise HTTPException(502, "GitHub 发布失败，请检查仓库名称、访问权限和网络连接")
+        match = re.search(r"https://github\.com/[\w-]+/" + re.escape(body.repo_name) + r"(?=\s|/|$)", output, re.I)
+        return match.group(0) if match else ""

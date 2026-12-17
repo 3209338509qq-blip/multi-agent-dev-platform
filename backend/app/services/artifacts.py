@@ -18,10 +18,15 @@ EXCLUDED = {"node_modules", "__pycache__", "venv", "dist", "build"}
 
 def allowed(parts):
     # Inventory and direct reads must agree, even on case-insensitive volumes.
+    private_suffixes = (
+        ".pem", ".key", ".pyc", ".log", ".p12", ".pfx", ".db", ".sqlite", ".sqlite3",
+        ".db-wal", ".db-shm", ".db-journal", ".sqlite-wal", ".sqlite-shm", ".sqlite-journal",
+        ".sqlite3-wal", ".sqlite3-shm", ".sqlite3-journal",
+    )
     return all(
         p and not p.startswith(".") and "\\" not in p and "\x00" not in p
         and p.lower() not in EXCLUDED
-        and not p.lower().endswith((".pem", ".key", ".pyc"))
+        and not p.lower().endswith(private_suffixes)
         for p in parts
     )
 
@@ -66,7 +71,8 @@ def open_file(root, path):
             fds.append(fd)
         fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
         fds.append(fd)
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             raise HTTPException(403, "Only regular files are available")
         yield fd
     finally:
@@ -93,7 +99,7 @@ def inventory(root):
                     walk(child, path + "/", depth + 1)
                 finally:
                     os.close(child)
-            elif stat.S_ISREG(info.st_mode):
+            elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
                 total += info.st_size
                 if len(files) >= MAX_FILES or info.st_size > MAX_FILE_BYTES or total > MAX_TOTAL_BYTES:
                     raise HTTPException(413, "Artifact size or file count limit exceeded")

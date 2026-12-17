@@ -69,12 +69,14 @@ async def test_git_agent_async_init_gitignore_and_commit(tmp_path):
     res = await GitAgent().run(ctx)
     assert res.status == TaskStatus.SUCCESS
     assert res.output_data["hash"]
+    assert res.output_data["changed_files"] == ["src/backend/app.py"]
     assert (tmp_path / ".gitignore").is_file()
 
     # 第二次无变更应幂等成功
     res2 = await GitAgent().run(ctx)
     assert res2.status == TaskStatus.SUCCESS
     assert res2.output_data["hash"] is None
+    assert res2.output_data["head"] == res.output_data["hash"]
 
 
 async def test_test_agent_strips_sensitive_host_env(tmp_path, monkeypatch):

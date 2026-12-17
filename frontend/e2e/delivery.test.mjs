@@ -75,7 +75,10 @@ function renderedSeqs(page) {
 }
 
 async function evidence(page, filename) {
-  if (evidenceDir) await page.screenshot({ path: join(evidenceDir, filename), fullPage: true });
+  if (!evidenceDir) return;
+  await page.mouse.move(0, 0);
+  await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
+  await page.screenshot({ path: join(evidenceDir, filename), fullPage: true, animations: "disabled" });
 }
 
 test("integrated demo with FastAPI, SQLite, Vite and Chromium", { timeout: 90000 }, async (t) => {
@@ -264,6 +267,44 @@ test("integrated demo with FastAPI, SQLite, Vite and Chromium", { timeout: 90000
     assert.deepEqual(archived, expected);
     s.diagnostic("ZIP entries verified byte-for-byte: " + Object.keys(archived).join(", "));
     await evidence(page, "01-delivery.png");
+  });
+
+  await t.test("REST fallback and a second iteration retain the original plan", async (s) => {
+    const page = await openPage();
+    s.after(() => page.context().close());
+    const { id } = await createProject(page, "断线迭代验收", "验收离线事件同步");
+    await page.routeWebSocket(/\/ws\/projects\//, socket => socket.close());
+    await page.goto(projectURL(base, id));
+    await page.getByRole("button", { name: "运行 Agent" }).click();
+    await page.getByText("project_completed", { exact: true }).waitFor();
+    await page.getByText("7/7 已完成", { exact: true }).waitFor();
+    const before = await getProject(page, id);
+    await page.getByRole("button", { name: "继续迭代" }).click();
+    await page.getByLabel("补充需求或修改意见").fill("保留已有页面并增加筛选");
+    await page.getByRole("button", { name: "提交迭代并运行" }).click();
+    await page.getByText("project_completed", { exact: true }).nth(1).waitFor();
+    await page.getByText("7/7 已完成", { exact: true }).waitFor();
+    const after = await getProject(page, id);
+    assert.equal(after.status, "completed");
+    assert.equal(after.config.iterations.length, 1);
+    for (const role of ["pm", "architect"]) {
+      assert.deepEqual(retained(byRole(before, role)), retained(byRole(after, role)));
+    }
+    const rest = await history(page, id);
+    assert.deepEqual(await renderedSeqs(page), rest.map(e => e.seq));
+    await page.getByRole("searchbox", { name: "筛选事件类型" }).fill("后端开发");
+    assert((await renderedSeqs(page)).length > 0);
+    assert((await renderedSeqs(page)).length < rest.length);
+    await page.setViewportSize({ width: 375, height: 812 });
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await evidence(page, "05-mobile-iteration.png");
+    await page.getByRole("button", { name: "交付记录" }).click();
+    const deliveries = page.getByRole("region", { name: "交付记录" });
+    assert.equal(await deliveries.getByRole("article").count(), 2);
+    await deliveries.getByText("第 2 次运行 · 迭代 #1").waitFor();
+    await deliveries.getByText("保留已有页面并增加筛选").waitFor();
+    assert.equal(await deliveries.getByText("测试通过 1 / 1", { exact: true }).count(), 2);
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   });
 
   await t.test("failed generated tests keep diagnostics and block Git", async (s) => {

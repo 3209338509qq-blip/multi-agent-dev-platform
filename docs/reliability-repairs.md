@@ -51,14 +51,19 @@ Git、Docker、部署在读懂以上链路之后再加深。当前无需先学�
 ```bash
 cd backend
 uv sync --frozen
-uv run pytest -q
+uv run --frozen python -m pytest -q
 ```
 
 真实模型连通性测试依赖原项目环境，本次未调用真实模型或消耗模型额度。
 
-## 后续仍需完成
+## 新增的回归覆盖
 
-- 自动 Test → Debug → Test 修复循环尚未接入编排器，当前是任务失败重试。
-- Git Agent 当前只初始化仓库和提交文件，尚未实现每个 Agent 独立分支、合并和回滚。
-- 测试依赖安装在每次执行独立的 Python 环境中。文件系统、网络和系统权限层面的执行隔离仍待实现。
-- 完整 JSON Schema 校验、所有文件写入路径的边界检查，以及真实模型输出的端到端验收仍需补全。
+- `tests/test_orchestrator.py` 检查 Test → Debug → Test、预算、修复轮数和取消。环境错误、无业务测试、修复补丁企图改写测试时都会停止自动修复。
+- `tests/test_sandbox.py` 检查 Docker 模式的实际分支、无本地回退、超时回收和可选容器验收。
+- `tests/test_iteration_sources.py` 检查迭代源码范围与修复文件限制。`tests/test_project_lifecycle.py` 同时覆盖失败迭代、发布快照与并发操作。
+- `tests/test_settings_skills.py` 和 `tests/test_preview_runner.py` 覆盖密钥保护、技能管理、全栈试跑与进程回收。
+- 浏览器测试位于 `frontend/e2e/`，包含网络降级与重连、历史回放、交付记录、文件预览和设置联动。
+
+## 已知范围
+
+Git Agent 在项目本地提交，尚未实现按角色独立分支和自动合并。Docker 只隔离测试步骤，后端试跑仍会在本机执行。真实模型生成任意应用的质量需要另行评估。

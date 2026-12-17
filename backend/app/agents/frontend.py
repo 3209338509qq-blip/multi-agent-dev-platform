@@ -8,7 +8,7 @@ import json
 import logging
 
 from app.agents import AgentContext, AgentResult, BaseAgent
-from app.agents.generated_files import write_generated_files
+from app.agents.generated_files import iteration_context, write_generated_files
 from app.llm import ChatMessage, LLMProvider
 from app.models import AgentRole, TaskStatus
 
@@ -54,6 +54,7 @@ class FrontendAgent(BaseAgent):
                     f"任务说明：{ctx.description}\n"
                     f"API 设计：{json.dumps(arch_data.get('api_design', []), ensure_ascii=False)}\n"
                     f"数据库模型：{json.dumps(arch_data.get('database_schema', []), ensure_ascii=False)[:2000]}\n\n"
+                    f"{iteration_context(ctx)}"
                     f"请生成前端代码。"
                 )),
             ]

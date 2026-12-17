@@ -1,3 +1,4 @@
+import DeliveryHistory from "./DeliveryHistory";
 import RunHistory from "./RunHistory";
 import QualityPanel from "./QualityPanel";
 import ProjectArtifacts from "./ProjectArtifacts";
@@ -5,7 +6,7 @@ import { useEffect, useState, useCallback, useRef } from "react";
 import {
   getProject, runProject, cancelProject, connectWS, getProjectMetrics,
   deleteProject, iterateProject, publishToGitHub,
-  type Project, type Task, type Event, type ProjectMetrics,
+  type Connection, type Project, type Task, type Event, type ProjectMetrics,
 } from "../api";
 import { projectStatus } from "../status";
 
@@ -20,6 +21,15 @@ const ROLES: Record<string, { name: string; code: string }> = {
   test: { name: "自动测试", code: "QA" }, review: { name: "代码审查", code: "CR" },
   debug: { name: "问题修复", code: "DB" }, git: { name: "Git 交付", code: "GT" },
 };
+
+const eventNames: Record<string, string> = {
+  project_created: "创建项目", project_started: "开始运行", project_completed: "交付完成",
+  project_cancelled: "运行已取消", project_failed: "运行失败", agent_started: "开始执行",
+  agent_completed: "执行完成", agent_failed: "执行失败", task_started: "任务启动",
+  task_completed: "任务完成", task_failed: "任务失败", task_blocked: "任务阻塞",
+  task_retrying: "准备重试", task_cancelled: "任务取消",
+};
+const connectionLabels = { live: "实时同步", connecting: "连接中", polling: "定时同步", offline: "已断开，正在重连" };
 
 const ACTIVE_STATUSES = new Set(["architecting", "coding", "testing", "reviewing"]);
 
@@ -44,6 +54,7 @@ function suggestRepoName(name: string, id: string): string {
 export default function ProjectDetail({ projectId, onBack }: { projectId: string; onBack: () => void }) {
   const [project, setProject] = useState<(Project & { tasks: Task[] }) | null>(null);
   const [metrics, setMetrics] = useState<ProjectMetrics | null>(null);
+  const [connection, setConnection] = useState<Connection>("connecting");
   const [events, setEvents] = useState<Event[]>([]);
   const [pendingAction, setPendingAction] = useState<"run" | "cancel" | "delete" | "iterate" | "publish" | null>(null);
   const [error, setError] = useState("");
@@ -65,6 +76,7 @@ export default function ProjectDetail({ projectId, onBack }: { projectId: string
   const [view, setView] = useState("任务协作");
   const [selectedId, setSelectedId] = useState("");
   const [eventFilter, setEventFilter] = useState("");
+  const [follow, setFollow] = useState(true);
   const logRef = useRef<HTMLDivElement>(null);
   const requestId = useRef(0);
 
@@ -96,7 +108,7 @@ export default function ProjectDetail({ projectId, onBack }: { projectId: string
         window.clearTimeout(refresh);
         refresh = window.setTimeout(load, 100);
       }
-    }, load);
+    }, load, setConnection);
     return () => {
       close();
       window.clearTimeout(refresh);
@@ -105,8 +117,8 @@ export default function ProjectDetail({ projectId, onBack }: { projectId: string
   }, [projectId, load]);
 
   useEffect(() => {
-    logRef.current?.scrollTo({ top: logRef.current.scrollHeight });
-  }, [events, selectedId, eventFilter, view]);
+    if (follow) logRef.current?.scrollTo({ top: logRef.current.scrollHeight });
+  }, [events, selectedId, eventFilter, view, follow]);
 
   const handleAction = async (action: "run" | "cancel") => {
     setPendingAction(action);
@@ -187,12 +199,22 @@ export default function ProjectDetail({ projectId, onBack }: { projectId: string
 
   const tasks = project.tasks || [];
   const selected = tasks.find(t => t.id === selectedId);
-  const visibleEvents = events.filter(e =>
-    (!selected || e.task_id === selected.id) && e.type.includes(eventFilter.toLowerCase().trim()));
+  const taskMap = new Map(tasks.map(t => [t.id, t.agent_role]));
+  const search = eventFilter.toLowerCase().trim();
+  const visibleEvents = events.filter(e => !selected || e.task_id === selected.id).map(e => {
+    const role = typeof e.payload?.role === "string" ? e.payload.role : taskMap.get(e.task_id ?? "");
+    const label = [role && ROLES[role]?.name, eventNames[e.type]].filter(Boolean).join(" · ");
+    const error = e.payload?.error ?? e.payload?.reason;
+    const detail = typeof error === "string" ? error : "";
+    return { e, label, detail };
+  }).filter(({ e, label, detail }) => !search || [e.type, label, detail].join(" ").toLowerCase().includes(search));
   const activeSkills = new Map<string, string[]>();
   let usage: { used: number; limit: number } | undefined;
   for (const event of events) {
-    if (event.type === "project_started") usage = undefined;
+    if (event.type === "project_started") {
+      usage = undefined;
+      activeSkills.clear();
+    }
     const { run_tokens, token_budget } = event.payload ?? {};
     if (typeof run_tokens === "number" && typeof token_budget === "number") {
       usage = { used: run_tokens, limit: token_budget };
@@ -202,6 +224,8 @@ export default function ProjectDetail({ projectId, onBack }: { projectId: string
       activeSkills.set(event.task_id, ids.filter((id): id is string => typeof id === "string"));
     }
   }
+  const terminal = events[events.length - 1];
+  const failure = terminal?.type === "project_failed" ? terminal.payload?.reason : undefined;
   const doneCount = tasks.filter(t => t.status === "success").length;
   const percent = tasks.length ? Math.round(doneCount / tasks.length * 100) : 0;
   const isActive = ACTIVE_STATUSES.has(project.status);
@@ -234,7 +258,7 @@ export default function ProjectDetail({ projectId, onBack }: { projectId: string
           <p className="eyebrow">研发工作台 / 项目详情</p>
           <h1>{project.name}</h1>
           <p className="requirement">{project.requirement}</p>
-          {githubUrl && (
+          {/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/?$/.test(githubUrl) && (
             <p className="repo-link-row">
               <a href={githubUrl} target="_blank" rel="noreferrer" className="repo-link-pill">
                 GitHub 仓库：{githubUrl} ↗
@@ -272,6 +296,8 @@ export default function ProjectDetail({ projectId, onBack }: { projectId: string
         </div>
       </section>
 
+      {project.status === "failed" && typeof failure === "string" &&
+        <p role="alert" className="error-note">运行中断 · {failure}</p>}
       {error && <p role="alert" className="error-note">{error}</p>}
       {notice && <p role="status" className="success-note">{notice}</p>}
       {loadError && <div role="alert" className="error-note">
@@ -287,7 +313,7 @@ export default function ProjectDetail({ projectId, onBack }: { projectId: string
           </div>
           <label htmlFor="iterate-feedback">补充需求或修改意见</label>
           <textarea
-            id="iterate-feedback"
+            id="iterate-feedback" maxLength={4000}
             value={feedback}
             onChange={e => setFeedback(e.target.value)}
             placeholder="例如：增加按标签筛选功能，并在前端顶部加入深色模式切换按钮…"
@@ -314,15 +340,19 @@ export default function ProjectDetail({ projectId, onBack }: { projectId: string
             id="gh-repo-name"
             value={repoName}
             onChange={e => setRepoName(e.target.value)}
-            pattern="[A-Za-z0-9._-]+"
+            maxLength={100} pattern="[A-Za-z0-9_][A-Za-z0-9._\\-]*"
             required
           />
           <label htmlFor="gh-repo-desc">仓库简介</label>
-          <input id="gh-repo-desc" value={repoDesc} onChange={e => setRepoDesc(e.target.value)} />
+          <input id="gh-repo-desc" maxLength={350} value={repoDesc} onChange={e => setRepoDesc(e.target.value)} />
           <label className="checkbox-inline" htmlFor="gh-repo-private">
             <input id="gh-repo-private" type="checkbox" checked={repoPrivate} onChange={e => setRepoPrivate(e.target.checked)} />
             <span>设为私有仓库（Private）</span>
           </label>
+          <p className={repoPrivate ? "subtle" : "error-note"}>
+            {repoPrivate ? "将创建私有仓库。" : "将创建公开仓库，所有人都能访问代码。"}
+            仅发布当前成果快照，不包含历史提交。请先下载 ZIP 检查内容，确认没有凭据或个人数据。
+          </p>
           <div className="actions">
             <button type="submit" disabled={pendingAction !== null} className="button primary">
               {pendingAction === "publish" ? "正在推送..." : "创建仓库并推送"}
@@ -334,20 +364,21 @@ export default function ProjectDetail({ projectId, onBack }: { projectId: string
 
       {metrics && metrics.total_runs > 0 && (
         <div className="metrics metrics-mini" aria-label="运行指标">
-          <div><span>执行轮次</span><strong>{metrics.total_runs}</strong></div>
-          <div><span>累计耗时</span><strong>{formatMs(metrics.total_duration_ms)}</strong></div>
-          <div><span>Token 消耗</span><strong>{metrics.total_tokens.toLocaleString("zh-CN")}</strong></div>
+          <div><span>执行次数</span><strong>{metrics.total_runs}</strong></div>
+          <div><span title="各 Agent 执行耗时之和，含并行任务">累计耗时</span><strong>{formatMs(metrics.total_duration_ms)}</strong></div>
+          <div><span>累计 Token</span><strong>{metrics.total_tokens.toLocaleString("zh-CN")}</strong></div>
         </div>
       )}
 
       <nav className="filter-tabs work-views" aria-label="项目视图">
-        {["任务协作", "运行历史", "测试与审查"].map(name => (
+        {["任务协作", "运行历史", "测试与审查", "交付记录"].map(name => (
           <button key={name} className="filter-tab" aria-pressed={view === name}
             onClick={() => setView(name)}>{name}</button>
         ))}
       </nav>
       {view === "运行历史" && <RunHistory projectId={projectId} tasks={tasks}
         initialTask={selected?.id ?? ""} revision={events.length} />}
+      {view === "交付记录" && <DeliveryHistory events={events} project={project} />}
       {view === "测试与审查" && <QualityPanel tasks={tasks} />}
       {view === "任务协作" && <div className="detail-grid">
         <section className="panel">
@@ -463,21 +494,29 @@ export default function ProjectDetail({ projectId, onBack }: { projectId: string
           <section className="panel">
           <div className="section-head">
             <h2>{selected ? "任务事件" : "实时事件"}</h2>
-            <span className="mono subtle">{visibleEvents.length}</span>
+            <span className="subtle" role="status">{connectionLabels[connection]} · {visibleEvents.length} 条</span>
           </div>
           <div className="event-filter">
             <input className="search-input" type="search" aria-label="筛选事件类型"
-              placeholder="筛选事件，如 failed" value={eventFilter} onChange={e => setEventFilter(e.target.value)} />
+              placeholder="搜索角色、事件或错误信息" value={eventFilter} onChange={e => setEventFilter(e.target.value)} />
           </div>
-          <div ref={logRef} role="log" aria-label="实时事件" className="event-log">
-            {visibleEvents.map(e => (
+          <div ref={logRef} onScroll={event => {
+            const el = event.currentTarget;
+            setFollow(el.scrollHeight - el.clientHeight - el.scrollTop < 30);
+          }} role="log" aria-label="实时事件" className="event-log">
+            {visibleEvents.map(({ e, label, detail }) => (
               <div key={e.seq} data-event-seq={e.seq} className="event-row" data-event-kind={e.type.includes("fail") ? "failed" : e.type.includes("complete") ? "success" : "neutral"}>
                 <time dateTime={e.ts}>{new Date(e.ts).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</time>
-                <span>{e.type}</span>
+                <div>
+                  {label && <span>{label}</span>}
+                  <small>{e.type}</small>
+                  {detail && <p>{detail}</p>}
+                </div>
               </div>
             ))}
             {visibleEvents.length === 0 && <p className="empty">{eventFilter ? "没有匹配的事件" : "暂无事件"}</p>}
           </div>
+          {!follow && <button className="button compact resume-events" onClick={() => setFollow(true)}>回到最新事件 ↓</button>}
         </section>
         </div>
       </div>}

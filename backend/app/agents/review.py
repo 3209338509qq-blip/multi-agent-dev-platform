@@ -6,8 +6,8 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
-from typing import Any
 
+from app.services.workspace_files import read_sources, write_text
 from app.agents import AgentContext, AgentResult, BaseAgent
 from app.llm import ChatMessage, LLMProvider
 from app.models import AgentRole, TaskStatus
@@ -15,7 +15,6 @@ from app.models import AgentRole, TaskStatus
 logger = logging.getLogger("madp.agents.review")
 SOURCE_LIMIT = 160_000
 TEST_EVIDENCE_FIELDS = ("passed", "failed", "skipped", "total", "exit_code", "report_valid", "smoke_only")
-SOURCE_SUFFIXES = {".py", ".html", ".css", ".js", ".ts", ".tsx", ".md", ".txt"}
 
 REVIEW_SYSTEM_PROMPT = """你是一个资深代码审查员（Review Agent）。审查代码质量并输出结论。
 
@@ -49,28 +48,8 @@ class ReviewAgent(BaseAgent):
 
     async def run(self, ctx: AgentContext) -> AgentResult:
         try:
-            src_path = Path(ctx.workspace_path) / "src"
-            remaining = SOURCE_LIMIT
-            excerpts = []
-            omitted = []
-            for path in sorted(src_path.rglob("*")):
-                relative = path.relative_to(src_path)
-                if (path.suffix.lower() not in SOURCE_SUFFIXES or path.is_symlink() or not path.is_file()
-                        or any(part.startswith(".") or part in {"node_modules", "__pycache__", "dist", "venv"}
-                               for part in relative.parts)):
-                    continue
-                try:
-                    with path.open(encoding="utf-8") as source:
-                        content = source.read(remaining + 1)
-                except (OSError, UnicodeError):
-                    omitted.append(relative.as_posix())
-                    continue
-                if len(content) > remaining:
-                    omitted.append(relative.as_posix())
-                    continue
-                excerpts.append(f"\n=== {relative.as_posix()} ===\n{content}\n")
-                remaining -= len(content)
-
+            sources, omitted = read_sources(Path(ctx.workspace_path), "", SOURCE_LIMIT)
+            excerpts = [f"\n=== {name} ===\n{content}\n" for name, content in sources.items()]
             if not excerpts:
                 return AgentResult(
                     status=TaskStatus.FAILED,
@@ -101,9 +80,7 @@ class ReviewAgent(BaseAgent):
             # 写 review_report.md
             report = result.get("report", result.get("summary", ""))
             if report:
-                report_path = Path(ctx.workspace_path) / "docs" / "review_report.md"
-                report_path.parent.mkdir(parents=True, exist_ok=True)
-                report_path.write_text(report, encoding="utf-8")
+                write_text(Path(ctx.workspace_path), Path("docs/review_report.md"), report)
 
             verdict = result.get("verdict", "REQUEST_CHANGES")
             if verdict == "APPROVE":
@@ -114,6 +91,7 @@ class ReviewAgent(BaseAgent):
             else:
                 return AgentResult(
                     status=TaskStatus.FAILED,
+                    retryable=False,
                     error=f"Review: REQUEST_CHANGES ({len(result.get('issues', []))} issues)",
                     output_data=result,
                 )

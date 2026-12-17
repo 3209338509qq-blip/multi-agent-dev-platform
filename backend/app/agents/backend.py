@@ -8,7 +8,7 @@ import json
 import logging
 
 from app.agents import AgentContext, AgentResult, BaseAgent
-from app.agents.generated_files import write_generated_files
+from app.agents.generated_files import iteration_context, write_generated_files
 from app.llm import ChatMessage, LLMProvider
 from app.models import AgentRole, TaskStatus
 
@@ -62,6 +62,7 @@ class BackendAgent(BaseAgent):
                     f"项目名称：{arch_data.get('project_name', 'unknown')}\n"
                     f"用户需求：{arch_data.get('requirement', '')}\n"
                     f"架构设计：\n{json.dumps(architecture, ensure_ascii=False)}\n\n"
+                    f"{iteration_context(ctx)}"
                     f"请生成完整后端代码。"
                 )),
             ]

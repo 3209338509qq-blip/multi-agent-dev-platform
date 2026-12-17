@@ -44,6 +44,7 @@ class AgentRole(str, Enum):
 
 
 class ProjectCreate(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
     name: str = Field(..., min_length=1, max_length=255)
     requirement: str = Field(..., min_length=1)
     description: str = Field(default="")
@@ -127,24 +128,9 @@ class ProjectIterateRequest(BaseModel):
 
 
 class GitHubPublishRequest(BaseModel):
-    repo_name: str = Field(..., min_length=1, max_length=100, pattern=r"^[A-Za-z0-9._-]+$")
+    repo_name: str = Field(..., min_length=1, max_length=100, pattern=r"^[A-Za-z0-9_][A-Za-z0-9._-]*$")
     private: bool = Field(default=True)
     description: str = Field(default="", max_length=350)
-
-
-class AgentRunOut(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-    id: str
-    task_id: str
-    agent_role: AgentRole
-    status: str
-    model: str | None = None
-    prompt_tokens: int = 0
-    completion_tokens: int = 0
-    duration_ms: int = 0
-    error: str | None = None
-    started_at: datetime
-    finished_at: datetime | None = None
 
 
 class ProjectMetricsOut(BaseModel):

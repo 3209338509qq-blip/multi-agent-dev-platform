@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from contextlib import suppress
 from pathlib import Path
 from shutil import which
 
-DOCKER_TEST_IMAGE = "python:3.12-slim"
+DOCKER_TEST_IMAGE = "madp-test:local"
 
 
 async def is_docker_available() -> bool:
@@ -38,18 +39,26 @@ def build_docker_pytest_command(
     target_in_container: str,
     *,
     image: str = DOCKER_TEST_IMAGE,
+    name: str | None = None,
 ) -> list[str]:
     """构建无外网、限内存/CPU、只读挂载源码的 Docker pytest 命令。"""
     return [
-        docker_bin, "run", "--rm",
+        docker_bin, "run", "--rm", "--pull=never",
+        *(["--name", name] if name else []),
+        "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
+        "--tmpfs", "/tmp:rw,nosuid,nodev,size=128m",
+        "--user", f"{os.getuid()}:{os.getgid()}" if hasattr(os, "getuid") else "65534:65534",
+        "-e", "HOME=/tmp", "-e", "PYTHONDONTWRITEBYTECODE=1",
         "--network", "none",
         "--memory", "512m",
         "--cpus", "1.0",
         "--pids-limit", "128",
         "-v", f"{backend_dir.resolve()}:/work:ro",
         "-v", f"{report_dir.resolve()}:/out:rw",
-        "-w", "/work",
+        "-w", "/tmp",
         image,
-        "python", "-m", "pytest", target_in_container, "-v", "--tb=short",
+        # SQLite 和测试夹具可写入临时副本，原始挂载始终只读。
+        "sh", "-ec", 'cp -R /work /tmp/project && cd /tmp/project && exec python -m pytest "$@"',
+        "pytest", target_in_container, "-v", "--tb=short", "-p", "no:cacheprovider",
         "--junitxml=/out/report.xml",
     ]

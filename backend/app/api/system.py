@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 import tempfile
@@ -11,8 +12,11 @@ from pathlib import Path
 from shutil import which
 
 import httpx
-from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, Field
+from dotenv.parser import parse_stream
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.routing import APIRoute
+from pydantic import BaseModel, Field, field_validator
 
 from app import __version__
 from app.agents import registry as registry_module
@@ -22,31 +26,63 @@ from app.config import get_settings
 from app.llm import ChatMessage
 from app.llm.openai_compat import OpenAICompatProvider
 
-router = APIRouter(prefix="/api/system", tags=["system"])
 
-_UNSAFE_ENV_CHARS = re.compile(r"[\r\n\x00]")
+class _SystemRoute(APIRoute):
+    """Missing fields can cause FastAPI to echo the entire credentials payload."""
+
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+
+        async def redact_validation_errors(request: Request):
+            try:
+                return await handler(request)
+            except RequestValidationError as exc:
+                errors = [
+                    {key: error[key] for key in ("loc", "msg", "type")}
+                    for error in exc.errors()
+                ]
+                raise HTTPException(422, errors) from None
+
+        return redact_validation_errors
 
 
-class SystemConfigUpdate(BaseModel):
+router = APIRouter(prefix="/api/system", tags=["system"], route_class=_SystemRoute)
+
+# python-dotenv expands ${...} even inside quoted values.
+_UNSAFE_ENV_CHARS = re.compile(r"[\x00-\x1f\x7f]|\$\{")
+
+
+class _KeyInput(BaseModel):
+    llm_api_key: str | None = Field(default=None, max_length=500, repr=False)
+
+    @field_validator("llm_api_key")
+    @classmethod
+    def check_key(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not value.isascii() or _UNSAFE_ENV_CHARS.search(value):
+            raise HTTPException(422, "API Key 格式无效，请检查是否包含非法字符")
+        return value.strip() or None
+
+
+class SystemConfigUpdate(_KeyInput):
     llm_base_url: str = Field(..., min_length=1, max_length=500)
     llm_model: str = Field(..., min_length=1, max_length=200)
-    llm_api_key: str | None = Field(default=None, max_length=500)
     sandbox_backend: str = Field(default="local", pattern=r"^(local|docker)$")
     debug_max_rounds: int = Field(default=3, ge=0, le=10)
     project_token_budget: int = Field(default=600_000, ge=0, le=50_000_000)
     max_parallel_tasks: int = Field(default=2, ge=1, le=8)
 
 
-class LLMTestRequest(BaseModel):
+class LLMTestRequest(_KeyInput):
     llm_base_url: str | None = Field(default=None, max_length=500)
     llm_model: str | None = Field(default=None, max_length=200)
-    llm_api_key: str | None = Field(default=None, max_length=500)
 
 
 def _validate_base_url(raw: str) -> str:
     cleaned = raw.strip()
-    if _UNSAFE_ENV_CHARS.search(cleaned):
-        raise HTTPException(422, "模型地址包含非法控制字符")
+    if _UNSAFE_ENV_CHARS.search(raw) or re.search(r"\s", cleaned):
+        raise HTTPException(422, "模型地址包含非法字符")
     try:
         url = httpx.URL(cleaned)
     except httpx.InvalidURL:
@@ -56,31 +92,49 @@ def _validate_base_url(raw: str) -> str:
     return cleaned
 
 
+def _validate_model(raw: str) -> str:
+    if not raw.strip() or _UNSAFE_ENV_CHARS.search(raw):
+        raise HTTPException(422, "模型名称无效")
+    return raw.strip()
+
+
+def _require_key_for_new_endpoint(base_url: str, key: str | None) -> None:
+    settings = get_settings()
+    if (not key and settings.llm_api_key.strip()
+            and base_url.rstrip("/") != settings.llm_base_url.strip().rstrip("/")):
+        raise HTTPException(422, "模型地址已更改，请重新输入该地址的 API Key")
+
+
+def _env_line(key: str, value: str) -> str:
+    if not re.fullmatch(r"[A-Za-z0-9_./:+-]+", value):
+        value = json.dumps(value, ensure_ascii=False)
+    return f"{key}={value}\n"
+
+
 def _write_env_updates(env_path: Path, updates: dict[str, str]) -> None:
-    lines: list[str] = []
-    if env_path.is_file():
-        lines = env_path.read_text(encoding="utf-8").splitlines()
     seen: set[str] = set()
     new_lines: list[str] = []
-    for line in lines:
-        stripped = line.strip()
-        if stripped and not stripped.startswith("#") and "=" in line:
-            key = line.split("=", 1)[0].strip()
-            if key in updates:
-                new_lines.append(f"{key}={updates[key]}")
-                seen.add(key)
-                continue
-        new_lines.append(line)
+    if env_path.is_file():
+        with env_path.open(encoding="utf-8") as stream:
+            for binding in parse_stream(stream):
+                key = (binding.key or "").upper()
+                if key in updates:
+                    new_lines.append(_env_line(key, updates[key]))
+                    seen.add(key)
+                else:
+                    new_lines.append(binding.original.string)
+    if new_lines and not new_lines[-1].endswith("\n"):
+        new_lines.append("\n")
     for key, val in updates.items():
         if key not in seen:
-            new_lines.append(f"{key}={val}")
+            new_lines.append(_env_line(key, val))
 
     env_path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=".env-", suffix=".tmp", dir=str(env_path.parent))
     try:
         os.chmod(tmp_name, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write("\n".join(new_lines) + "\n")
+            handle.writelines(new_lines)
         os.replace(tmp_name, env_path)
     except Exception:
         with suppress(OSError):
@@ -170,30 +224,28 @@ async def get_system_config() -> dict[str, object]:
 @router.put("/config")
 async def update_system_config(body: SystemConfigUpdate) -> dict[str, object]:
     base_url = _validate_base_url(body.llm_base_url)
-    model = body.llm_model.strip()
-    if not model or _UNSAFE_ENV_CHARS.search(model):
-        raise HTTPException(422, "模型名称无效")
+    model = _validate_model(body.llm_model)
+    _require_key_for_new_endpoint(base_url, body.llm_api_key)
 
     updates = {
         "LLM_PROVIDER": "openai_compatible",
         "LLM_BASE_URL": base_url,
         "LLM_MODEL": model,
-        "SANDBOX_BACKEND": body.sandbox_backend,
-        "DEBUG_MAX_ROUNDS": str(body.debug_max_rounds),
-        "PROJECT_TOKEN_BUDGET": str(body.project_token_budget),
-        "MAX_PARALLEL_TASKS": str(body.max_parallel_tasks),
     }
-    if body.llm_api_key is not None and body.llm_api_key.strip():
-        key = body.llm_api_key.strip()
-        if _UNSAFE_ENV_CHARS.search(key):
-            raise HTTPException(422, "API Key 包含非法字符")
-        updates["LLM_API_KEY"] = key
+    for field in ("sandbox_backend", "debug_max_rounds", "project_token_budget", "max_parallel_tasks"):
+        if field in body.model_fields_set:
+            updates[field.upper()] = str(getattr(body, field))
+    if body.llm_api_key:
+        updates["LLM_API_KEY"] = body.llm_api_key
 
-    _write_env_updates(config_module.ENV_FILE, updates)
+    try:
+        _write_env_updates(config_module.ENV_FILE, updates)
+    except (OSError, UnicodeError):
+        raise HTTPException(500, "无法保存 .env，请检查文件编码和目录写入权限") from None
     # 同步热更新环境变量覆盖（若启动进程时外部环境注入过同名变量）
-    for k, v in updates.items():
-        if k in os.environ:
-            os.environ[k] = v
+    for name in list(os.environ):
+        if name.upper() in updates:
+            os.environ[name] = updates[name.upper()]
 
     get_settings.cache_clear()
     registry_module._registry = None
@@ -203,15 +255,14 @@ async def update_system_config(body: SystemConfigUpdate) -> dict[str, object]:
 @router.post("/test-llm")
 async def test_llm_connection(body: LLMTestRequest | None = None) -> dict[str, object]:
     settings = get_settings()
-    raw_url = (body.llm_base_url if body and body.llm_base_url else settings.llm_base_url).strip()
-    base_url = _validate_base_url(raw_url)
-    model = (body.llm_model if body and body.llm_model else settings.llm_model).strip()
-    api_key = (body.llm_api_key if body and body.llm_api_key and body.llm_api_key.strip() else settings.llm_api_key).strip()
+    body = body or LLMTestRequest()
+    base_url = _validate_base_url(body.llm_base_url if body.llm_base_url is not None else settings.llm_base_url)
+    model = _validate_model(body.llm_model if body.llm_model is not None else settings.llm_model)
+    _require_key_for_new_endpoint(base_url, body.llm_api_key)
+    api_key = body.llm_api_key or settings.llm_api_key.strip()
 
     if not api_key:
         raise HTTPException(422, "未配置 API Key，请先填写后再测试连通性")
-    if not model:
-        raise HTTPException(422, "未配置模型名称")
 
     provider = OpenAICompatProvider(
         base_url=base_url,
@@ -231,17 +282,25 @@ async def test_llm_connection(body: LLMTestRequest | None = None) -> dict[str, o
         latency_ms = int((time.monotonic() - t0) * 1000)
         return {
             "ok": True,
-            "model": resp.model or model,
+            "model": (resp.model or model).replace(api_key, "***"),
             "latency_ms": latency_ms,
-            "reply": (resp.text or "").strip()[:80],
+            "reply": (resp.text or "").strip().replace(api_key, "***")[:80],
         }
     except Exception as exc:
         latency_ms = int((time.monotonic() - t0) * 1000)
+        if isinstance(exc, httpx.HTTPStatusError):
+            error = f"模型接口返回 HTTP {exc.response.status_code}，请检查地址、模型和密钥"
+        elif isinstance(exc, httpx.TimeoutException):
+            error = "连接超时，请检查网络或稍后重试"
+        elif isinstance(exc, httpx.TransportError):
+            error = "无法连接模型服务，请检查网络和接口地址"
+        else:
+            error = "模型请求失败，请检查服务是否兼容 OpenAI 接口"
         return {
             "ok": False,
-            "model": model,
+            "model": model.replace(api_key, "***"),
             "latency_ms": latency_ms,
-            "error": str(exc)[:300],
+            "error": error,
         }
     finally:
         await provider.close()

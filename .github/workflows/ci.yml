@@ -44,3 +44,15 @@ jobs:
         with:
           name: chromium-delivery
           path: ${{ runner.temp }}/madp-e2e
+  docker-sandbox:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: make sandbox-image
+      - name: Verify isolated execution with real Docker
+        working-directory: backend
+        env:
+          MADP_DOCKER_TEST: "1"
+        run: uv run --frozen pytest -q tests/test_sandbox.py

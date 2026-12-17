@@ -27,6 +27,8 @@ const PRESETS = [
 export default function ProjectList({ onOpen, supportsSkills }: {
   onOpen: (id: string) => void; supportsSkills: boolean;
 }) {
+  const [listError, setListError] = useState("");
+  const [ready, setReady] = useState(false);
   const [projects, setProjects] = useState<Project[]>([]);
   const [showCreate, setShowCreate] = useState(false);
   const [name, setName] = useState("");
@@ -42,22 +44,51 @@ export default function ProjectList({ onOpen, supportsSkills }: {
 
   useEffect(() => {
     if (!supportsSkills) return;
-    let current = true;
-    listSkills().then(
-      available => { if (current) setSkills(available); },
-      () => { if (current) setSkillError(true); },
-    );
-    return () => { current = false; };
+    let request = 0;
+    const refreshSkills = async () => {
+      const id = ++request;
+      try {
+        const available = await listSkills();
+        if (id !== request) return;
+        setSkills(available);
+        setSelectedSkillIds(prev => prev?.filter(name => available.some(s => s.name === name)) ?? null);
+        setSkillError(false);
+      } catch {
+        if (id === request) setSkillError(true);
+      }
+    };
+    void refreshSkills();
+    window.addEventListener("madp:skills-changed", refreshSkills);
+    return () => {
+      request++;
+      window.removeEventListener("madp:skills-changed", refreshSkills);
+    };
   }, [supportsSkills]);
 
-  const load = useCallback(async () => {
-    try {
-      setProjects(await listProjects());
-    } catch (err) {
-      setError(String(err));
+  const [revision, setRevision] = useState(0);
+  const refresh = useCallback(() => setRevision(n => n + 1), []);
+  useEffect(() => {
+    let current = true;
+    let timer: number;
+    async function load() {
+      let delay = 15000;
+      try {
+        const data = await listProjects();
+        if (!current) return;
+        setProjects(data);
+        setReady(true);
+        setListError("");
+        if (data.some(p => ACTIVE_STATUSES.has(p.status))) delay = 3000;
+      } catch (err) {
+        if (current) setListError(String(err));
+      } finally {
+        if (current) timer = window.setTimeout(load, delay);
+      }
     }
-  }, []);
-  useEffect(() => { load(); }, [load]);
+    void load();
+    window.addEventListener("focus", refresh);
+    return () => { current = false; window.clearTimeout(timer); window.removeEventListener("focus", refresh); };
+  }, [revision, refresh]);
 
   const handleCreate = async () => {
     if (!name.trim() || !req.trim()) return;
@@ -107,6 +138,9 @@ export default function ProjectList({ onOpen, supportsSkills }: {
         <div data-tone="good"><span>已交付</span><strong>{completed}</strong></div>
       </div>
 
+      {listError && <div role="alert" className="error-note">
+        项目列表读取失败，{listError} <button className="button compact" onClick={refresh}>重试</button>
+      </div>}
       {error && <p role="alert" className="error-note">{error}</p>}
 
       {showCreate && (
@@ -127,7 +161,7 @@ export default function ProjectList({ onOpen, supportsSkills }: {
             </div>
           </div>
           <label htmlFor="project-name">项目名称</label>
-          <input id="project-name" value={name} onChange={e => setName(e.target.value)} placeholder="项目名称" required autoFocus />
+          <input id="project-name" maxLength={255} value={name} onChange={e => setName(e.target.value)} placeholder="项目名称" required autoFocus />
           <label htmlFor="project-requirement">软件需求</label>
           <textarea id="project-requirement" value={req} onChange={e => setReq(e.target.value)} placeholder="描述你的软件需求..." rows={3} required />
           {supportsSkills && (skills.length > 0 || skillError) && (
@@ -187,7 +221,8 @@ export default function ProjectList({ onOpen, supportsSkills }: {
       )}
 
       <section className="project-list" aria-label="项目">
-        {projects.length === 0 && <p className="panel empty">暂无项目，点击右上角「新建项目」开始一次多 Agent 研发交付。</p>}
+        {!ready && !listError && <p className="empty" role="status">正在读取项目…</p>}
+        {ready && projects.length === 0 && <p className="panel empty">暂无项目，点击右上角「新建项目」开始一次多 Agent 研发交付。</p>}
         {projects.length > 0 && visibleProjects.length === 0 && <p className="panel empty">没有匹配当前筛选条件的项目</p>}
         {visibleProjects.map(p => (
           <button key={p.id} onClick={() => onOpen(p.id)} className="project-row">

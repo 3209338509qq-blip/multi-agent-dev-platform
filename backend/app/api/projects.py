@@ -33,6 +33,20 @@ logger = logging.getLogger("madp.api.projects")
 router = APIRouter(prefix="/api/projects", tags=["projects"])
 
 
+# 单进程工作台。长时间的试跑安装或推送只占用当前项目，不占用全局运行锁。
+_workspace_operations: set[str] = set()
+
+
+async def _exclusive_workspace(project_id: str):
+    if project_id in _workspace_operations:
+        raise HTTPException(409, "当前项目正在处理另一项操作，请稍后重试")
+    _workspace_operations.add(project_id)
+    try:
+        yield
+    finally:
+        _workspace_operations.discard(project_id)
+
+
 # ---------- 依赖注入 ----------
 
 def _get_event_bus() -> EventBus:
@@ -48,6 +62,8 @@ def _get_memory() -> MemoryService:
 
 @router.post("", response_model=ProjectOut, status_code=201)
 async def create_project(body: ProjectCreate, db: AsyncSession = Depends(get_db)):
+    if {"iterations", "github_url"}.intersection(body.config):
+        raise HTTPException(422, "迭代历史与 GitHub 链接由平台维护")
     if "skill_ids" in body.config:
         try:
             validate_skill_ids(body.config["skill_ids"])
@@ -220,7 +236,7 @@ async def get_project_metrics(project_id: str, db: AsyncSession = Depends(get_db
     )
 
 
-@router.delete("/{project_id}")
+@router.delete("/{project_id}", dependencies=[Depends(_exclusive_workspace)])
 async def delete_project(project_id: str, request: Request):
     import os
     import shutil
@@ -257,7 +273,7 @@ async def delete_project(project_id: str, request: Request):
     base = configured.resolve()
     relative = Path("projects") / project_id
     target = Path(os.path.abspath(workspace_path))
-    if target in (configured / relative, base / relative) and target.exists() and not target.is_symlink():
+    if target in (configured / relative, base / relative) and target.exists() and target.resolve() == base / relative:
         shutil.rmtree(target, ignore_errors=True)
     return {"status": "deleted", "project_id": project_id}
 
@@ -302,7 +318,8 @@ def _resolve_project_workspace(project: Project) -> Path:
     base = configured.resolve()
     relative = Path("projects") / project.id
     target = Path(os.path.abspath(project.workspace_path))
-    if target not in (configured / relative, base / relative) or not target.is_dir():
+    if (target not in (configured / relative, base / relative) or not target.is_dir()
+            or target.resolve() != base / relative):
         raise HTTPException(404, "项目工作区不存在")
     return target
 
@@ -317,14 +334,16 @@ async def preview_status(project_id: str, db: AsyncSession = Depends(get_db)):
     return preview_runner.status(project_id, workspace)
 
 
-@router.post("/{project_id}/preview/start")
+@router.post("/{project_id}/preview/start", dependencies=[Depends(_exclusive_workspace)])
 async def preview_start(project_id: str, mode: str = "auto", db: AsyncSession = Depends(get_db)):
     from app.services.preview_runner import preview_runner
-    if mode not in {"auto", "frontend", "backend"}:
-        raise HTTPException(422, "mode 必须为 auto、frontend 或 backend")
+    if mode not in {"auto", "frontend", "backend", "fullstack"}:
+        raise HTTPException(422, "mode 必须为 auto、frontend、backend 或 fullstack")
     project = await db.get(Project, project_id)
     if not project:
         raise HTTPException(404, "Project not found")
+    if project.status in ACTIVE_PROJECT_STATUSES:
+        raise HTTPException(409, "请等待项目运行结束后再试跑")
     workspace = _resolve_project_workspace(project)
     try:
         return await preview_runner.start(project_id, workspace, mode=mode, python=_get_settings().test_python)
@@ -345,7 +364,7 @@ async def preview_stop(project_id: str, db: AsyncSession = Depends(get_db)):
 
 # ---------- 运行 / 取消 ----------
 
-@router.post("/{project_id}/run")
+@router.post("/{project_id}/run", dependencies=[Depends(_exclusive_workspace)])
 async def run_project(project_id: str, request: Request):
     """原子领取运行资格，再启动后台任务。"""
     from app.agents.registry import ModelConfigurationError, get_registry
@@ -391,6 +410,9 @@ async def run_project(project_id: str, request: Request):
                     AgentRun.project_id == project_id, AgentRun.status == RunStatus.RUNNING,
                 ).values(status=RunStatus.FAILED, finished_at=now, error="previous run interrupted")
             )
+            # 不让旧预览继续占用迭代中的源文件和数据库。
+            from app.services.preview_runner import preview_runner
+            await preview_runner.stop(project_id)
             orch = Orchestrator(
                 project_id, registry, _get_event_bus(), MemoryService(settings.workspace_root), settings,
             )
@@ -424,7 +446,7 @@ async def cancel_project(project_id: str, request: Request):
     return {"status": "cancelled", "project_id": project_id}
 
 
-@router.post("/{project_id}/iterate")
+@router.post("/{project_id}/iterate", dependencies=[Depends(_exclusive_workspace)])
 async def iterate_project(project_id: str, body: ProjectIterateRequest, request: Request):
     """在已有项目上追加增量迭代需求，保留 PM/架构产物并重跑编码、测试、审查与交付。"""
     from app.agents.registry import ModelConfigurationError, get_registry
@@ -472,7 +494,7 @@ async def iterate_project(project_id: str, body: ProjectIterateRequest, request:
             await db.execute(
                 update(Task).where(
                     Task.project_id == project_id,
-                    Task.agent_role.in_(reset_roles),
+                    (Task.agent_role.in_(reset_roles) | (Task.status != TaskStatus.SUCCESS)),
                 ).values(
                     status=TaskStatus.PENDING, retry_count=0, started_at=None, finished_at=None,
                     output_data=None, error=None,
@@ -483,6 +505,9 @@ async def iterate_project(project_id: str, body: ProjectIterateRequest, request:
                     AgentRun.project_id == project_id, AgentRun.status == RunStatus.RUNNING,
                 ).values(status=RunStatus.FAILED, finished_at=now, error="previous run interrupted")
             )
+            # 不让旧预览继续占用迭代中的源文件和数据库。
+            from app.services.preview_runner import preview_runner
+            await preview_runner.stop(project_id)
             orch = Orchestrator(
                 project_id, registry, _get_event_bus(), MemoryService(settings.workspace_root), settings,
             )
@@ -493,86 +518,30 @@ async def iterate_project(project_id: str, body: ProjectIterateRequest, request:
     return {"status": "started", "project_id": project_id, "iteration": iteration_no}
 
 
-@router.post("/{project_id}/publish-github")
+@router.post("/{project_id}/publish-github", dependencies=[Depends(_exclusive_workspace)])
 async def publish_project_to_github(
     project_id: str, body: GitHubPublishRequest, db: AsyncSession = Depends(get_db),
 ):
     """通过本机已登录的 GitHub CLI (gh) 将项目成果一键推送到新 GitHub 仓库。"""
-    import os
     from shutil import which
-    from app.agents.git import DEFAULT_GITIGNORE, _run_git
+    from app.services.publish import publish_snapshot
 
     project = await db.get(Project, project_id)
     if not project:
         raise HTTPException(404, "Project not found")
-
+    if project.status != ProjectStatus.COMPLETED:
+        raise HTTPException(409, "仅允许发布已交付的项目")
     gh = which("gh")
     if not gh:
-        raise HTTPException(503, "本机未安装 GitHub CLI (gh)，请先执行 brew install gh 并登录")
-
-    settings = _get_settings()
-    configured = Path(os.path.abspath(settings.workspace_root))
-    base = configured.resolve()
-    relative = Path("projects") / project_id
-    repo_path = Path(os.path.abspath(project.workspace_path))
-    if repo_path not in (configured / relative, base / relative) or not repo_path.is_dir():
-        raise HTTPException(404, "项目工作区不存在")
-    if not (repo_path / "src").exists():
-        raise HTTPException(400, "项目尚未生成可推送的源码文件")
-
-    # 确保本机 gh 已登录
-    auth_proc = await asyncio.create_subprocess_exec(
-        gh, "auth", "status", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
-    )
-    await asyncio.wait_for(auth_proc.communicate(), timeout=5.0)
-    if auth_proc.returncode != 0:
-        raise HTTPException(503, "GitHub CLI 尚未登录，请先在终端运行 gh auth login")
-
-    # 确保安全 .gitignore 与 git 初始提交
-    gitignore = repo_path / ".gitignore"
-    if not gitignore.exists():
-        gitignore.write_text(DEFAULT_GITIGNORE, encoding="utf-8")
-    if not (repo_path / ".git").exists():
-        code, _, err = await _run_git(["init"], repo_path)
-        if code != 0:
-            raise HTTPException(500, f"Git 初始化失败：{err[:300]}")
-        await _run_git(["config", "user.email", "agent@madp.local"], repo_path)
-        await _run_git(["config", "user.name", "MADP Agent"], repo_path)
-    await _run_git(["add", "-A"], repo_path)
-    _, status_out, _ = await _run_git(["status", "--porcelain"], repo_path)
-    if status_out.strip():
-        code, _, err = await _run_git(["commit", "-m", f"feat: {project.name} delivered by MADP"], repo_path)
-        if code != 0:
-            raise HTTPException(500, f"Git 提交失败：{err[:300]}")
-
-    visibility = "--private" if body.private else "--public"
-    cmd = [gh, "repo", "create", body.repo_name, visibility, "--source", ".", "--remote", "origin", "--push"]
-    if body.description.strip():
-        cmd.extend(["--description", body.description.strip()])
-
-    proc = await asyncio.create_subprocess_exec(
-        *cmd, cwd=str(repo_path), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
-    )
-    try:
-        stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=45.0)
-    except asyncio.TimeoutError:
-        proc.kill()
-        await proc.communicate()
-        raise HTTPException(504, "推送 GitHub 超时，请检查网络连接后重试")
-
-    output = stdout.decode("utf-8", errors="replace").strip()
-    if proc.returncode != 0:
-        raise HTTPException(502, f"创建或推送 GitHub 仓库失败：{output[-400:]}")
-
-    import re
-    url_match = re.search(r"https://github\.com/[^\s]+", output)
-    repo_url = url_match.group(0).rstrip(".") if url_match else ""
+        raise HTTPException(503, "请先安装 GitHub CLI 并执行 gh auth login")
+    data = await _artifacts(project_id, db, "zip")
+    repo_url = await publish_snapshot(gh, data, body)
     cfg = dict(project.config or {})
     if repo_url:
         cfg["github_url"] = repo_url
         project.config = cfg
         await db.commit()
-    return {"repo_url": repo_url, "repo_name": body.repo_name, "private": body.private, "output": output[-400:]}
+    return {"repo_url": repo_url, "repo_name": body.repo_name, "private": body.private, "output": repo_url}
 
 
 async def _cancel_inactive_project(project_id: str) -> None:

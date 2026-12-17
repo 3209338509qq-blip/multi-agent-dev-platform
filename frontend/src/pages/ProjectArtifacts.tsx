@@ -1,213 +1,318 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   listArtifacts, previewArtifact, downloadArtifacts,
   getPreviewStatus, startPreview, stopPreview,
   type Artifact, type ArtifactPreview, type PreviewStatus,
 } from "../api";
+import "./ProjectArtifacts.css";
 
 function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
 }
 
-export default function ProjectArtifacts({ projectId, projectStatus }: { projectId: string; projectStatus?: string }) {
-  const [files, setFiles] = useState<Artifact[]>([]);
-  const [preview, setPreview] = useState<ArtifactPreview | null>(null);
-  const [viewMode, setViewMode] = useState<"code" | "live">("code");
+const message = (error: unknown) => error instanceof Error ? error.message : String(error);
+const modes = ["fullstack", "frontend", "backend"] as const;
+type Mode = typeof modes[number];
+const labels: Record<Mode, string> = { fullstack: "全栈", frontend: "前端", backend: "后端 API" };
+
+type Props = { projectId: string; projectStatus?: string };
+
+function LocalPreview({ projectId, projectStatus, revision }: Props & { revision: number }) {
+  const [status, setStatus] = useState<PreviewStatus>();
+  const [busy, setBusy] = useState<Mode | "stop" | null>(null);
   const [error, setError] = useState("");
-  const [loading, setLoading] = useState(false);
-  const [downloading, setDownloading] = useState(false);
-  const [previewing, setPreviewing] = useState(false);
-  const [copied, setCopied] = useState(false);
-  const [fileQuery, setFileQuery] = useState("");
-  const [previewSrv, setPreviewSrv] = useState<PreviewStatus | null>(null);
-  const [previewBusy, setPreviewBusy] = useState(false);
-  const request = useRef(0);
-  const listRequest = useRef(0);
-  const copyTimer = useRef<number | undefined>(undefined);
+  const [statusError, setStatusError] = useState("");
+  const actionId = useRef(0);
+  const [recheck, setRecheck] = useState(0);
 
-  const refresh = useCallback(async () => {
-    const current = ++listRequest.current;
-    ++request.current;
-    setPreview(null); setPreviewing(false); setLoading(true); setError(""); setCopied(false); setViewMode("code");
-    try {
-      const [result, srv] = await Promise.all([
-        listArtifacts(projectId),
-        getPreviewStatus(projectId).catch(() => null),
-      ]);
-      if (current === listRequest.current) {
-        setFiles(result.files);
-        if (srv) setPreviewSrv(srv);
+  // Keep status checks independent of file loading. A late poll must never undo a start/stop.
+  useEffect(() => {
+    if (busy) return;
+    const current = actionId.current;
+    let active = true;
+    let timer: number;
+    async function check() {
+      try {
+        const result = await getPreviewStatus(projectId);
+        if (!active || current !== actionId.current) return;
+        setStatus(result);
+        setStatusError("");
+        if (!result.running) return;
+      } catch (e) {
+        if (!active || current !== actionId.current) return;
+        setStatusError("无法确认试跑状态，请刷新文件重试。" + message(e));
       }
-    } catch (e) {
-      if (current === listRequest.current) { setFiles([]); setError(String(e)); }
-    } finally {
-      if (current === listRequest.current) setLoading(false);
+      timer = window.setTimeout(check, 5000);
     }
-  }, [projectId]);
+    void check();
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [projectId, projectStatus, revision, busy, recheck]);
 
-  useEffect(() => {
-    void refresh();
-    return () => {
-      ++request.current;
-      ++listRequest.current;
-      window.clearTimeout(copyTimer.current);
-    };
-  }, [refresh]);
-
-  useEffect(() => {
-    if (projectStatus === "completed") {
-      void refresh();
-    }
-  }, [projectStatus, refresh]);
-
-  async function select(path: string) {
-    const current = ++request.current;
-    setPreview(null); setError(""); setPreviewing(true); setCopied(false); setViewMode("code");
+  async function change(action: Mode | "stop") {
+    const current = ++actionId.current;
+    setBusy(action);
+    setError("");
     try {
-      const result = await previewArtifact(projectId, path);
-      if (current === request.current) setPreview(result);
+      const result = action === "stop" ? await stopPreview(projectId) : await startPreview(projectId, action);
+      if (current !== actionId.current) return;
+      setStatus(prev => ({ ...result, available_modes: result.available_modes ?? prev?.available_modes }));
+      setStatusError("");
     } catch (e) {
-      if (current === request.current) setError(String(e));
+      if (current !== actionId.current) return;
+      setError((action === "stop" ? "停止试跑失败。" : "启动试跑失败。") + message(e));
     } finally {
-      if (current === request.current) setPreviewing(false);
+      if (current === actionId.current) setBusy(null);
+      else setRecheck(n => n + 1); // A cancelled start may have reached the server after stop.
     }
   }
 
-  async function download() {
-    setDownloading(true); setError("");
-    try { await downloadArtifacts(projectId); }
-    catch (e) { setError(String(e)); }
-    finally { setDownloading(false); }
-  }
+  const generating = ["architecting", "coding", "testing", "reviewing"].includes(projectStatus ?? "");
+  const available = modes.filter(mode => status?.available_modes?.includes(mode));
+  if (!status?.running && !available.length && !statusError && !error) return null;
+  return (
+    <div className="artifact-runner">
+      <div className="actions">
+        {busy ? (
+          <>
+            <span className="subtle" role="status">{busy === "stop" ? "停止中…" : "正在启动" + labels[busy] + "…"}</span>
+            {busy !== "stop" && (
+              <button type="button" onClick={() => change("stop")} className="button compact">取消启动</button>
+            )}
+          </>
+        ) : status?.running ? (
+          <>
+            {status.url && !statusError && (
+              <a href={status.url} target="_blank" rel="noreferrer" className="repo-link-pill">
+                试跑中（{labels[status.mode as Mode] ?? "应用"}）↗
+              </a>
+            )}
+            {status.mode === "fullstack" && status.url && !statusError && (
+              <a href={status.url + "/docs"} target="_blank" rel="noreferrer" className="repo-link-pill">API 文档 ↗</a>
+            )}
+            <button type="button" onClick={() => change("stop")} className="button compact">停止试跑</button>
+          </>
+        ) : available.map(mode => (
+          <button type="button" key={mode} onClick={() => change(mode)} disabled={!!statusError || generating}
+            className="button compact">
+            试跑{labels[mode]}
+          </button>
+        ))}
+      </div>
+      {!status?.running && available.includes("backend") && (
+        <p className="subtle">
+          {available.includes("fullstack") && "全栈模式会将 /api 请求转发给后端。"}
+          后端会在本机安装依赖并执行生成的代码，请仅试跑可信项目。
+        </p>
+      )}
+      {statusError && <p role="alert" className="error-note">{statusError}</p>}
+      {error && <p role="alert" className="error-note">{error}</p>}
+    </div>
+  );
+}
 
-  async function copyPreview() {
+function FileList({ files, selected, onSelect }: {
+  files: Artifact[]; selected: string; onSelect: (path: string) => void;
+}) {
+  const groups = new Map<string, Artifact[]>();
+  for (const file of files) {
+    const dir = file.path.slice(0, file.path.lastIndexOf("/") + 1);
+    if (!groups.has(dir)) groups.set(dir, []);
+    groups.get(dir)!.push(file);
+  }
+  return (
+    <div className="file-list">
+      {Array.from(groups, ([dir, items]) => {
+        const rows = items.map(file => (
+          <button key={file.path} type="button" onClick={() => onSelect(file.path)}
+            title={file.path} aria-label={file.path} aria-pressed={selected === file.path} className="file-row">
+            <span>{file.path.slice(dir.length)}</span>
+            <small>{formatSize(file.size)}</small>
+          </button>
+        ));
+        return dir ? (
+          <details key={dir} open>
+            <summary>{dir} <small>({items.length})</small></summary>
+            {rows}
+          </details>
+        ) : rows;
+      })}
+    </div>
+  );
+}
+
+// srcdoc inherits the workbench base URL. Restrict this view to self-contained HTML.
+const htmlPolicy = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; base-uri 'none'; form-action 'none'">`;
+
+function FilePreview({ projectId, path }: { projectId: string; path: string }) {
+  const [preview, setPreview] = useState<ArtifactPreview>();
+  const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
+  const [copyState, setCopyState] = useState<"idle" | "pending" | "copied" | "failed">("idle");
+  const [live, setLive] = useState(false);
+  const [wrap, setWrap] = useState(true);
+
+  useEffect(() => {
+    let active = true;
+    setError("");
+    previewArtifact(projectId, path).then(
+      result => { if (active) setPreview(result); },
+      e => { if (active) setError(message(e)); },
+    );
+    return () => { active = false; };
+  }, [projectId, path, attempt]);
+
+  useEffect(() => {
+    if (copyState !== "copied") return;
+    const timer = window.setTimeout(() => setCopyState("idle"), 2000);
+    return () => window.clearTimeout(timer);
+  }, [copyState]);
+
+  async function copy() {
     if (!preview) return;
+    setCopyState("pending");
     try {
       await navigator.clipboard.writeText(preview.content);
-      setCopied(true);
-      window.clearTimeout(copyTimer.current);
-      copyTimer.current = window.setTimeout(() => setCopied(false), 2000);
+      setCopyState("copied");
     } catch {
-      setError("无法自动写入剪贴板，请手动选中代码复制");
+      setCopyState("failed");
+      setLive(false);
     }
   }
 
-  async function handleStartPreview(mode: "frontend" | "backend") {
-    setPreviewBusy(true); setError("");
-    try {
-      setPreviewSrv(await startPreview(projectId, mode));
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setPreviewBusy(false);
-    }
-  }
+  return (
+    <div className="file-preview">
+      <div className="preview-bar">
+        <p className="preview-path" title={path}>{path}</p>
+        {preview && (
+          <div className="actions">
+            {/\.html?$/i.test(path) && (
+              <div className="filter-tabs preview-mode-toggle" role="group" aria-label="预览模式">
+                <button type="button" className="filter-tab" aria-pressed={!live} onClick={() => setLive(false)}>源码</button>
+                <button type="button" className="filter-tab" aria-pressed={live} onClick={() => setLive(true)}>沙箱预览</button>
+              </div>
+            )}
+            {!live && (
+              <button type="button" className="button compact ghost" aria-pressed={wrap} onClick={() => setWrap(!wrap)}>
+                自动换行
+              </button>
+            )}
+            <button type="button" onClick={copy} className="button compact" disabled={copyState === "pending"} aria-live="polite">
+              {copyState === "copied" ? "已复制" : "复制代码"}
+            </button>
+          </div>
+        )}
+      </div>
+      {copyState === "failed" && <p role="alert" className="error-note">无法写入剪贴板，请手动选中源码复制。</p>}
+      {error && (
+        <div role="alert" className="error-note">
+          无法预览此文件。{error}
+          <button type="button" className="button compact" onClick={() => setAttempt(n => n + 1)}>重新读取</button>
+        </div>
+      )}
+      {!preview && !error && <p className="empty" role="status">读取中…</p>}
+      {preview && !live && (
+        preview.content.length
+          ? <pre tabIndex={0} data-wrap={wrap}><code>{preview.content}</code></pre>
+          : <p className="empty" role="status">空文件</p>
+      )}
+      {preview && live && (
+        <>
+          <p className="subtle">仅渲染单文件 HTML。需要其他文件或 API 时，请使用本地试跑。</p>
+          <iframe className="sandbox-frame" sandbox="allow-scripts" referrerPolicy="no-referrer"
+            title={`预览 ${path}`} srcDoc={htmlPolicy + preview.content} />
+        </>
+      )}
+    </div>
+  );
+}
 
-  async function handleStopPreview() {
-    setPreviewBusy(true); setError("");
-    try {
-      const stopped = await stopPreview(projectId);
-      setPreviewSrv(prev => ({ ...stopped, available_modes: prev?.available_modes }));
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setPreviewBusy(false);
-    }
+export default function ProjectArtifacts({ projectId, projectStatus }: Props) {
+  const [files, setFiles] = useState<Artifact[]>([]);
+  const [selected, setSelected] = useState("");
+  const [fileQuery, setFileQuery] = useState("");
+  const [revision, setRevision] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [downloading, setDownloading] = useState(false);
+  const [downloadError, setDownloadError] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setError("");
+    listArtifacts(projectId).then(
+      ({ files }) => {
+        if (!active) return;
+        setFiles(files);
+        setSelected(path => files.some(file => file.path === path) ? path : "");
+        setLoading(false);
+      },
+      e => {
+        if (!active) return;
+        setFiles([]);
+        setError(message(e));
+        setLoading(false);
+      },
+    );
+    return () => { active = false; };
+  }, [projectId, projectStatus, revision]);
+
+  async function download() {
+    setDownloading(true);
+    setDownloadError("");
+    try { await downloadArtifacts(projectId); }
+    catch (e) { setDownloadError("下载失败，请重试。" + message(e)); }
+    finally { setDownloading(false); }
   }
 
   const query = fileQuery.trim().toLowerCase();
   const visibleFiles = query ? files.filter(f => f.path.toLowerCase().includes(query)) : files;
-  const isHtml = Boolean(preview && /\.html?$/i.test(preview.path));
-  const modes = previewSrv?.available_modes ?? [];
+  const total = files.reduce((sum, file) => sum + file.size, 0);
 
   return (
-    <section className="panel">
+    <section className="panel artifact-browser" aria-label="成果文件">
       <div className="section-head artifact-head">
-        <h2>成果文件{files.length > 0 ? ` (${files.length})` : ""}</h2>
+        <h2>成果文件{files.length > 0 && <small> {files.length} 个 · {formatSize(total)}</small>}</h2>
         <div className="actions">
-          {previewSrv?.running && previewSrv.url ? (
-            <>
-              <a href={previewSrv.url} target="_blank" rel="noreferrer" className="repo-link-pill">
-                试跑中（{previewSrv.mode === "backend" ? "后端 API" : "前端"}）↗
-              </a>
-              <button type="button" onClick={handleStopPreview} disabled={previewBusy} className="button compact">
-                {previewBusy ? "停止中…" : "停止试跑"}
-              </button>
-            </>
-          ) : (
-            <>
-              {modes.includes("frontend") && (
-                <button type="button" onClick={() => handleStartPreview("frontend")} disabled={previewBusy} className="button compact">
-                  {previewBusy ? "启动中…" : "试跑前端"}
-                </button>
-              )}
-              {modes.includes("backend") && (
-                <button type="button" onClick={() => handleStartPreview("backend")} disabled={previewBusy} className="button compact">
-                  {previewBusy ? "启动中…" : "试跑后端 API"}
-                </button>
-              )}
-            </>
-          )}
-          <button onClick={refresh} disabled={loading} className="button compact">{loading ? "加载中…" : "刷新文件"}</button>
-          <button onClick={download} disabled={loading || downloading || !files.length} className="button primary compact">{downloading ? "打包中…" : "下载 ZIP"}</button>
+          <button type="button" onClick={() => setRevision(n => n + 1)} disabled={loading} className="button compact">
+            {loading ? "加载中…" : "刷新文件"}
+          </button>
+          <button type="button" onClick={download} disabled={loading || downloading || !files.length} className="button primary compact">
+            {downloading ? "打包中…" : "下载 ZIP"}
+          </button>
         </div>
       </div>
-      <p className="artifact-note">运行期间文件可能变化。仅预览 256 KiB 以内的 UTF-8 文本；HTML 文件支持安全沙箱实时渲染。</p>
-      {error && <p role="alert" className="error-note artifact-note">{error}</p>}
-      <div className="artifact-grid">
-        <div className="file-sidebar">
-          {files.length > 5 && (
+      <LocalPreview projectId={projectId} projectStatus={projectStatus} revision={revision} />
+      {downloadError && <p role="alert" className="error-note artifact-note">{downloadError}</p>}
+      {error && <p role="alert" className="error-note artifact-note">文件列表加载失败，请刷新文件。{error}</p>}
+      {loading && <p className="empty" role="status">正在读取成果文件…</p>}
+      {!loading && !error && (files.length === 0 ? (
+        <p className="empty">暂无可用成果文件</p>
+      ) : (
+        <div className="artifact-grid">
+          <div className="file-sidebar">
             <div className="file-filter">
-              <input
-                type="search"
-                aria-label="筛选成果文件"
-                placeholder="筛选文件路径…"
-                value={fileQuery}
-                onChange={event => setFileQuery(event.target.value)}
-              />
+              <input type="search" aria-label="筛选成果文件" placeholder="筛选文件路径…" value={fileQuery}
+                onChange={event => setFileQuery(event.target.value)} />
+              <span role="status">{visibleFiles.length}/{files.length}</span>
+            </div>
+            {!visibleFiles.length && (
+              <div className="empty">无匹配文件 <button type="button" className="button compact" onClick={() => setFileQuery("")}>清空筛选</button></div>
+            )}
+            <FileList key={query} files={visibleFiles} selected={selected} onSelect={setSelected} />
+          </div>
+          {selected ? (
+            <FilePreview key={selected} projectId={projectId} path={selected} />
+          ) : (
+            <div className="empty artifact-placeholder">
+              <strong>选择文件查看源码</strong>
+              <p>支持 256 KiB 以内的 UTF-8 文本。其他文件可下载 ZIP 查看。</p>
             </div>
           )}
-          <div className="file-list">
-            {!loading && !files.length && <p className="empty">暂无可用成果文件</p>}
-            {!loading && files.length > 0 && !visibleFiles.length && <p className="empty">无匹配文件</p>}
-            {visibleFiles.map(file => (
-              <button key={file.path} onClick={() => select(file.path)} className="file-row" aria-pressed={preview?.path === file.path}>
-                <span>{file.path}</span>
-                <small>{formatSize(file.size)}</small>
-              </button>
-            ))}
-          </div>
         </div>
-        <div className="file-preview">
-          <div className="preview-bar">
-            <p className="preview-path subtle">{previewing ? "读取中…" : preview?.path || "选择左侧文件查看源码"}</p>
-            <div className="actions">
-              {isHtml && (
-                <div className="filter-tabs preview-mode-toggle" role="group" aria-label="预览模式">
-                  <button type="button" className="filter-tab" aria-pressed={viewMode === "code"} onClick={() => setViewMode("code")}>源码</button>
-                  <button type="button" className="filter-tab" aria-pressed={viewMode === "live"} onClick={() => setViewMode("live")}>沙箱预览</button>
-                </div>
-              )}
-              {preview && (
-                <button type="button" onClick={copyPreview} className="button compact ghost">
-                  {copied ? "已复制" : "复制代码"}
-                </button>
-              )}
-            </div>
-          </div>
-          {preview && viewMode === "code" && <pre><code>{preview.content}</code></pre>}
-          {preview && isHtml && viewMode === "live" && (
-            <iframe
-              className="sandbox-frame"
-              sandbox="allow-scripts"
-              title={`预览 ${preview.path}`}
-              srcDoc={preview.content}
-            />
-          )}
-        </div>
-      </div>
+      ))}
     </section>
   );
 }

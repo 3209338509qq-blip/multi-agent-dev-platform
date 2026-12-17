@@ -19,10 +19,15 @@ export interface Event {
 }
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
-  const response = await fetch(BASE + path, options);
+  const timeout = path.includes("/preview/") ? 270_000 : options?.method ? 65_000 : 15_000;
+  const response = await fetch(BASE + path, { signal: AbortSignal.timeout(timeout), ...options });
   if (!response.ok) {
     const body = await response.json().catch(() => null);
-    throw new Error(typeof body?.detail === "string" ? body.detail : `请求失败 (${response.status})`);
+    const detail = body?.detail;
+    if (Array.isArray(detail)) {
+      throw new Error(detail.map(item => [item.loc?.at(-1), item.msg].filter(Boolean).join(" · ")).join("，"));
+    }
+    throw new Error(typeof detail === "string" ? detail : `请求失败 (${response.status})`);
   }
   return response.json();
 }
@@ -186,7 +191,7 @@ export function getPreviewStatus(id: string): Promise<PreviewStatus> {
   return request("/projects/" + encodeURIComponent(id) + "/preview/status");
 }
 
-export function startPreview(id: string, mode: "auto" | "frontend" | "backend" = "auto"): Promise<PreviewStatus> {
+export function startPreview(id: string, mode: "auto" | "frontend" | "backend" | "fullstack" = "auto"): Promise<PreviewStatus> {
   return request("/projects/" + encodeURIComponent(id) + "/preview/start?mode=" + encodeURIComponent(mode), {
     method: "POST",
   });
@@ -229,45 +234,88 @@ export function getEvents(id: string, afterSeq = 0): Promise<Event[]> {
   return request("/projects/" + encodeURIComponent(id) + "/events?after_seq=" + afterSeq);
 }
 
-export function connectWS(projectId: string, onEvent: (event: Event) => void, onReconnect?: () => void): () => void {
+export type Connection = "connecting" | "live" | "polling" | "offline";
+
+export function connectWS(
+  projectId: string, onEvent: (event: Event) => void,
+  onReconnect?: () => void, onStatus?: (status: Connection) => void,
+): () => void {
   const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
   const url = protocol + "//" + window.location.host + "/ws/projects/" + encodeURIComponent(projectId);
-  let socket: WebSocket;
+  let socket: WebSocket | undefined;
   let timer: number | undefined;
+  let fallback: number | undefined;
   let nextSeq = 0;
   let retryDelay = 500;
   let closed = false;
+  let online = false;
+  let polling = false;
+
+  function accept(event: Event) {
+    if (closed || !event || !Number.isSafeInteger(event.seq) || event.seq < nextSeq ||
+        typeof event.type !== "string" || typeof event.ts !== "string") return;
+    nextSeq = event.seq + 1;
+    onEvent(event);
+  }
+
+  // 与 WebSocket 共用包含起点的游标。迟到的分页结果只补充尚未显示的事件。
+  async function poll() {
+    if (closed || online || polling) return;
+    polling = true;
+    try {
+      while (!closed && !online) {
+        const from = nextSeq;
+        const page = await getEvents(projectId, from);
+        if (closed || online) return;
+        page.forEach(accept);
+        onStatus?.("polling");
+        if (page.length < 500 || nextSeq === from) break;
+      }
+    } catch {
+      if (!closed && !online) onStatus?.("offline");
+    } finally {
+      polling = false;
+    }
+  }
+
+  function disconnected() {
+    if (closed) return;
+    online = false;
+    onStatus?.("connecting");
+    timer = window.setTimeout(() => connect(true), retryDelay);
+    retryDelay = Math.min(retryDelay * 2, 10000);
+  }
 
   function connect(reconnecting = false) {
-    socket = new WebSocket(url + "?after_seq=" + nextSeq);
+    if (closed) return;
+    try {
+      socket = new WebSocket(url + "?after_seq=" + nextSeq);
+    } catch {
+      disconnected();
+      return;
+    }
     socket.onopen = () => {
-      retryDelay = 500;
-      if (reconnecting && !closed) onReconnect?.();
+      if (closed) return;
+      online = true;
+      onStatus?.("live");
+      if (reconnecting) onReconnect?.();
     };
     socket.onmessage = (message) => {
       let event: Event;
-      try {
-        event = JSON.parse(message.data);
-      } catch {
-        return;
-      }
-      if (!event || !Number.isInteger(event.seq) || event.seq < nextSeq) return;
-      nextSeq = event.seq + 1;
-      onEvent(event);
+      try { event = JSON.parse(message.data); } catch { return; }
+      retryDelay = 500;
+      accept(event);
     };
-    socket.onclose = () => {
-      if (closed) return;
-      timer = window.setTimeout(() => connect(true), retryDelay);
-      retryDelay = Math.min(retryDelay * 2, 5000);
-    };
+    socket.onclose = disconnected;
   }
 
   connect();
+  fallback = window.setInterval(poll, 3000);
   return () => {
     closed = true;
     window.clearTimeout(timer);
-    socket.onmessage = null;
-    socket.close();
+    window.clearInterval(fallback);
+    socket?.close();
   };
 }
 
@@ -297,12 +345,6 @@ export async function downloadArtifacts(id: string): Promise<void> {
   a.download = `project-${id}.zip`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
-export interface AgentRun {
-  id: string; task_id: string; agent_role: string; status: string;
-  model: string | null; prompt_tokens: number; completion_tokens: number;
-  duration_ms: number; error: string | null; started_at: string; finished_at: string | null;
 }
 
 export function listRuns(id: string, taskId: string, offset: number, limit: number) {

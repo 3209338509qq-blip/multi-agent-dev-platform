@@ -38,7 +38,7 @@ PM_SYSTEM_PROMPT = """你是一个资深产品经理（PM Agent）。你的任�
 
 注意：
 - tasks 中 depends_on 使用 role 名称作为占位符（如 "architect"），系统会自动替换为真实 task id
-- task 角色必须是以下之一：architect, backend, frontend, test, review, debug, git
+- task 角色必须是以下之一：architect, backend, frontend, test, review, git。debug 在测试失败时自动触发，不能作为独立任务
 - 必须包含 architect/backend/frontend/test/review/git，且每个角色只能有一个任务
 - 第一个 task 必须是 architect（架构设计）
 - backend 和 frontend 可以并行（都依赖 architect）

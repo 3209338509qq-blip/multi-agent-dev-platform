@@ -54,6 +54,9 @@ class BaseAgent(abc.ABC):
         sections = [f"## 技能 {skill.name}\n{skill.instructions}" for skill in ctx.skills]
         return ChatMessage(role="system", content="\n\n".join([prompt, *sections]))
 
+    async def preflight(self) -> None:
+        """Check prerequisites without making model calls before starting the plan."""
+
     @abc.abstractmethod
     async def run(self, ctx: AgentContext) -> AgentResult:
         ...

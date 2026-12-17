@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import re
-import shutil
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import RLock
 
 import yaml
 
@@ -24,6 +25,7 @@ SKILL_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,48}$")
 MAX_HEADER_BYTES = 4_096
 MAX_INSTRUCTION_BYTES = 16_384
 ROOT = Path(__file__).parent
+_catalog_lock = RLock()
 
 
 @dataclass(frozen=True)
@@ -36,17 +38,22 @@ class AgentSkill:
     body_offset: int
     file_path: Path
     builtin: bool = True
+    _body: str | None = field(default=None, repr=False)
 
     @property
     def instructions(self) -> str:
+        if self._body is not None:
+            return self._body
         return _read_instructions(self.file_path, self.body_offset, self.name)
 
 
 def _read_instructions(file_path: Path, offset: int, name: str) -> str:
     with file_path.open("rb") as file:
         file.seek(offset)
-        body = file.read(MAX_INSTRUCTION_BYTES + 1)
-    if len(body) > MAX_INSTRUCTION_BYTES or not body.strip():
+        # Older custom files wrap the instructions in two line breaks (LF or CRLF).
+        raw = file.read(MAX_INSTRUCTION_BYTES + 5)
+    body = raw.strip()
+    if len(raw) > MAX_INSTRUCTION_BYTES + 4 or len(body) > MAX_INSTRUCTION_BYTES or not body:
         raise ValueError(f"Invalid skill instruction size: {name}")
     return body.decode("utf-8").strip()
 
@@ -56,7 +63,7 @@ def _metadata_from_file(file_path: Path, name: str) -> tuple[dict, int]:
         if file.readline(6).rstrip(b"\r\n") != b"---":
             raise ValueError(f"Missing skill frontmatter: {name}")
         header = bytearray()
-        while line := file.readline(MAX_HEADER_BYTES - len(header) + 1):
+        while line := file.readline(MAX_HEADER_BYTES - len(header) + 5):
             if line.rstrip(b"\r\n") == b"---":
                 return yaml.safe_load(header.decode("utf-8")), file.tell()
             header.extend(line)
@@ -86,7 +93,7 @@ def custom_skills_dir() -> Path:
 
 def _custom_catalog() -> tuple[AgentSkill, ...]:
     base = custom_skills_dir()
-    if not base.is_dir():
+    if base.is_symlink() or not base.is_dir():
         return ()
     skills: list[AgentSkill] = []
     for entry in sorted(base.iterdir()):
@@ -113,8 +120,10 @@ def _custom_catalog() -> tuple[AgentSkill, ...]:
             )
             if not roles:
                 continue
+            # An in-flight Agent keeps the selected version if the file is later deleted.
+            body = _read_instructions(fpath, offset, entry.name)
             skills.append(AgentSkill(
-                entry.name, title, description.strip(), roles, "custom", offset, fpath, False,
+                entry.name, title, description.strip(), roles, "custom", offset, fpath, False, body,
             ))
         except Exception:
             continue
@@ -122,7 +131,8 @@ def _custom_catalog() -> tuple[AgentSkill, ...]:
 
 
 def catalog() -> tuple[AgentSkill, ...]:
-    return _bundled_catalog() + _custom_catalog()
+    with _catalog_lock:
+        return _bundled_catalog() + _custom_catalog()
 
 
 def get_skill(name: str) -> AgentSkill | None:
@@ -153,9 +163,6 @@ def create_custom_skill(
 
     base = custom_skills_dir()
     target_dir = base / slug
-    if target_dir.exists():
-        raise ValueError(f"自定义技能 {slug} 已存在")
-
     frontmatter = yaml.safe_dump(
         {
             "name": slug,
@@ -165,16 +172,25 @@ def create_custom_skill(
         allow_unicode=True,
         sort_keys=False,
     ).strip()
-    content = f"---\n{frontmatter}\n---\n\n{clean_body}\n"
-
-    target_dir.mkdir(parents=True, exist_ok=True)
+    if len(f"{frontmatter}\n".encode()) > MAX_HEADER_BYTES:
+        raise ValueError("技能元数据超过 4 KiB，请缩短简介")
+    header = f"---\n{frontmatter}\n---\n"
     fpath = target_dir / "SKILL.md"
-    fpath.write_text(content, encoding="utf-8")
-    created = get_skill(slug)
-    if created is None:
-        shutil.rmtree(target_dir, ignore_errors=True)
-        raise ValueError("写入自定义技能失败")
-    return created
+    with _catalog_lock:
+        if base.is_symlink():
+            raise ValueError("自定义技能目录不能是符号链接")
+        base.mkdir(parents=True, exist_ok=True)
+        if target_dir.exists() or target_dir.is_symlink():
+            raise ValueError(f"自定义技能 {slug} 已存在")
+        with TemporaryDirectory(prefix=".staging-", dir=base) as staging:
+            staged = Path(staging) / slug
+            staged.mkdir()
+            (staged / "SKILL.md").write_text(f"{header}\n{clean_body}\n", encoding="utf-8")
+            staged.rename(target_dir)
+    return AgentSkill(
+        slug, clean_title, clean_desc, tuple(AgentRole(role) for role in dedup_roles),
+        "custom", len(header.encode()), fpath, False, clean_body,
+    )
 
 
 def delete_custom_skill(name: str) -> None:
@@ -185,9 +201,16 @@ def delete_custom_skill(name: str) -> None:
         raise FileNotFoundError("技能不存在")
     base = custom_skills_dir()
     target_dir = base / slug
-    if not target_dir.is_dir() or target_dir.is_symlink() or target_dir.resolve().parent != base.resolve():
-        raise FileNotFoundError("技能不存在")
-    shutil.rmtree(target_dir)
+    with _catalog_lock:
+        if base.is_symlink() or target_dir.is_symlink() or not target_dir.is_dir():
+            raise FileNotFoundError("技能不存在")
+        fpath = target_dir / "SKILL.md"
+        if fpath.is_symlink() or not fpath.is_file():
+            raise FileNotFoundError("技能不存在")
+        if any(child != fpath for child in target_dir.iterdir()):
+            raise PermissionError("技能目录包含其他文件，请先移走后再删除")
+        fpath.unlink()
+        target_dir.rmdir()
 
 
 def validate_skill_ids(value: object) -> None:

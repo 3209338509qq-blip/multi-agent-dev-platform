@@ -32,3 +32,7 @@ Thumbs.db
 .demo-data/
 .demo-runtime/
 examples/dailywords/backend/dailywords.db*
+
+# Local skill definitions can contain private project instructions.
+workspace/.skills/
+backend/workspace/.skills/
