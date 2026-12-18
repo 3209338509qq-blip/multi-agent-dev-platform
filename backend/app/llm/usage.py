@@ -16,6 +16,7 @@ from app.llm import LLMResponse
 class RunBudget:
     limit: int
     used: int = 0
+    estimated: int = 0
 
 
 @dataclass
@@ -62,6 +63,14 @@ def record_usage(response: LLMResponse) -> None:
     meter.budget.used += total
     meter.calls += 1
     meter.model = response.model or meter.model
+
+
+def charge_estimate(tokens: int) -> None:
+    """Apply a local estimate only to the budget, never to billed usage."""
+    meter = _current.get()
+    if meter is not None:
+        meter.budget.used += tokens
+        meter.budget.estimated += tokens
 
 
 def check_budget() -> None:

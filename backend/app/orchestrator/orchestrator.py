@@ -314,7 +314,7 @@ class Orchestrator:
             payload={"role": role.value, "status": result.status.value, "duration_ms": duration_ms,
                      "total_tokens": result.total_tokens,
                      "prompt_tokens": result.prompt_tokens, "completion_tokens": result.completion_tokens,
-                     "run_tokens": self._budget.used, "token_budget": self._budget.limit},
+                     "run_tokens": self._budget.used, "estimated_tokens": self._budget.estimated, "token_budget": self._budget.limit},
         ))
 
         return result
@@ -564,7 +564,7 @@ class Orchestrator:
             payload={
                 "role": AgentRole.DEBUG.value, "debug_round": debug_round, "duration_ms": duration_ms,
                 "prompt_tokens": debug_result.prompt_tokens, "completion_tokens": debug_result.completion_tokens,
-                "run_tokens": self._budget.used, "token_budget": self._budget.limit,
+                "run_tokens": self._budget.used, "estimated_tokens": self._budget.estimated, "token_budget": self._budget.limit,
                 "error": debug_result.error, "total_tokens": debug_result.total_tokens,
                 "fixes_applied": (debug_result.output_data or {}).get("fixes_applied", []),
             },
@@ -623,7 +623,7 @@ class Orchestrator:
             ) for task_id in unfinished_ids)
             payload = {
                 "final_status": status.value,
-                "run_tokens": self._budget.used,
+                "run_tokens": self._budget.used, "estimated_tokens": self._budget.estimated,
                 "token_budget": self._budget.limit,
                 "delivery": await self._delivery_summary(db),
             }

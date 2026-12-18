@@ -122,3 +122,16 @@ async def test_transport_exception_text_not_exposed_in_retry_logs(monkeypatch, c
             await provider.generate([])
         assert len(calls) == 2 and not meter.permanent_failure
         assert SECRET not in str(exc.value) and SECRET not in caplog.text
+
+
+async def test_missing_usage_charges_budget_without_inventing_billed_tokens():
+    from app.llm import ChatMessage
+
+    async with gateway(reply({"content": "2"}), limit=1) as (provider, meter, calls):
+        messages = [ChatMessage(role="user", content="1+1")]
+        resp = await provider.generate(messages)
+        assert resp.text == "2" and resp.total_tokens == meter.total_tokens == 0
+        assert meter.budget.used == meter.budget.estimated > 0
+        with pytest.raises(RuntimeError, match="预算"):
+            await provider.generate(messages)
+        assert len(calls) == 1

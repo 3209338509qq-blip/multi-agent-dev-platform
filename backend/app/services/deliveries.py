@@ -53,7 +53,8 @@ async def _git(repo: Path, *args: str, limit: int, data: bytes = b"") -> bytes:
     try:
         proc = await asyncio.create_subprocess_exec(
             "git", "--no-replace-objects", "--git-dir=.git", *args,
-            cwd=repo, env=env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+            cwd=repo, env=env, stdin=asyncio.subprocess.PIPE if data else asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
         )
     except OSError as exc:
@@ -62,8 +63,11 @@ async def _git(repo: Path, *args: str, limit: int, data: bytes = b"") -> bytes:
     try:
         async with asyncio.timeout(15):
             # Batch input is bounded by the file count. Read while Git consumes it.
-            proc.stdin.write(data)
-            proc.stdin.close()
+            # ls-tree can exit before uvloop returns control. Never write an
+            # empty buffer to a transport already closed by a short-lived process.
+            if data:
+                proc.stdin.write(data)
+                proc.stdin.close()
             while chunk := await proc.stdout.read(65536):
                 output.extend(chunk)
                 if len(output) > limit:

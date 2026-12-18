@@ -263,7 +263,8 @@ export default function DeliveryHistory({ events, project }: { events: Event[]; 
         {typeof failure === "string" && <p className="task-error">{failure}</p>}
         <div className="delivery-facts">
           {seconds !== undefined && seconds >= 0 && <span>用时 {seconds.toFixed(1)} 秒</span>}
-          {typeof data?.run_tokens === "number" && <span>{data.run_tokens.toLocaleString()} Token</span>}
+          {typeof data?.run_tokens === "number" && <span>{data.run_tokens.toLocaleString()} Token
+            {typeof data.estimated_tokens === "number" && data.estimated_tokens > 0 && `（含估算 ${data.estimated_tokens.toLocaleString()}）`}</span>}
           {typeof summary?.repairs === "number" && <span>自动修复 {summary.repairs} 轮</span>}
           {test?.smoke_only ? <span>仅基础检查</span> : test?.report_valid && <span>测试通过 {test.passed} / {test.total}</span>}
           {test?.sandbox === "docker" && <span>Docker</span>}

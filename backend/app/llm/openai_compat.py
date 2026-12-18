@@ -19,7 +19,7 @@ from app.llm import (
     ChatMessage, LLMProvider, LLMResponse, SchemaValidationError,
 )
 
-from app.llm.usage import check_budget, mark_permanent_failure, record_usage
+from app.llm.usage import charge_estimate, check_budget, mark_permanent_failure, record_usage
 
 
 class _PermanentHTTPError(httpx.HTTPStatusError):
@@ -189,6 +189,10 @@ class OpenAICompatProvider(LLMProvider):
                 except httpx.TransportError:
                     raise httpx.TransportError("模型请求失败，请检查网络和接口地址。") from None
                 response = _read_response(resp, payload["model"], self._api_key)
+        if response.total_tokens == 0:
+            # Some text gateways omit usage entirely. Keep provider totals untouched.
+            estimate = sum(4 + self.count_tokens(m.content) for m in messages)
+            charge_estimate(max(1, estimate + self.count_tokens(response.text)))
         duration_ms = int((time.monotonic() - t0) * 1000)
         logger.info("LLM: %dms, prompt=%d, completion=%d", duration_ms,
                     response.prompt_tokens, response.completion_tokens)
@@ -244,8 +248,8 @@ class OpenAICompatProvider(LLMProvider):
         return result
 
     def count_tokens(self, text: str) -> int:
-        """Crude token estimate (budget control, +/-20% tolerance)."""
+        """Local heuristic for budget control, not a provider tokenizer."""
         cn = len(re.findall(r"[\u4e00-\u9fff]", text))
-        en = len(re.findall(r"[a-zA-Z]+", text))
-        other = len(text) - cn - sum(len(w) for w in re.findall(r"[a-zA-Z]+", text))
-        return int(cn * 1.5 + en * 1.3 + other * 0.5)
+        words = re.findall(r"[a-zA-Z]+", text)
+        other = len(text) - cn - sum(map(len, words))
+        return int(cn * 1.5 + sum(max(1.3, len(w) / 4) for w in words) + other * 0.5 + 0.5)

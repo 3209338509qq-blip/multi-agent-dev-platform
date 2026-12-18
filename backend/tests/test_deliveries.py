@@ -1,4 +1,5 @@
 """Real Git objects under temporary workspaces, no external repositories."""
+import asyncio
 import io
 import zipfile
 from urllib.parse import unquote
@@ -238,3 +239,20 @@ async def test_fork_cannot_reuse_an_existing_directory(history, monkeypatch):
     assert response.status_code == 409
     assert (ws / "src/页面.html").read_text() == "unverified"
     assert (ws / ".git").is_dir()
+
+
+async def test_concurrent_previews_only_open_stdin_for_batch_reads(history, monkeypatch):
+    client, path, _, (first, _) = history
+    spawn = asyncio.create_subprocess_exec
+    inputs = []
+
+    async def observe(*args, **kwargs):
+        inputs.append(("ls-tree" in args, kwargs["stdin"]))
+        return await spawn(*args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", observe)
+    url = f"{path}/deliveries/{first}/artifacts/file"
+    replies = await asyncio.gather(*(client.get(url, params={"path": "src/页面.html"}) for _ in range(6)))
+    assert all(r.status_code == 200 and r.json()["content"] == "old\n" for r in replies)
+    assert inputs.count((True, asyncio.subprocess.DEVNULL)) == 6
+    assert inputs.count((False, asyncio.subprocess.PIPE)) == 6

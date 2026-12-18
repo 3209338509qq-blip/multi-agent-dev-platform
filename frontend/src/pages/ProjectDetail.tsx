@@ -209,15 +209,15 @@ export default function ProjectDetail({ projectId, onBack }: { projectId: string
     return { e, label, detail };
   }).filter(({ e, label, detail }) => !search || [e.type, label, detail].join(" ").toLowerCase().includes(search));
   const activeSkills = new Map<string, string[]>();
-  let usage: { used: number; limit: number } | undefined;
+  let usage: { used: number; limit: number; estimated: number } | undefined;
   for (const event of events) {
     if (event.type === "project_started") {
       usage = undefined;
       activeSkills.clear();
     }
-    const { run_tokens, token_budget } = event.payload ?? {};
+    const { run_tokens, token_budget, estimated_tokens } = event.payload ?? {};
     if (typeof run_tokens === "number" && typeof token_budget === "number") {
-      usage = { used: run_tokens, limit: token_budget };
+      usage = { used: run_tokens, limit: token_budget, estimated: typeof estimated_tokens === "number" ? estimated_tokens : 0 };
     }
     const ids = event.payload?.skill_ids;
     if (event.type === "agent_started" && event.task_id && Array.isArray(ids)) {
@@ -271,9 +271,10 @@ export default function ProjectDetail({ projectId, onBack }: { projectId: string
               </a>
             </p>
           )}
-          {usage && <p className="subtle mono" title="按模型服务已返回的用量统计">
+          {usage && <p className="subtle mono" title="未返回用量时按输入和输出文本估算，仅用于预算控制">
             本次运行 Token 用量 {usage.used.toLocaleString("zh-CN")}
             {usage.limit > 0 && ` / ${usage.limit.toLocaleString("zh-CN")}`}
+            {usage.estimated > 0 && `（含估算 ${usage.estimated.toLocaleString("zh-CN")}）`}
             {usage.limit > 0 && usage.used >= usage.limit && "（已达到预算）"}
           </p>}
         </div>

@@ -22,6 +22,10 @@ import fastapi
 
 def test_container():
     assert not os.getenv("LLM_API_KEY")
+    assert Path("/work/tests/test_example.py").is_file()
+    assert Path.cwd() == Path("/tmp/project")
+    assert {p.name for p in Path("/sys/class/net").iterdir()} == {"lo"}
+    assert "NoNewPrivs: 1" in " ".join(Path("/proc/self/status").read_text().split())
     with pytest.raises(OSError):
         Path("/work/should_not_exist").write_text("must not write")
     Path("example.db").touch()
@@ -81,8 +85,27 @@ async def test_timeout_cleans_only_own_container(ctx, monkeypatch):
 
 
 @pytest.mark.skipif(os.getenv("MADP_DOCKER_TEST") != "1", reason="需 Docker 和 madp-test:local 镜像")
-async def test_real_docker_pytest(ctx):
-    result = await runner.TestAgent(sandbox_backend="docker").run(ctx)
+async def test_real_docker_pytest(ctx, monkeypatch):
+    monkeypatch.setenv("LLM_API_KEY", "fixture-must-not-leak")
+    agent = runner.TestAgent(sandbox_backend="docker")
+    await agent.preflight()
+    result = await agent.run(ctx)
     assert result.status == TaskStatus.SUCCESS, result
     assert result.output_data["passed"] == 1
     assert not (ctx.workspace_path / "src/backend/example.db").exists()
+
+    # A real assertion failure should reach Debug, not look like a broken container.
+    source = ctx.workspace_path / "src/backend"
+    test = source / "tests/test_example.py"
+    test.write_text("def test_failure():\n    assert 1 == 2\n")
+    failure = await agent.run(ctx)
+    assert failure.status == TaskStatus.FAILED and failure.retryable, failure
+    assert failure.output_data["failed"] == 1 and failure.output_data["report_valid"]
+
+    # A syntactically valid project without business tests must not be delivered.
+    test.unlink()
+    (source / "requirements.txt").touch()
+    (source / "app.py").write_text("value = 1\n")
+    smoke = await agent.run(ctx)
+    assert smoke.status == TaskStatus.FAILED and not smoke.retryable, smoke
+    assert smoke.output_data["smoke_only"] and smoke.output_data["passed"] == 2, smoke
