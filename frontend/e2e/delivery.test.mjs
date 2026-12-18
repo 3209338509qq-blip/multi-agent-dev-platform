@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer as createTCPServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -79,6 +79,14 @@ async function evidence(page, filename) {
   await page.mouse.move(0, 0);
   await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
   await page.screenshot({ path: join(evidenceDir, filename), fullPage: true, animations: "disabled" });
+}
+
+async function verifyFile(page, scope, label, filename, content) {
+  const downloading = page.waitForEvent("download", { timeout: 8000 });
+  await scope.getByRole("button", { name: label, exact: true }).click();
+  const download = await downloading;
+  assert.equal(download.suggestedFilename(), filename);
+  assert.deepEqual(await readFile(await download.path()), Buffer.from(content));
 }
 
 test("integrated demo with FastAPI, SQLite, Vite and Chromium", { timeout: 90000 }, async (t) => {
@@ -237,6 +245,7 @@ test("integrated demo with FastAPI, SQLite, Vite and Chromium", { timeout: 90000
     await page.getByRole("button", { name: "刷新文件" }).click();
     await page.getByRole("button", { name: /raw\.bin/ }).click();
     await page.getByRole("alert").filter({ hasText: "Only UTF-8 text can be previewed" }).waitFor();
+    await verifyFile(page, page, "下载文件", "raw.bin", [0, 255, 16]);
     assert.equal(await page.getByRole("button", { name: /fixture-secret/ }).count(), 0);
     assert.equal((await page.request.get(projectAPI(id) + "/artifacts/file", {
       params: { path: "src/backend/.fixture-secret" },
@@ -309,6 +318,8 @@ test("integrated demo with FastAPI, SQLite, Vite and Chromium", { timeout: 90000
     await versions.first().getByText("共 1 个变更文件", { exact: false }).waitFor();
     await versions.first().locator(".delivery-changes summary").click();
     await versions.first().getByText("+<p>验收前端 · 新增筛选</p>", { exact: true }).waitFor();
+    await verifyFile(page, versions.first(), "下载第 1 次文件", "run-1-index.html", "<p>验收前端</p>\n");
+    await verifyFile(page, versions.first(), "下载第 2 次文件", "run-2-index.html", "<p>验收前端 · 新增筛选</p>\n");
     const download = page.waitForEvent("download");
     await versions.last().getByRole("button", { name: "下载此版本 ZIP" }).click();
     const oldZip = join(state, "first-delivery.zip");
@@ -325,8 +336,35 @@ test("integrated demo with FastAPI, SQLite, Vite and Chromium", { timeout: 90000
     await current.getByRole("button", { name: "刷新差异" }).click();
     await current.locator(".delivery-changes summary").click();
     await current.getByText("+<p>本地手动修改</p>", { exact: true }).waitFor();
+    await verifyFile(page, current, "下载工作区文件", "index.html", "<p>本地手动修改</p>\n");
+    await verifyFile(page, current, "下载第 2 次文件", "run-2-index.html", "<p>验收前端 · 新增筛选</p>\n");
     await evidence(page, "07-workspace-diff.png");
+    await current.getByRole("button", { name: "浏览文件" }).click();
+    const files = current.getByRole("region", { name: "第 2 次运行的文件" });
+    const query = files.getByRole("searchbox", { name: "筛选版本文件" });
+    await query.fill("说明");
+    await files.getByRole("button", { name: /说明\.txt/ }).click();
+    await files.getByText("成果验收：你好，世界！").waitFor();
+    await verifyFile(page, files, "下载文件", "run-2-说明.txt", "成果验收：你好，世界！\n");
+    await query.clear();
+    await files.getByRole("button", { name: /raw\.bin/ }).click();
+    await files.getByRole("alert").filter({ hasText: "Only UTF-8" }).waitFor();
+    await verifyFile(page, files, "下载文件", "run-2-raw.bin", [0, 255, 16]);
+    await files.getByRole("button", { name: /index\.html/ }).click();
+    await files.getByText("<p>验收前端 · 新增筛选</p>").waitFor();
+    await files.getByRole("button", { name: "沙箱预览" }).click();
+    await files.frameLocator("iframe").getByText("验收前端 · 新增筛选", { exact: true }).waitFor();
+    await files.getByRole("button", { name: "源码" }).click();
+    assert.equal(await files.getByRole("button", { name: /试跑/ }).count(), 0);
+    assert.equal(await readFile(local, "utf8"), "<p>本地手动修改</p>\n");
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (evidenceDir) {
+      for (const [width, name] of [[375, "08-history-mobile"], [1280, "09-history-desktop"]]) {
+        await page.setViewportSize({ width, height: 1050 });
+        await current.evaluate(el => el.scrollIntoView({ block: "center", behavior: "instant" }));
+        await current.screenshot({ path: join(evidenceDir, name + ".png"), animations: "disabled" });
+      }
+    }
   });
 
   await t.test("failed generated tests keep diagnostics and block Git", async (s) => {

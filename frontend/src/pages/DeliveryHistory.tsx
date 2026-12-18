@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import "./DeliveryHistory.css";
-import type { Event, Project } from "../api";
+import { downloadArtifacts, type DeliveryVersion as Version, type Event, type Project } from "../api";
 import { projectStatus } from "../status";
+import ProjectArtifacts, { FileDownload } from "./ProjectArtifacts";
 
 type Evidence = {
   iteration?: number;
@@ -27,7 +28,7 @@ function records(events: Event[]) {
   return rows.reverse();
 }
 
-type Version = { seq: number; run: number; commit: string };
+type Sides = { projectId: string; before?: Version; after?: Version };
 type Change = {
   path: string;
   status: "added" | "deleted" | "modified";
@@ -51,26 +52,35 @@ function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : "请检查网络后重试。";
 }
 
-function FileChange({ file }: { file: Change }) {
+function FileChange({ file, projectId, before, after }: Sides & { file: Change }) {
   const [open, setOpen] = useState(false);
   return <details onToggle={e => setOpen(e.currentTarget.open)}>
     <summary><b data-kind={file.status}>{changes[file.status]}</b><code>{file.path}</code></summary>
     {open && <>
-      {file.binary ? <p>二进制文件，请下载版本后查看。</p> :
+      <div className="delivery-file-actions">
+        {before && file.status !== "added" &&
+          <FileDownload projectId={projectId} path={file.path} version={before} label={`下载第 ${before.run} 次文件`} />}
+        {file.status !== "deleted" &&
+          <FileDownload projectId={projectId} path={file.path} version={after}
+            label={after ? `下载第 ${after.run} 次文件` : "下载工作区文件"} />}
+      </div>
+      {file.binary ? <p>二进制文件，请下载后查看。</p> :
         file.patch ? <pre>{file.patch.split("\n").map((line, i) => {
           const kind = line.startsWith("@@") ? "modified" : line.startsWith("+") ? "added" :
             line.startsWith("-") ? "deleted" : undefined;
           return <span key={i} data-kind={kind}>{line}</span>;
         })}</pre> : !file.truncated && <p>没有可显示的文本差异。</p>}
-      {file.truncated && <p>差异超出预览限制，请下载 ZIP 查看完整文件。</p>}
+      {file.truncated && <p>差异超出预览限制，请下载文件查看完整内容。</p>}
     </>}
   </details>;
 }
 
-function Comparison({ url }: { url: string }) {
+function Comparison({ url, ...sides }: Sides & { url: string }) {
   const [files, setFiles] = useState<Change[]>();
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
+  const [query, setQuery] = useState("");
+  const [kind, setKind] = useState("all");
   useEffect(() => {
     const controller = new AbortController();
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30000)]);
@@ -91,14 +101,26 @@ function Comparison({ url }: { url: string }) {
   </div>;
   if (!files) return <p role="status">正在读取变更…</p>;
   if (!files.length) return <p role="status">两个版本的文件内容相同。</p>;
+  const search = query.trim().toLowerCase();
+  const visible = files.filter(file => (kind === "all" || file.status === kind) &&
+    file.path.toLowerCase().includes(search));
   return <>
-    <div className="delivery-summary" role="status">
-      共 {files.length} 个变更文件
-      {Object.entries(changes).map(([key, value]) =>
-        <span key={key}>{value} {files.filter(f => f.status === key).length}</span>)}
+    <div className="delivery-summary">
+      <span role="status">共 {files.length} 个变更文件{(search || kind !== "all") && ` · 匹配 ${visible.length} 个`}</span>
+      <input className="search-input" type="search" aria-label="筛选变更路径" placeholder="筛选文件路径…"
+        value={query} onChange={e => setQuery(e.target.value)} />
+      <div className="filter-tabs" role="group" aria-label="变更类型">
+        <button type="button" className="filter-tab" aria-pressed={kind === "all"} onClick={() => setKind("all")}>全部</button>
+        {Object.entries(changes).map(([key, value]) =>
+          <button key={key} type="button" className="filter-tab" aria-pressed={kind === key}
+            onClick={() => setKind(key)}>{value} {files.filter(f => f.status === key).length}</button>)}
+      </div>
     </div>
     <div className="delivery-changes">
-      {files.map(file => <FileChange key={file.path} file={file} />)}
+      {visible.map(file => <FileChange key={file.path} file={file} {...sides} />)}
+      {!visible.length && <div className="delivery-file-actions">无匹配文件
+        <button className="button compact" type="button" onClick={() => { setKind("all"); setQuery(""); }}>清空筛选</button>
+      </div>}
     </div>
   </>;
 }
@@ -107,7 +129,7 @@ function VersionTools({ projectId, version, previous }: {
   projectId: string; version: Version; previous: Version[];
 }) {
   const [base, setBase] = useState<string>();
-  const [mode, setMode] = useState<"history" | "workspace" | null>(null);
+  const [mode, setMode] = useState<"history" | "workspace" | "files" | null>(null);
   const [refresh, setRefresh] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -118,13 +140,7 @@ function VersionTools({ projectId, version, previous }: {
     setBusy(true);
     setError("");
     try {
-      const response = await request(root + "/download", AbortSignal.timeout(60000));
-      const href = URL.createObjectURL(await response.blob());
-      const link = document.createElement("a");
-      link.href = href;
-      link.download = `project-${projectId}-run-${version.run}-${version.commit.slice(0, 10)}.zip`;
-      link.click();
-      window.setTimeout(() => URL.revokeObjectURL(href), 1000);
+      await downloadArtifacts(projectId, version);
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -133,6 +149,8 @@ function VersionTools({ projectId, version, previous }: {
   }
   return <div className="delivery-tools">
     <div className="delivery-controls">
+      <button type="button" className="button compact" aria-expanded={mode === "files"}
+        onClick={() => setMode(mode === "files" ? null : "files")}>{mode === "files" ? "收起文件" : "浏览文件"}</button>
       <button type="button" className="button compact" aria-expanded={mode === "history"}
         onClick={() => setMode(mode === "history" ? null : "history")}>{mode === "history" ? "收起对比" : "对比版本"}</button>
       <button type="button" className="button compact" aria-expanded={mode === "workspace"}
@@ -144,12 +162,13 @@ function VersionTools({ projectId, version, previous }: {
       </button>
     </div>
     {error && <p role="alert" className="task-error">版本下载失败。{error}</p>}
+    {mode === "files" && <ProjectArtifacts key={version.seq} projectId={projectId} version={version} />}
     {mode === "workspace" && <div className="delivery-compare">
       <div className="delivery-bases">
         <span>第 {version.run} 次运行 → 当前工作区</span>
         <button type="button" className="button compact" onClick={() => setRefresh(n => n + 1)}>刷新差异</button>
       </div>
-      <Comparison key={refresh} url={root + "/workspace-diff"} />
+      <Comparison key={refresh} url={root + "/workspace-diff"} projectId={projectId} before={version} />
     </div>}
     {mode === "history" && <div className="delivery-compare">
       <label className="delivery-bases">对比基准
@@ -161,7 +180,8 @@ function VersionTools({ projectId, version, previous }: {
         </select>
         <span>→ 第 {version.run} 次运行</span>
       </label>
-      <Comparison key={url} url={url} />
+      <Comparison key={url} url={url} projectId={projectId}
+        before={previous.find(item => String(item.seq) === selected)} after={version} />
     </div>}
   </div>;
 }

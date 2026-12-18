@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   listArtifacts, previewArtifact, downloadArtifacts,
   getPreviewStatus, startPreview, stopPreview,
-  type Artifact, type ArtifactPreview, type PreviewStatus,
+  type Artifact, type ArtifactPreview, type DeliveryVersion, type PreviewStatus,
 } from "../api";
 import "./ProjectArtifacts.css";
 
@@ -17,7 +17,7 @@ const modes = ["fullstack", "frontend", "backend"] as const;
 type Mode = typeof modes[number];
 const labels: Record<Mode, string> = { fullstack: "全栈", frontend: "前端", backend: "后端 API" };
 
-type Props = { projectId: string; projectStatus?: string };
+type Props = { projectId: string; projectStatus?: string; version?: DeliveryVersion };
 
 function LocalPreview({ projectId, projectStatus, revision }: Props & { revision: number }) {
   const [status, setStatus] = useState<PreviewStatus>();
@@ -145,7 +145,25 @@ function FileList({ files, selected, onSelect }: {
 // srcdoc inherits the workbench base URL. Restrict this view to self-contained HTML.
 const htmlPolicy = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; base-uri 'none'; form-action 'none'">`;
 
-function FilePreview({ projectId, path }: { projectId: string; path: string }) {
+export function FileDownload({ projectId, path, version, label = "下载文件" }: Props & { path: string; label?: string }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function download() {
+    setBusy(true);
+    setError("");
+    try { await downloadArtifacts(projectId, version, path); }
+    catch (e) { setError("文件下载失败。" + message(e)); }
+    finally { setBusy(false); }
+  }
+  return <>
+    <button type="button" className="button compact" disabled={busy} onClick={download}>
+      {busy ? "正在下载…" : label}
+    </button>
+    {error && <span role="alert" className="task-error">{error}</span>}
+  </>;
+}
+
+function FilePreview({ projectId, path, version }: Props & { path: string }) {
   const [preview, setPreview] = useState<ArtifactPreview>();
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
@@ -156,12 +174,12 @@ function FilePreview({ projectId, path }: { projectId: string; path: string }) {
   useEffect(() => {
     let active = true;
     setError("");
-    previewArtifact(projectId, path).then(
+    previewArtifact(projectId, path, version).then(
       result => { if (active) setPreview(result); },
       e => { if (active) setError(message(e)); },
     );
     return () => { active = false; };
-  }, [projectId, path, attempt]);
+  }, [projectId, path, version?.seq, attempt]);
 
   useEffect(() => {
     if (copyState !== "copied") return;
@@ -185,8 +203,9 @@ function FilePreview({ projectId, path }: { projectId: string; path: string }) {
     <div className="file-preview">
       <div className="preview-bar">
         <p className="preview-path" title={path}>{path}</p>
-        {preview && (
-          <div className="actions">
+        <div className="actions">
+          <FileDownload projectId={projectId} path={path} version={version} />
+          {preview && <>
             {/\.html?$/i.test(path) && (
               <div className="filter-tabs preview-mode-toggle" role="group" aria-label="预览模式">
                 <button type="button" className="filter-tab" aria-pressed={!live} onClick={() => setLive(false)}>源码</button>
@@ -201,8 +220,8 @@ function FilePreview({ projectId, path }: { projectId: string; path: string }) {
             <button type="button" onClick={copy} className="button compact" disabled={copyState === "pending"} aria-live="polite">
               {copyState === "copied" ? "已复制" : "复制代码"}
             </button>
-          </div>
-        )}
+          </>}
+        </div>
       </div>
       {copyState === "failed" && <p role="alert" className="error-note">无法写入剪贴板，请手动选中源码复制。</p>}
       {error && (
@@ -219,7 +238,8 @@ function FilePreview({ projectId, path }: { projectId: string; path: string }) {
       )}
       {preview && live && (
         <>
-          <p className="subtle">仅渲染单文件 HTML。需要其他文件或 API 时，请使用本地试跑。</p>
+          <p className="subtle">{version ? "仅渲染此版本的单文件 HTML。本地试跑使用当前工作区。"
+            : "仅渲染单文件 HTML。需要其他文件或 API 时，请使用本地试跑。"}</p>
           <iframe className="sandbox-frame" sandbox="allow-scripts" referrerPolicy="no-referrer"
             title={`预览 ${path}`} srcDoc={htmlPolicy + preview.content} />
         </>
@@ -228,7 +248,7 @@ function FilePreview({ projectId, path }: { projectId: string; path: string }) {
   );
 }
 
-export default function ProjectArtifacts({ projectId, projectStatus }: Props) {
+export default function ProjectArtifacts({ projectId, projectStatus, version }: Props) {
   const [files, setFiles] = useState<Artifact[]>([]);
   const [selected, setSelected] = useState("");
   const [fileQuery, setFileQuery] = useState("");
@@ -242,7 +262,7 @@ export default function ProjectArtifacts({ projectId, projectStatus }: Props) {
     let active = true;
     setLoading(true);
     setError("");
-    listArtifacts(projectId).then(
+    listArtifacts(projectId, version).then(
       ({ files }) => {
         if (!active) return;
         setFiles(files);
@@ -257,7 +277,7 @@ export default function ProjectArtifacts({ projectId, projectStatus }: Props) {
       },
     );
     return () => { active = false; };
-  }, [projectId, projectStatus, revision]);
+  }, [projectId, projectStatus, revision, version?.seq]);
 
   async function download() {
     setDownloading(true);
@@ -270,21 +290,22 @@ export default function ProjectArtifacts({ projectId, projectStatus }: Props) {
   const query = fileQuery.trim().toLowerCase();
   const visibleFiles = query ? files.filter(f => f.path.toLowerCase().includes(query)) : files;
   const total = files.reduce((sum, file) => sum + file.size, 0);
+  const title = version ? `第 ${version.run} 次运行的文件` : "成果文件";
 
   return (
-    <section className="panel artifact-browser" aria-label="成果文件">
+    <section className="panel artifact-browser" aria-label={title}>
       <div className="section-head artifact-head">
-        <h2>成果文件{files.length > 0 && <small> {files.length} 个 · {formatSize(total)}</small>}</h2>
+        <h2>{title}{files.length > 0 && <small> {files.length} 个 · {formatSize(total)}</small>}</h2>
         <div className="actions">
-          <button type="button" onClick={() => setRevision(n => n + 1)} disabled={loading} className="button compact">
+          {(!version || error) && <button type="button" onClick={() => setRevision(n => n + 1)} disabled={loading} className="button compact">
             {loading ? "加载中…" : "刷新文件"}
-          </button>
-          <button type="button" onClick={download} disabled={loading || downloading || !files.length} className="button primary compact">
+          </button>}
+          {!version && <button type="button" onClick={download} disabled={loading || downloading || !files.length} className="button primary compact">
             {downloading ? "打包中…" : "下载 ZIP"}
-          </button>
+          </button>}
         </div>
       </div>
-      <LocalPreview projectId={projectId} projectStatus={projectStatus} revision={revision} />
+      {!version && <LocalPreview projectId={projectId} projectStatus={projectStatus} revision={revision} />}
       {downloadError && <p role="alert" className="error-note artifact-note">{downloadError}</p>}
       {error && <p role="alert" className="error-note artifact-note">文件列表加载失败，请刷新文件。{error}</p>}
       {loading && <p className="empty" role="status">正在读取成果文件…</p>}
@@ -294,7 +315,7 @@ export default function ProjectArtifacts({ projectId, projectStatus }: Props) {
         <div className="artifact-grid">
           <div className="file-sidebar">
             <div className="file-filter">
-              <input type="search" aria-label="筛选成果文件" placeholder="筛选文件路径…" value={fileQuery}
+              <input type="search" aria-label={version ? "筛选版本文件" : "筛选成果文件"} placeholder="筛选文件路径…" value={fileQuery}
                 onChange={event => setFileQuery(event.target.value)} />
               <span role="status">{visibleFiles.length}/{files.length}</span>
             </div>
@@ -304,11 +325,11 @@ export default function ProjectArtifacts({ projectId, projectStatus }: Props) {
             <FileList key={query} files={visibleFiles} selected={selected} onSelect={setSelected} />
           </div>
           {selected ? (
-            <FilePreview key={selected} projectId={projectId} path={selected} />
+            <FilePreview key={selected} projectId={projectId} path={selected} version={version} />
           ) : (
             <div className="empty artifact-placeholder">
               <strong>选择文件查看源码</strong>
-              <p>支持 256 KiB 以内的 UTF-8 文本。其他文件可下载 ZIP 查看。</p>
+              <p>可预览 256 KiB 以内的 UTF-8 文本。其他文件可单独下载。</p>
             </div>
           )}
         </div>

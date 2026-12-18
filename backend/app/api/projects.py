@@ -7,8 +7,10 @@ import asyncio
 import logging
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request
+from fastapi.responses import JSONResponse, Response
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -25,7 +27,7 @@ from app.schemas import (
 from app.services.event_bus import EventBus, Event as BusEvent, EventCommitError, read_project_events
 from app.services.event_types import PROJECT_CANCELLED, PROJECT_CREATED, PROJECT_FAILED, TASK_CANCELLED
 from app.services.memory import MemoryService
-from app.services import deliveries
+from app.services import artifacts, deliveries
 from app.orchestrator import Orchestrator
 from app.skills import validate_skill_ids
 
@@ -298,9 +300,19 @@ async def preview_artifact(project_id: str, path: str, db: AsyncSession = Depend
     return await _artifacts(project_id, db, "preview", path)
 
 
+def _file_attachment(path: str, data: bytes) -> Response:
+    filename = quote(path.rsplit("/", 1)[-1], safe="")
+    return Response(data, media_type="application/octet-stream", headers={
+        "Content-Disposition": f"attachment; filename*=UTF-8''{filename}",
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "no-store",
+    })
+
+
 @router.get("/{project_id}/artifacts/download")
-async def download_artifacts(project_id: str, db: AsyncSession = Depends(get_db)):
-    from fastapi.responses import Response
+async def download_artifacts(project_id: str, path: str | None = None, db: AsyncSession = Depends(get_db)):
+    if path is not None:
+        return _file_attachment(path, await _artifacts(project_id, db, "download", path))
     data = await _artifacts(project_id, db, "zip")
     return Response(data, media_type="application/zip", headers={
         "Content-Disposition": f'attachment; filename="project-{project_id}.zip"',
@@ -310,12 +322,11 @@ async def download_artifacts(project_id: str, db: AsyncSession = Depends(get_db)
 
 async def _artifacts(project_id, db, mode, path=""):
     from starlette.concurrency import run_in_threadpool
-    from app.services.artifacts import artifacts
     project = await db.get(Project, project_id)
     if not project:
         raise HTTPException(404, "Project not found")
     return await run_in_threadpool(
-        artifacts, _get_settings().workspace_root, project.id, project.workspace_path, mode, path
+        artifacts.artifacts, _get_settings().workspace_root, project.id, project.workspace_path, mode, path
     )
 
 
@@ -332,18 +343,40 @@ def _resolve_project_workspace(project: Project) -> Path:
     return target
 
 
-async def _delivery_files(db: AsyncSession, project_id: str, seq: int) -> dict[str, bytes]:
+async def _delivery_source(db: AsyncSession, project_id: str, seq: int) -> tuple[Path, str]:
     project = await db.get(Project, project_id)
     if not project:
         raise HTTPException(404, "项目不存在")
     commit = await deliveries.delivery_commit(db, project_id, seq)
-    return await deliveries.snapshot(_resolve_project_workspace(project), commit)
+    return _resolve_project_workspace(project), commit
+
+
+async def _delivery_files(db: AsyncSession, project_id: str, seq: int) -> dict[str, bytes]:
+    return await deliveries.snapshot(*await _delivery_source(db, project_id, seq))
+
+
+@router.get("/{project_id}/deliveries/{seq}/artifacts")
+async def list_delivery_artifacts(project_id: str, seq: int, db: AsyncSession = Depends(get_db)):
+    entries = await deliveries.inventory(*await _delivery_source(db, project_id, seq))
+    files = [{"path": path, "size": size} for path, (_, size) in entries.items()]
+    return JSONResponse({"files": files}, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/{project_id}/deliveries/{seq}/artifacts/file")
+async def preview_delivery_artifact(project_id: str, seq: int, path: str, db: AsyncSession = Depends(get_db)):
+    source = await _delivery_source(db, project_id, seq)
+    files = await deliveries.snapshot(*source, path=path, preview=True)
+    return JSONResponse(artifacts.preview(path, files[path]), headers={"Cache-Control": "no-store"})
 
 
 @router.get("/{project_id}/deliveries/{seq}/download")
-async def download_delivery(project_id: str, seq: int, db: AsyncSession = Depends(get_db)):
-    from fastapi.responses import Response
-    files = await _delivery_files(db, project_id, seq)
+async def download_delivery(
+    project_id: str, seq: int, path: str | None = None, db: AsyncSession = Depends(get_db),
+):
+    source = await _delivery_source(db, project_id, seq)
+    files = await deliveries.snapshot(*source, path=path)
+    if path is not None:
+        return _file_attachment(path, files[path])
     data = await asyncio.to_thread(deliveries.archive, files)
     return Response(data, media_type="application/zip", headers={
         "Content-Disposition": f'attachment; filename="project-{project_id}-delivery-{seq}.zip"',
@@ -353,8 +386,6 @@ async def download_delivery(project_id: str, seq: int, db: AsyncSession = Depend
 
 @router.get("/{project_id}/deliveries/{seq}/workspace-diff")
 async def diff_workspace(project_id: str, seq: int, db: AsyncSession = Depends(get_db)):
-    from fastapi.responses import JSONResponse
-
     before = await _delivery_files(db, project_id, seq)
     current = await _artifacts(project_id, db, "snapshot")
     changes = await asyncio.to_thread(deliveries.compare, before, current)
@@ -369,7 +400,8 @@ async def diff_delivery(
         raise HTTPException(422, "请选择更早的交付记录进行比较")
     after = await _delivery_files(db, project_id, seq)
     before = await _delivery_files(db, project_id, base_seq) if base_seq is not None else {}
-    return await asyncio.to_thread(deliveries.compare, before, after)
+    changes = await asyncio.to_thread(deliveries.compare, before, after)
+    return JSONResponse(changes, headers={"Cache-Control": "no-store"})
 
 
 @router.get("/{project_id}/preview/status")

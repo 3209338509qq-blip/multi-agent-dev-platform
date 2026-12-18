@@ -82,11 +82,12 @@ async def _git(repo: Path, *args: str, limit: int, data: bytes = b"") -> bytes:
     return bytes(output)
 
 
-async def snapshot(repo: Path, commit: str) -> dict[str, bytes]:
+async def inventory(repo: Path, commit: str) -> dict[str, tuple[bytes, int]]:
+    """Map exportable paths to blob IDs and sizes without reading blob contents."""
     if not OID.fullmatch(commit):
         raise HTTPException(409, "无效提交")
     raw = await _git(repo, "ls-tree", "-rlz", commit, limit=MAX_TREE)
-    entries = []
+    entries = {}
     total = 0
     for row in raw.split(b"\0"):
         if not row:
@@ -106,14 +107,26 @@ async def snapshot(repo: Path, commit: str) -> dict[str, bytes]:
         if (len(entries) >= artifacts.MAX_FILES or name.count("/") > 32
                 or count > artifacts.MAX_FILE_BYTES or total > artifacts.MAX_TOTAL_BYTES):
             raise HTTPException(413, "历史版本超过成果文件数量或大小限制")
-        entries.append((name, oid, count))
+        entries[name] = (oid, count)
+    return entries
 
+
+async def snapshot(repo: Path, commit: str, *, path: str | None = None, preview=False) -> dict[str, bytes]:
+    entries = await inventory(repo, commit)
+    if path is not None:
+        # Match a literal path from this commit. Never pass user paths to Git as refs or pathspecs.
+        if path not in entries:
+            raise HTTPException(404, "该交付版本中没有此文件")
+        if preview and entries[path][1] > artifacts.MAX_PREVIEW_BYTES:
+            raise HTTPException(413, "Preview exceeds 256 KiB")
+        entries = {path: entries[path]}
     if not entries:
         return {}
-    request = b"".join(oid + b"\n" for _, oid, _ in entries)
+    total = sum(size for _, size in entries.values())
+    request = b"".join(oid + b"\n" for oid, _ in entries.values())
     stream = io.BytesIO(await _git(repo, "cat-file", "--batch", data=request, limit=total + 128 * len(entries)))
     files = {}
-    for name, oid, size in entries:
+    for name, (oid, size) in entries.items():
         if stream.readline() != oid + b" blob " + str(size).encode() + b"\n":
             raise HTTPException(409, "历史版本缺少文件对象")
         files[name] = stream.read(size)

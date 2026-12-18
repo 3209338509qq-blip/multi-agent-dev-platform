@@ -56,10 +56,11 @@ async def test_list_preview_zip(client):
         assert z.read("src/你好.py").decode() == preview.json()["content"]
 
 
-@pytest.mark.parametrize("path", ["../secret", "/etc/passwd", "src/../../secret", "src\\file", ".env", ".agent/memory.json", "private.key", "a//b", "a\x00b"])
+@pytest.mark.parametrize("path", ["", "../secret", "/etc/passwd", "src/../../secret", "src\\file", ".env", ".agent/memory.json", "private.key", "a//b", "a\x00b"])
 async def test_reject_paths(client, path):
     c, url, _, _ = client
-    assert (await c.get(url + "/file", params={"path": path})).status_code == 403
+    for suffix in ["/file", "/download"]:
+        assert (await c.get(url + suffix, params={"path": path})).status_code == 403
 
 
 async def test_invalid_names_do_not_break_valid_downloads(client):
@@ -84,11 +85,13 @@ async def test_symlinks_and_special_files(client, tmp_path):
     c, url, root, _ = client
     (tmp_path / "secret").write_text("hidden")
     (root / "link").symlink_to(tmp_path / "secret")
+    (root / "hardlink").hardlink_to(tmp_path / "secret")
     (root / "folder").symlink_to(tmp_path, target_is_directory=True)
     os.mkfifo(root / "pipe")
     assert (await c.get(url)).json() == {"files": []}
-    for path in ["link", "folder/secret", "pipe"]:
-        assert (await c.get(url + "/file", params={"path": path})).status_code == 403
+    for path in ["link", "hardlink", "folder/secret", "pipe"]:
+        for suffix in ["/file", "/download"]:
+            assert (await c.get(url + suffix, params={"path": path})).status_code == 403
     assert zipfile.ZipFile(io.BytesIO((await c.get(url + "/download")).content)).namelist() == []
 
 
@@ -117,8 +120,9 @@ async def test_limits(client, monkeypatch):
     c, url, root, _ = client
     (root / "large.txt").write_bytes(b"a" * (artifacts.MAX_PREVIEW_BYTES + 1))
     assert (await c.get(url + "/file", params={"path": "large.txt"})).status_code == 413
+    assert (await c.get(url + "/download", params={"path": "large.txt"})).content == (root / "large.txt").read_bytes()
     monkeypatch.setattr(artifacts, "MAX_FILE_BYTES", 10)
-    for suffix in ["", "/download"]:
+    for suffix in ["", "/download", "/download?path=large.txt"]:
         assert (await c.get(url + suffix)).status_code == 413
     (root / "large.txt").write_text("ok")
     monkeypatch.setattr(artifacts, "MAX_TOTAL_BYTES", 1)

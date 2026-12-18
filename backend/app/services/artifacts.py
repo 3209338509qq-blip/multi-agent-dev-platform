@@ -108,20 +108,37 @@ def inventory(root):
     return files
 
 
+def preview(path: str, data: bytes) -> dict:
+    if len(data) > MAX_PREVIEW_BYTES:
+        raise HTTPException(413, "Preview exceeds 256 KiB")
+    try:
+        content = data.decode("utf-8")
+        if "\x00" in content:
+            raise ValueError()
+    except (UnicodeDecodeError, ValueError):
+        raise HTTPException(415, "Only UTF-8 text can be previewed")
+    return {"path": path, "content": content, "size": len(data)}
+
+
+def _read_file(root, path, limit):
+    if path.count("/") > 32:
+        raise HTTPException(413, "Artifact tree is too deep")
+    with open_file(root, path) as fd:
+        data = bytearray()
+        while chunk := os.read(fd, min(65536, limit + 1 - len(data))):
+            data.extend(chunk)
+            if len(data) > limit:
+                raise HTTPException(413, "Preview exceeds 256 KiB" if limit == MAX_PREVIEW_BYTES
+                                    else "Artifact file limit exceeded")
+    return bytes(data)
+
+
 def artifacts(workspace_root, project_id, workspace_path, mode, path=""):
     with project_root(workspace_root, project_id, workspace_path) as root:
         if mode == "preview":
-            with open_file(root, path) as fd:
-                data = os.read(fd, MAX_PREVIEW_BYTES + 1)
-            if len(data) > MAX_PREVIEW_BYTES:
-                raise HTTPException(413, "Preview exceeds 256 KiB")
-            try:
-                content = data.decode("utf-8")
-                if "\x00" in content:
-                    raise ValueError()
-            except (UnicodeDecodeError, ValueError):
-                raise HTTPException(415, "Only UTF-8 text can be previewed")
-            return {"path": path, "content": content, "size": len(data)}
+            return preview(path, _read_file(root, path, MAX_PREVIEW_BYTES))
+        if mode == "download":
+            return _read_file(root, path, MAX_FILE_BYTES)
         files = inventory(root)
         if mode == "list":
             return {"files": files}
@@ -137,13 +154,8 @@ def artifacts(workspace_root, project_id, workspace_path, mode, path=""):
 def _contents(root, files):
     total = 0
     for item in files:
-        with open_file(root, item["path"]) as fd:
-            data = bytearray()
-            while chunk := os.read(fd, 65536):
-                data.extend(chunk)
-                if len(data) > MAX_FILE_BYTES:
-                    raise HTTPException(413, "Artifact file limit exceeded")
+        data = _read_file(root, item["path"], MAX_FILE_BYTES)
         total += len(data)
         if total > MAX_TOTAL_BYTES:
             raise HTTPException(413, "Artifact total limit exceeded")
-        yield item["path"], bytes(data)
+        yield item["path"], data

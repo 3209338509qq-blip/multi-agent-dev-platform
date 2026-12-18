@@ -1,6 +1,7 @@
 """Real Git objects under temporary workspaces, no external repositories."""
 import io
 import zipfile
+from urllib.parse import unquote
 
 import pytest
 from httpx import AsyncClient, ASGITransport
@@ -31,6 +32,7 @@ async def history(tmp_path, monkeypatch):
         (src / "页面.html").write_text("old\n")
         (src / "remove.py").write_text("old")
         (src / "binary.bin").write_bytes(b"\x00\xff")
+        (src / "empty.txt").touch()
         (src / ".private").write_text("secret")
         (src / "alias").symlink_to(src / ".private")
         ctx = AgentContext("git", pid, AgentRole.GIT, "commit", "", workspace_path=ws)
@@ -62,7 +64,7 @@ async def test_snapshot_excludes_later_changes_private_files_and_links(history):
     assert resp.status_code == 200, resp.content
     assert resp.headers["cache-control"] == "no-store"
     with zipfile.ZipFile(io.BytesIO(resp.content)) as z:
-        assert sorted(z.namelist()) == ["src/binary.bin", "src/remove.py", "src/页面.html"]
+        assert sorted(z.namelist()) == ["src/binary.bin", "src/empty.txt", "src/remove.py", "src/页面.html"]
         assert z.read("src/页面.html") == b"old\n"
     assert (ws / "src/页面.html").read_text() == "unverified"
     response = await client.get(f"{path}/deliveries/{last}/diff?base_seq={first}")
@@ -74,6 +76,51 @@ async def test_snapshot_excludes_later_changes_private_files_and_links(history):
     assert len(rows) == 4
     assert (await client.get(f"{path}/deliveries/{last}/diff?base_seq={last}")).status_code == 422
     assert (await client.get(f"{path}/deliveries/{2**63}/download")).status_code == 422
+
+
+async def test_browse_and_download_individual_versions(history):
+    client, path, ws, (first, last) = history
+    old, new = (f"{path}/deliveries/{seq}" for seq in (first, last))
+    listing = await client.get(old + "/artifacts")
+    assert {row["path"]: row["size"] for row in listing.json()["files"]} == {
+        "src/binary.bin": 2, "src/empty.txt": 0, "src/remove.py": 3, "src/页面.html": 4,
+    }
+    (ws / "src/binary.bin").write_bytes(b"\x00\x02")
+    for url, text, binary in [
+        (old, "old\n", b"\x00\xff"),
+        (new, "new\n", b"\x00\x01"),
+        (path, "unverified", b"\x00\x02"),
+    ]:
+        files = url + "/artifacts"
+        download = (files if url == path else url) + "/download"
+        for name, content in [("src/页面.html", text), ("src/empty.txt", "")]:
+            preview = await client.get(files + "/file", params={"path": name})
+            assert preview.json() == {"path": name, "size": len(content.encode()), "content": content}
+            response = await client.get(download, params={"path": name})
+            assert response.status_code == 200 and response.content == content.encode()
+            disposition = unquote(response.headers["content-disposition"])
+            assert disposition.startswith("attachment;") and name.split("/")[-1] in disposition
+            assert response.headers["content-type"] == "application/octet-stream"
+            assert response.headers["x-content-type-options"] == "nosniff"
+            assert response.headers["cache-control"] == "no-store"
+        params = {"path": "src/binary.bin"}
+        assert (await client.get(files + "/file", params=params)).status_code == 415
+        assert (await client.get(download, params=params)).content == binary
+    assert (ws / "src/页面.html").read_text() == "unverified"
+
+
+async def test_individual_delivery_files_obey_filters_and_limits(history, monkeypatch):
+    client, path, _, (first, _) = history
+    url = f"{path}/deliveries/{first}"
+    for suffix in ["/artifacts/file", "/download"]:
+        for name in ["", "src/.private", "../secret", "src/alias", "src/added.txt", "src/extra.py"]:
+            assert (await client.get(url + suffix, params={"path": name})).status_code in {403, 404}
+    params = {"path": "src/页面.html"}
+    monkeypatch.setattr(artifacts, "MAX_PREVIEW_BYTES", 3)
+    assert (await client.get(url + "/artifacts/file", params=params)).status_code == 413
+    assert (await client.get(url + "/download", params=params)).content == b"old\n"
+    monkeypatch.setattr(artifacts, "MAX_FILE_BYTES", 3)
+    assert (await client.get(url + "/download", params=params)).status_code == 413
 
 
 async def test_git_blocks_exportable_hardlinks_before_commit(history):
@@ -88,7 +135,9 @@ async def test_git_blocks_exportable_hardlinks_before_commit(history):
 async def test_history_authorizes_only_project_completion_events(history, monkeypatch):
     client, path, ws, (first, last) = history
     other = (await client.post("/api/projects", json={"name": "other", "requirement": "test"})).json()["id"]
-    assert (await client.get(f"/api/projects/{other}/deliveries/{first}/download")).status_code == 404
+    foreign = f"/api/projects/{other}/deliveries/{first}"
+    for suffix in ["/download", "/artifacts", "/artifacts/file?path=src/remove.py", "/download?path=src/remove.py"]:
+        assert (await client.get(foreign + suffix)).status_code == 404
     assert (await client.get(f"{path}/deliveries/1/download")).status_code == 404
     monkeypatch.setattr(artifacts, "MAX_TOTAL_BYTES", 2)
     assert (await client.get(f"{path}/deliveries/{first}/download")).status_code == 413

@@ -322,28 +322,35 @@ export function connectWS(
 
 export interface Artifact { path: string; size: number }
 export interface ArtifactPreview extends Artifact { content: string }
+export interface DeliveryVersion { seq: number; run: number; commit: string }
 
-async function artifactRequest<T>(id: string, suffix = ""): Promise<T> {
-  const r = await fetch(`${BASE}/projects/${encodeURIComponent(id)}/artifacts${suffix}`);
-  if (!r.ok) {
-    const body = await r.json().catch(() => ({}));
-    throw new Error(body.detail || `请求失败 (${r.status})`);
-  }
-  return r.json();
+function artifactRoot(id: string, version?: DeliveryVersion) {
+  return "/projects/" + encodeURIComponent(id) + (version ? "/deliveries/" + version.seq : "");
 }
-export const listArtifacts = (id: string) => artifactRequest<{ files: Artifact[] }>(id);
-export const previewArtifact = (id: string, path: string) =>
-  artifactRequest<ArtifactPreview>(id, `/file?path=${encodeURIComponent(path)}`);
-export async function downloadArtifacts(id: string): Promise<void> {
-  const r = await fetch(`${BASE}/projects/${encodeURIComponent(id)}/artifacts/download`);
+
+export const listArtifacts = (id: string, version?: DeliveryVersion) =>
+  request<{ files: Artifact[] }>(artifactRoot(id, version) + "/artifacts", { cache: "no-store" });
+export const previewArtifact = (id: string, path: string, version?: DeliveryVersion) =>
+  request<ArtifactPreview>(artifactRoot(id, version) + "/artifacts/file?path=" + encodeURIComponent(path),
+    { cache: "no-store", signal: AbortSignal.timeout(35000) });
+
+export async function downloadArtifacts(id: string, version?: DeliveryVersion, path?: string): Promise<void> {
+  const root = BASE + artifactRoot(id, version) + (version ? "" : "/artifacts");
+  const query = path === undefined ? "" : "?path=" + encodeURIComponent(path);
+  const r = await fetch(root + "/download" + query, { cache: "no-store", signal: AbortSignal.timeout(60000) });
   if (!r.ok) {
     const body = await r.json().catch(() => ({}));
     throw new Error(body.detail || `下载失败 (${r.status})`);
   }
+  if (path !== undefined && r.headers.get("content-type")?.split(";")[0] !== "application/octet-stream") {
+    throw new Error("服务器没有返回单个文件，请检查后端版本。");
+  }
   const url = URL.createObjectURL(await r.blob());
   const a = document.createElement("a");
   a.href = url;
-  a.download = `project-${id}.zip`;
+  const suffix = version ? `-run-${version.run}-${version.commit.slice(0, 10)}` : "";
+  a.download = path === undefined ? `project-${id}${suffix}.zip`
+    : (version ? `run-${version.run}-` : "") + path.split("/").pop();
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }

@@ -59,7 +59,8 @@ async def setup_env(tmp_path, monkeypatch):
         _env_file=None, database_url=db_url, workspace_root=ws_root,
         max_parallel_tasks=3, agent_timeout_seconds=30, task_max_retries=1,
     )
-    return {"settings": settings, "ws_root": ws_root, "tmp_path": tmp_path}
+    yield {"settings": settings, "ws_root": ws_root, "tmp_path": tmp_path}
+    await new_engine.dispose()
 
 
 async def _create_project_with_pm(tmp_path, ws_root):

@@ -41,7 +41,8 @@ async def setup_db(tmp_path, monkeypatch):
     )
     event_bus = EventBus()
     memory = MemoryService(ws_root)
-    return {"settings": settings, "event_bus": event_bus, "memory": memory, "ws_root": ws_root, "tmp_path": tmp_path}
+    yield {"settings": settings, "event_bus": event_bus, "memory": memory, "ws_root": ws_root, "tmp_path": tmp_path}
+    await new_engine.dispose()
 
 
 async def _create_project_with_tasks(tmp_path: Path, tasks_def: list[dict], ws_root: str) -> str:

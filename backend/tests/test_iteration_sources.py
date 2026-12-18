@@ -107,6 +107,112 @@ async def test_write_rechecks_after_manifest_validation(tmp_path, monkeypatch, e
     assert target.read_text() == "late edit"
 
 
+@pytest.mark.parametrize("agent, failure", [
+    (BackendAgent, "conflict"), (FrontendAgent, "io"), (DebugAgent, "edit"),
+    (BackendAgent, "delete"), (FrontendAgent, "symlink"), (DebugAgent, "edit_new"),
+    (BackendAgent, "replace"), (FrontendAgent, "hardlink"),
+])
+async def test_failed_batch_reverts_only_its_own_writes(tmp_path, monkeypatch, agent, failure):
+    from app.agents import generated_files
+
+    base = tmp_path / "src" / ("backend" if agent is DebugAgent else agent.role.value)
+    base.mkdir(parents=True)
+    original, added, local, last = [base / name for name in ("a.py", "b.py", "c.py", "d.py")]
+    original.write_bytes(b"before\r\n")
+    original.chmod(0o750)
+    if failure not in {"symlink", "edit_new"}:
+        local.write_text("before")
+    last.write_text("before")
+    outside = tmp_path / "outside.py"
+    outside.write_text("generated")
+    write = generated_files.write_text
+    observed = []
+
+    def fail_last(root, relative, *args, **kwargs):
+        if root / relative == last:
+            observed.extend(path.read_text() for path in (original, added, local))
+            if failure == "io":
+                raise OSError("disk full")
+            if failure in {"edit", "edit_new"}:
+                local.write_text("manual")
+            elif failure == "replace":
+                # Same bytes, different file. Restoring "before" would undo a local save.
+                outside.replace(local)
+            elif failure == "hardlink":
+                (base / "linked.py").hardlink_to(local)
+            elif failure in {"delete", "symlink"}:
+                local.unlink()
+                if failure == "symlink":
+                    local.symlink_to(outside)
+            last.write_text("late edit")
+        return write(root, relative, *args, **kwargs)
+
+    monkeypatch.setattr(generated_files, "write_text", fail_last)
+    files = [{"path": path.name, "content": "generated"} for path in (original, added, local, last)]
+    payload = {"root_cause": "bug", "fixes": files} if agent is DebugAgent else {"files": files}
+    llm = FakeProvider({"text": json.dumps(payload)})
+    ctx = AgentContext("t", "p", agent.role, "修改", "", workspace_path=tmp_path)
+    result = await agent(llm).run(ctx)
+    assert observed == ["generated"] * 3
+    assert result.status == TaskStatus.FAILED and not result.retryable
+    assert last.read_text() == ("before" if failure == "io" else "late edit")
+    assert original.read_bytes() == b"before\r\n"
+    assert original.stat().st_mode & 0o777 == 0o750
+    assert not added.exists()
+    assert "d.py" in result.error
+    assert not list(base.glob(".madp-*"))
+    if failure not in {"io", "conflict"}:
+        assert "c.py" in result.error
+    if failure == "delete":
+        assert not local.exists()
+    elif failure in {"replace", "hardlink"}:
+        assert local.read_text() == "generated"
+    elif failure == "symlink":
+        assert local.is_symlink() and local.resolve() == outside
+        assert outside.read_text() == "generated"
+    else:
+        assert local.read_text() == ("manual" if failure in {"edit", "edit_new"} else "before")
+
+
+async def test_failed_publish_keeps_original_and_cleans_staging_files(tmp_path, monkeypatch):
+    base = tmp_path / "src/backend"
+    base.mkdir(parents=True)
+    target = base / "app.py"
+    target.write_text("original")
+    files = [{"path": "new.py", "content": "new"}, {"path": "app.py", "content": "changed"}]
+
+    def failed_replace(*args, **kwargs):
+        raise OSError("failed to publish")
+
+    monkeypatch.setattr(os, "replace", failed_replace)
+    ctx = AgentContext("t", "p", AgentRole.BACKEND, "修改", "", workspace_path=tmp_path)
+    result = await BackendAgent(FakeProvider({"text": json.dumps({"files": files})})).run(ctx)
+    assert result.status == TaskStatus.FAILED and not result.retryable
+    assert "app.py" in result.error
+    assert list(base.iterdir()) == [target]
+    assert target.read_text() == "original"
+
+
+@pytest.mark.parametrize("kind", ["symlink", "hardlink", "directory"])
+async def test_preflight_path_conflicts_do_not_retry(tmp_path, kind):
+    target = tmp_path / "src/backend/app.py"
+    target.parent.mkdir(parents=True)
+    outside = tmp_path / "saved.py"
+    outside.write_text("original")
+    if kind == "directory":
+        target.mkdir()
+    elif kind == "symlink":
+        target.symlink_to(outside)
+    else:
+        target.hardlink_to(outside)
+    ctx = AgentContext("t", "p", AgentRole.BACKEND, "修改", "", workspace_path=tmp_path)
+    llm = FakeProvider({"text": '{"files":[{"path":"app.py","content":"replacement"}]}'})
+    result = await BackendAgent(llm).run(ctx)
+    assert result.status == TaskStatus.FAILED and not result.retryable
+    assert "app.py" in result.error
+    assert outside.read_text() == "original"
+
+
 async def test_private_file_excluded_from_context_cannot_be_replaced(tmp_path):
     private = tmp_path / "src/backend/.fixture-secret"
     private.parent.mkdir(parents=True)

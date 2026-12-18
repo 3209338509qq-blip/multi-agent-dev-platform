@@ -6,6 +6,7 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import app.database as db_mod
+from app.config import get_settings
 from app.models import AgentRole, AgentRun, Base, Project, RunStatus, Task
 from app.main import app
 
@@ -18,9 +19,11 @@ async def setup_test_db(tmp_path, monkeypatch):
     new_factory = db_mod.async_sessionmaker(new_engine, class_=AsyncSession, expire_on_commit=False)
     monkeypatch.setattr(db_mod, "engine", new_engine)
     monkeypatch.setattr(db_mod, "async_session_factory", new_factory)
+    monkeypatch.setattr(get_settings(), "workspace_root", str(tmp_path / "workspace"))
     async with new_engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     yield
+    await new_engine.dispose()
 
 
 @pytest.mark.asyncio

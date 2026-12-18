@@ -20,7 +20,7 @@ test("delivery history downloads snapshots and compares only successful versions
   page.on("pageerror", error => errors.push(error.message));
   const delayed = Promise.withResolvers();
   const requested = [];
-  let failDiff = true, failDownload = true;
+  let failDiff = true, failDownload = true, failFile = true;
   await page.routeWebSocket(/\/ws\/projects\//, socket => {
     const send = (seq, type, commit) => socket.send(JSON.stringify({
       type, seq, ts: new Date().toISOString(), payload: { delivery: { commit } },
@@ -56,6 +56,13 @@ test("delivery history downloads snapshots and compares only successful versions
           { path: "removed.txt", status: "deleted", patch: "-old", truncated: true },
         ] });
       }
+      case "/deliveries/6/download":
+        assert.equal(url.searchParams.get("path"), "removed.txt");
+        if (failFile) {
+          failFile = false;
+          return route.fulfill({ status: 409, json: { detail: "旧版本文件不可用" } });
+        }
+        return route.fulfill({ contentType: "application/octet-stream", body: "restored" });
       case "/deliveries/10/download":
         if (failDownload) {
           failDownload = false;
@@ -85,6 +92,30 @@ test("delivery history downloads snapshots and compares only successful versions
   await row.getByText(/二进制文件/).waitFor();
   await row.getByText(/差异超出/).waitFor();
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  const matches = row.locator(".delivery-changes details");
+  await click("删除 1");
+  assert.equal(await matches.count(), 1);
+  assert.match(await matches.textContent(), /removed.txt/);
+  assert.equal(await matches.getByRole("button", { name: "下载第 5 次文件" }).count(), 0);
+  await click("新增 1");
+  assert.equal(await matches.count(), 1);
+  assert.match(await matches.textContent(), /new.bin/);
+  const search = row.getByRole("searchbox", { name: "筛选变更路径" });
+  await search.fill("REMOVED");
+  await row.getByText(/无匹配文件/).waitFor();
+  await click("清空筛选");
+  assert.equal(await matches.count(), 3);
+  await search.fill("  REMOVED ");
+  assert.equal(await matches.count(), 1);
+  await matches.locator("summary").click();
+  await click("下载第 3 次文件");
+  await matches.getByRole("alert").filter({ hasText: "旧版本文件不可用" }).waitFor();
+  const pendingFile = page.waitForEvent("download");
+  await click("下载第 3 次文件");
+  const oldFile = await pendingFile;
+  assert.equal(oldFile.suggestedFilename(), "run-3-removed.txt");
+  assert.equal(await readFile(await oldFile.path(), "utf8"), "restored");
+  assert.equal(await matches.getByRole("alert").count(), 0);
   const pending = page.waitForRequest(r => r.url().endsWith("diff?base_seq=2"));
   await select.selectOption("2");
   await pending;
