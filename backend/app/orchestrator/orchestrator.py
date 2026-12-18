@@ -312,6 +312,7 @@ class Orchestrator:
             type=AGENT_COMPLETED if result.status == TaskStatus.SUCCESS else AGENT_FAILED,
             project_id=self._project_id, task_id=task_id, run_id=run_id,
             payload={"role": role.value, "status": result.status.value, "duration_ms": duration_ms,
+                     "total_tokens": result.total_tokens,
                      "prompt_tokens": result.prompt_tokens, "completion_tokens": result.completion_tokens,
                      "run_tokens": self._budget.used, "token_budget": self._budget.limit},
         ))
@@ -344,9 +345,11 @@ class Orchestrator:
             result.prompt_tokens = usage.prompt_tokens
             result.completion_tokens = usage.completion_tokens
             result.model = usage.model
+            result.total_tokens = usage.total_tokens
         else:
             # Custom providers may return usage directly without calling record_usage.
-            self._budget.used += max(0, result.prompt_tokens) + max(0, result.completion_tokens)
+            result.total_tokens = max(result.total_tokens, max(0, result.prompt_tokens) + max(0, result.completion_tokens))
+            self._budget.used += result.total_tokens
         if usage.permanent_failure:
             result.retryable = False
         return result, run_status
@@ -562,7 +565,7 @@ class Orchestrator:
                 "role": AgentRole.DEBUG.value, "debug_round": debug_round, "duration_ms": duration_ms,
                 "prompt_tokens": debug_result.prompt_tokens, "completion_tokens": debug_result.completion_tokens,
                 "run_tokens": self._budget.used, "token_budget": self._budget.limit,
-                "error": debug_result.error,
+                "error": debug_result.error, "total_tokens": debug_result.total_tokens,
                 "fixes_applied": (debug_result.output_data or {}).get("fixes_applied", []),
             },
         ))

@@ -12,6 +12,7 @@ from app.agents import registry as registry_module
 from app.agents.backend import BackendAgent
 from app.agents.frontend import FrontendAgent
 from app.agents.pm import PMAgent
+from app.agents.git import GitAgent
 from app.agents.test_agent import TestAgent
 from app.llm.fake import FakeProvider
 from app.main import app
@@ -83,7 +84,12 @@ class CheckedBackend(BackendAgent):
 class CheckedFrontend(FrontendAgent):
     async def run(self, ctx):
         check_handoff(ctx, "architect", architecture)
-        return await super().run(ctx)
+        result = await super().run(ctx)
+        if ctx.config.get("iterations") and result.status == TaskStatus.SUCCESS:
+            (Path(ctx.workspace_path) / "src/frontend/index.html").write_text(
+                "<p>验收前端 · 新增筛选</p>\n", encoding="utf-8"
+            )
+        return result
 
 
 registry = AgentRegistry()
@@ -100,7 +106,7 @@ registry.register(CheckedFrontend(response({"files": [
 ]})))
 registry.register(TestAgent())
 registry.register(ScriptedAgent(AgentRole.REVIEW))
-registry.register(ScriptedAgent(AgentRole.GIT))
+registry.register(GitAgent())
 registry_module._registry = registry
 
 

@@ -351,7 +351,7 @@ export default function ProjectDetail({ projectId, onBack }: { projectId: string
           </label>
           <p className={repoPrivate ? "subtle" : "error-note"}>
             {repoPrivate ? "将创建私有仓库。" : "将创建公开仓库，所有人都能访问代码。"}
-            仅发布当前成果快照，不包含历史提交。请先下载 ZIP 检查内容，确认没有凭据或个人数据。
+            优先发布最近一次成功交付的 Git 版本，不包含历史提交。未记录版本的旧项目使用工作区文件。请先下载对应 ZIP，检查是否含凭据或个人数据。
           </p>
           <div className="actions">
             <button type="submit" disabled={pendingAction !== null} className="button primary">
@@ -437,7 +437,7 @@ export default function ProjectDetail({ projectId, onBack }: { projectId: string
                             {taskRuns.map((run, idx) => (
                               <span key={run.id} className="run-chip">
                                 #{idx + 1} {run.agent_role.toUpperCase()} · {run.status} · {formatMs(run.duration_ms)}
-                                {(run.prompt_tokens + run.completion_tokens) > 0 && ` · ${(run.prompt_tokens + run.completion_tokens)} tok`}
+                                {(run.total_tokens ?? run.prompt_tokens + run.completion_tokens) > 0 && ` · ${(run.total_tokens ?? run.prompt_tokens + run.completion_tokens)} tok`}
                               </span>
                             ))}
                           </div>

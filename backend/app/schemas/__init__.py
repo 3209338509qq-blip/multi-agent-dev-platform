@@ -96,6 +96,7 @@ class AgentRunOut(BaseModel):
     model: str | None
     prompt_tokens: int
     completion_tokens: int
+    total_tokens: int = 0
     duration_ms: int
     error: str | None
     started_at: datetime

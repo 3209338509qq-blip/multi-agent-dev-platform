@@ -552,3 +552,25 @@ async def test_symlink_project_parent_blocks_preview_and_cleanup(client, tmp_pat
     assert (await client.get(path + "/preview/status")).status_code == 404
     assert (await client.delete(path)).status_code == 200
     assert (moved / ws.name).exists()
+
+
+async def test_provider_total_only_usage_is_consistent_across_views(client, isolated_project_db):
+    from app.llm.fake import FakeProvider
+
+    class BilledPM(BaseAgent):
+        role = AgentRole.PM
+
+        async def run(self, ctx):
+            llm = FakeProvider({"total_tokens": 123, "prompt_tokens": 0, "completion_tokens": 0})
+            await llm.generate([], max_tokens=3)
+            return AgentResult(status=TaskStatus.SUCCESS)
+
+    isolated_project_db.register(BilledPM())
+    path = await project_path(client)
+    assert (await client.post(path + "/run")).status_code == 200
+    await wait_for_status(client, path, "completed")
+    stats = (await client.get(path + "/metrics")).json()
+    assert stats["total_tokens"] == stats["runs"][0]["total_tokens"] == 123
+    assert stats["total_prompt_tokens"] == stats["total_completion_tokens"] == 0
+    assert (await client.get(path + "/runs")).json()["items"][0]["total_tokens"] == 123
+    assert (await client.get(path + "/events")).json()[-1]["payload"]["run_tokens"] == 123

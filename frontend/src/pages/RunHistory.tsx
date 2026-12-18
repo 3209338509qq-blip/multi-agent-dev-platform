@@ -67,7 +67,9 @@ export default function RunHistory({ projectId, tasks, initialTask, revision }: 
             <small>{run.agent_role} · {new Date(run.started_at).toLocaleString("zh-CN")}</small>
           </div>
           <div>{run.model || "未记录模型"}
-            <small>输入 {run.prompt_tokens.toLocaleString()} · 输出 {run.completion_tokens.toLocaleString()} Token</small>
+            <small>{run.total_tokens && run.total_tokens > run.prompt_tokens + run.completion_tokens
+              ? `共 ${run.total_tokens.toLocaleString()} Token · 服务商未提供完整明细`
+              : `输入 ${run.prompt_tokens.toLocaleString()} · 输出 ${run.completion_tokens.toLocaleString()} Token`}</small>
           </div>
           <span className="mono">{run.status === "running" ? "—" :
             run.duration_ms < 1000 ? run.duration_ms + " ms" : (run.duration_ms / 1000).toFixed(1) + " s"}</span>

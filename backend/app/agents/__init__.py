@@ -42,6 +42,7 @@ class AgentResult:
     duration_ms: int = 0
     model: str | None = None
     retryable: bool = True
+    total_tokens: int = 0
 
 
 class BaseAgent(abc.ABC):

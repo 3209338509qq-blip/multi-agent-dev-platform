@@ -304,6 +304,19 @@ test("integrated demo with FastAPI, SQLite, Vite and Chromium", { timeout: 90000
     await deliveries.getByText("第 2 次运行 · 迭代 #1").waitFor();
     await deliveries.getByText("保留已有页面并增加筛选").waitFor();
     assert.equal(await deliveries.getByText("测试通过 1 / 1", { exact: true }).count(), 2);
+    const versions = deliveries.getByRole("article");
+    await versions.first().getByRole("button", { name: "对比版本" }).click();
+    await versions.first().getByText("共 1 个变更文件", { exact: false }).waitFor();
+    await versions.first().locator(".delivery-changes summary").click();
+    await versions.first().getByText("+<p>验收前端 · 新增筛选</p>", { exact: true }).waitFor();
+    const download = page.waitForEvent("download");
+    await versions.last().getByRole("button", { name: "下载此版本 ZIP" }).click();
+    const oldZip = join(state, "first-delivery.zip");
+    await (await download).saveAs(oldZip);
+    assert.equal(execFileSync(python, ["-c",
+      "import sys,zipfile; print(zipfile.ZipFile(sys.argv[1]).read('src/frontend/index.html').decode().strip())",
+      oldZip], { encoding: "utf8" }).trim(), "<p>验收前端</p>");
+    await evidence(page, "06-version-diff.png");
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   });
 

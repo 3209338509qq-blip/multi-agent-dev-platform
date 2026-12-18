@@ -26,35 +26,25 @@
 - 运行中也可读取，显示当前磁盘内容；并非一致性快照或质量验收结果。并发改写/删除可能使本次请求失败，用户可刷新重试。
 - 沿用平台现有访问控制；本次未新增用户认证与项目所有权系统。过滤不等于完整密钥识别：普通源码内的秘密仍可能随成果导出。
 
+## 历史版本
+
+「成果文件」读取当前工作区。「交付记录」按本地 Git 提交读取文件。即使下一轮迭代失败，也可以下载之前成功交付的版本。下载和对比都不会切换分支或覆盖当前文件。
+
+- `GET /api/projects/{id}/deliveries/{seq}/download` 下载指定交付的 ZIP。
+- `GET /api/projects/{id}/deliveries/{seq}/diff?base_seq={earlier}` 返回新增、删除和修改的文件。省略基准时视为空目录。
+- 编号取自同一项目的 `project_completed` 事件序号，不能填运行次数或任意 Git 引用。找不到记录返回 404，提交缺失或不可读返回 409。
+- 历史版本沿用成果路径过滤和文件数量、大小限制，跳过符号链接和子模块。Git 不保存硬链接信息，新交付会在暂存前检查可导出文件的硬链接。旧提交的来源仍需自行核对。
+- 二进制文件只显示变更状态。任一版本超过 256 KiB、双方行数乘积超过 400 万或对比总额度用完时跳过正文。每个文件最多展示 65,536 个差异字符，每次请求累计最多 524,288 个字符。完整内容可从对应 ZIP 获取。
+
 ## GitHub 发布
 
-`POST /api/projects/{id}/publish-github` 仅接受已交付的项目。发布流程重新读取同一套成果文件，在临时仓库创建单次提交，使用本机已登录的 GitHub CLI 推送。不会使用项目工作区的 Git 历史。发布时该项目无法同时迭代或删除。普通源码中的敏感信息仍需人工检查。
+`POST /api/projects/{id}/publish-github` 仅接受当前状态为已交付的项目。发布读取最近成功交付对应的提交，之后手动修改的文件不会随之上传。只有缺少交付数据的旧项目才读取当前工作区。已有交付数据但提交丢失时，发布会停止。
 
-## 修改文件
+平台在临时仓库创建单次提交，使用本机已登录的 GitHub CLI 推送，不上传工作区 Git 历史。发布期间该项目无法同时迭代或删除。发布前请检查对应 ZIP 中是否有凭据或个人数据。
 
-- `backend/app/api/projects.py`：三个 GET 路由、项目查找、线程池调用。
-- `backend/app/services/artifacts.py`：统一路径约束、过滤、文件读取和 ZIP。
-- `backend/tests/test_artifacts.py`：真实 SQLite/HTTP/文件系统集成测试。
-- `frontend/src/api.ts`：成果类型、错误处理、预览与 Blob 下载。
-- `frontend/src/pages/ProjectArtifacts.tsx`：成果列表、刷新、预览、下载及状态。
-- `frontend/src/pages/ProjectDetail.tsx`：面板入口。
-- `frontend/vite.config.ts`：修正开发代理路径。
-- `docs/project-artifacts.md`：接口、验证与范围说明。
+## 相关代码
 
-## 验收
-
-```bash
-cd backend
-uv sync --frozen
-.venv/bin/python -m pytest -q tests/test_artifacts.py
-.venv/bin/python -m pytest -q
-cd ../frontend
-npm ci
-npm run build
-cd ..
-git diff --check
-```
-
-自动测试覆盖中文文件名、文本内容、二进制预览拒绝、ZIP 内容与附件头、空目录、文件/项目不存在、非法路径、DB 路径篡改、符号链接目录和文件、FIFO、过滤一致性以及大小/数量限制。全套测试不调用真实模型；模型连通性测试在缺少原环境时跳过。
-
-手动联调：在 backend 运行 `.venv/bin/uvicorn app.main:app --port 8000`，frontend 运行 `npm run dev`；创建项目，在返回的 workspace_path 内加入 `src/demo.py`，打开详情，刷新列表，点击文件并下载 ZIP。检查中文内容及目录结构；加入二进制文件确认预览报错；不要使用真实密钥作测试数据。
+- `backend/app/api/projects.py` 提供成果、历史版本和发布接口。
+- `backend/app/services/artifacts.py` 负责路径过滤、工作区读取和打包，`deliveries.py` 读取交付提交并计算差异。
+- `backend/tests/test_artifacts.py` 和 `test_deliveries.py` 覆盖工作区和真实 Git 仓库。
+- `frontend/src/pages/ProjectArtifacts.tsx` 和 `DeliveryHistory.tsx` 分别展示当前成果和历史交付。

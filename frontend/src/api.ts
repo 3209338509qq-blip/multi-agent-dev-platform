@@ -108,6 +108,7 @@ export interface AgentRun {
   model: string | null;
   prompt_tokens: number;
   completion_tokens: number;
+  total_tokens?: number;
   duration_ms: number;
   error: string | null;
   started_at: string;

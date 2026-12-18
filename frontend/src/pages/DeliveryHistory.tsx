@@ -1,3 +1,5 @@
+import { useEffect, useState } from "react";
+import "./DeliveryHistory.css";
 import type { Event, Project } from "../api";
 import { projectStatus } from "../status";
 
@@ -25,8 +27,141 @@ function records(events: Event[]) {
   return rows.reverse();
 }
 
+type Version = { seq: number; run: number; commit: string };
+type Change = {
+  path: string;
+  status: "added" | "deleted" | "modified";
+  patch: string | null;
+  binary: boolean;
+  truncated: boolean;
+};
+const changes = { added: "新增", deleted: "删除", modified: "修改" };
+
+async function request(url: string, signal: AbortSignal) {
+  const response = await fetch(url, { signal, cache: "no-store" });
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    throw new Error(typeof body?.detail === "string" ? body.detail : `请求失败 (${response.status})`);
+  }
+  return response;
+}
+
+function errorMessage(error: unknown) {
+  if (error instanceof DOMException && error.name === "TimeoutError") return "请求超时，请重试。";
+  return error instanceof Error ? error.message : "请检查网络后重试。";
+}
+
+function FileChange({ file }: { file: Change }) {
+  const [open, setOpen] = useState(false);
+  return <details onToggle={e => setOpen(e.currentTarget.open)}>
+    <summary><b data-kind={file.status}>{changes[file.status]}</b><code>{file.path}</code></summary>
+    {open && <>
+      {file.binary ? <p>二进制文件，请下载版本后查看。</p> :
+        file.patch ? <pre>{file.patch.split("\n").map((line, i) => {
+          const kind = line.startsWith("@@") ? "modified" : line.startsWith("+") ? "added" :
+            line.startsWith("-") ? "deleted" : undefined;
+          return <span key={i} data-kind={kind}>{line}</span>;
+        })}</pre> : !file.truncated && <p>没有可显示的文本差异。</p>}
+      {file.truncated && <p>差异超出预览限制，请下载 ZIP 查看完整文件。</p>}
+    </>}
+  </details>;
+}
+
+function Comparison({ url }: { url: string }) {
+  const [files, setFiles] = useState<Change[]>();
+  const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30000)]);
+    async function load() {
+      try {
+        const data = await (await request(url, signal)).json();
+        if (!Array.isArray(data.files)) throw new Error("缺少变更清单");
+        if (!controller.signal.aborted) setFiles(data.files);
+      } catch (err) {
+        if (!controller.signal.aborted) setError(errorMessage(err));
+      }
+    }
+    const start = window.setTimeout(load, 0);
+    return () => { window.clearTimeout(start); controller.abort(); };
+  }, [url, attempt]);
+  if (error) return <div role="alert" className="task-error">对比失败。{error}{" "}
+    <button type="button" className="button compact" onClick={() => { setError(""); setAttempt(n => n + 1); }}>重试对比</button>
+  </div>;
+  if (!files) return <p role="status">正在读取变更…</p>;
+  if (!files.length) return <p role="status">两个版本的文件内容相同。</p>;
+  return <>
+    <div className="delivery-summary" role="status">
+      共 {files.length} 个变更文件
+      {Object.entries(changes).map(([key, value]) =>
+        <span key={key}>{value} {files.filter(f => f.status === key).length}</span>)}
+    </div>
+    <div className="delivery-changes">
+      {files.map(file => <FileChange key={file.path} file={file} />)}
+    </div>
+  </>;
+}
+
+function VersionTools({ projectId, version, previous }: {
+  projectId: string; version: Version; previous: Version[];
+}) {
+  const [base, setBase] = useState<string>();
+  const [expanded, setExpanded] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const root = `/api/projects/${encodeURIComponent(projectId)}/deliveries/${version.seq}`;
+  const selected = base ?? String(previous[0]?.seq ?? "");
+  const url = root + "/diff" + (selected ? "?base_seq=" + selected : "");
+  async function download() {
+    setBusy(true);
+    setError("");
+    try {
+      const response = await request(root + "/download", AbortSignal.timeout(60000));
+      const href = URL.createObjectURL(await response.blob());
+      const link = document.createElement("a");
+      link.href = href;
+      link.download = `project-${projectId}-run-${version.run}-${version.commit.slice(0, 10)}.zip`;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(href), 1000);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <div className="delivery-tools">
+    <div className="delivery-controls">
+      <button type="button" className="button compact" aria-expanded={expanded}
+        onClick={() => setExpanded(!expanded)}>{expanded ? "收起对比" : "对比版本"}</button>
+      <button type="button" className="button compact" disabled={busy} onClick={download}>
+        {busy ? "正在打包…" : "下载此版本 ZIP"}
+      </button>
+    </div>
+    {error && <p role="alert" className="task-error">版本下载失败。{error}</p>}
+    {expanded && <div className="delivery-compare">
+      <label className="delivery-bases">对比基准
+        <select value={selected} onChange={event => setBase(event.target.value)}>
+          {previous.map(item => <option key={item.seq} value={item.seq}>
+            第 {item.run} 次运行 · {item.commit.slice(0, 10)}
+          </option>)}
+          <option value="">空版本（显示全部文件）</option>
+        </select>
+        <span>→ 第 {version.run} 次运行</span>
+      </label>
+      <Comparison key={url} url={url} />
+    </div>}
+  </div>;
+}
+
 export default function DeliveryHistory({ events, project }: { events: Event[]; project: Project }) {
   const rows = records(events);
+  const versions = rows.flatMap(({ end }, i) => {
+    const commit = (end?.payload?.delivery as Evidence | undefined)?.commit;
+    return end?.type === "project_completed" && typeof commit === "string" &&
+      /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(commit)
+      ? [{ seq: end.seq, run: rows.length - i, commit }] : [];
+  });
   const iterations = Array.isArray(project.config.iterations) ? project.config.iterations : [];
   return <section className="panel deliveries" aria-label="交付记录">
     <div className="section-head"><h2>交付记录</h2><span className="subtle">按运行时间倒序</span></div>
@@ -34,6 +169,7 @@ export default function DeliveryHistory({ events, project }: { events: Event[]; 
     {rows.map(({ start, end }, index) => {
       const data = end?.payload;
       const summary = data?.delivery as Evidence | undefined;
+      const version = versions.find(v => v.seq === end?.seq);
       const test = summary?.tests;
       const status = end ? end.type.slice("project_".length) : project.status;
       const round = summary?.iteration;
@@ -58,8 +194,10 @@ export default function DeliveryHistory({ events, project }: { events: Event[]; 
           {test?.sandbox === "docker" && <span>Docker</span>}
           {summary?.verdict === "APPROVE" && <span>审查通过</span>}
           {summary?.verdict === "REQUEST_CHANGES" && <span>审查要求修改</span>}
-          {summary?.commit && <code title={summary.commit}>Git {summary.commit.slice(0, 10)}</code>}
+          {version && <code title={version.commit}>Git {version.commit.slice(0, 10)}</code>}
         </div>
+        {version && <VersionTools projectId={project.id} version={version}
+          previous={versions.filter(v => v.seq < version.seq)} />}
         {paths.length > 0 && <details className="task-diagnostic">
           <summary>查看变更文件（{paths.length}）</summary><pre>{paths.join("\n")}</pre>
         </details>}

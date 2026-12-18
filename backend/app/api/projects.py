@@ -25,6 +25,7 @@ from app.schemas import (
 from app.services.event_bus import EventBus, Event as BusEvent, EventCommitError, read_project_events
 from app.services.event_types import PROJECT_CANCELLED, PROJECT_CREATED, PROJECT_FAILED, TASK_CANCELLED
 from app.services.memory import MemoryService
+from app.services import deliveries
 from app.orchestrator import Orchestrator
 from app.skills import validate_skill_ids
 
@@ -169,6 +170,28 @@ async def list_tasks(project_id: str, db: AsyncSession = Depends(get_db)):
     return out
 
 
+async def _with_usage(db: AsyncSession, project_id: str, runs, *, page=False) -> list[AgentRunOut]:
+    """Use the provider's billed total, even when input/output were not broken down."""
+    from app.models import Event
+    from app.services.event_types import AGENT_COMPLETED, AGENT_FAILED
+
+    if not runs:
+        return []
+    query = select(Event.run_id, Event.payload["total_tokens"].as_integer()).where(
+        Event.project_id == project_id, Event.type.in_((AGENT_COMPLETED, AGENT_FAILED)),
+    )
+    if page:
+        query = query.where(Event.run_id.in_([run.id for run in runs]))
+    totals = dict((await db.execute(query)).all())
+    result = []
+    for run in runs:
+        item = AgentRunOut.model_validate(run)
+        total = totals.get(run.id)
+        item.total_tokens = max(item.prompt_tokens + item.completion_tokens, total if isinstance(total, int) else 0)
+        result.append(item)
+    return result
+
+
 @router.get("/{project_id}/runs", response_model=AgentRunPage)
 async def list_runs(
     project_id: str,
@@ -189,7 +212,7 @@ async def list_runs(
         .order_by(AgentRun.started_at.desc(), AgentRun.id.desc())
         .offset(offset).limit(limit)
     )
-    return {"total": total, "items": items.all()}
+    return {"total": total, "items": await _with_usage(db, project_id, items.all(), page=True)}
 
 
 @router.get("/{project_id}/events", response_model=list[EventOut])
@@ -206,7 +229,7 @@ async def get_project_metrics(project_id: str, db: AsyncSession = Depends(get_db
     result = await db.execute(
         select(AgentRun).where(AgentRun.project_id == project_id).order_by(AgentRun.started_at)
     )
-    runs = list(result.scalars().all())
+    runs = await _with_usage(db, project_id, result.scalars().all())
     prompt_tokens = sum(r.prompt_tokens or 0 for r in runs)
     completion_tokens = sum(r.completion_tokens or 0 for r in runs)
     duration_ms = sum(r.duration_ms or 0 for r in runs)
@@ -215,24 +238,9 @@ async def get_project_metrics(project_id: str, db: AsyncSession = Depends(get_db
         total_runs=len(runs),
         total_prompt_tokens=prompt_tokens,
         total_completion_tokens=completion_tokens,
-        total_tokens=prompt_tokens + completion_tokens,
+        total_tokens=sum(run.total_tokens for run in runs),
         total_duration_ms=duration_ms,
-        runs=[
-            AgentRunOut(
-                id=r.id,
-                task_id=r.task_id,
-                agent_role=r.agent_role,
-                status=r.status.value if hasattr(r.status, "value") else str(r.status),
-                model=r.model,
-                prompt_tokens=r.prompt_tokens or 0,
-                completion_tokens=r.completion_tokens or 0,
-                duration_ms=r.duration_ms or 0,
-                error=r.error,
-                started_at=r.started_at,
-                finished_at=r.finished_at,
-            )
-            for r in runs
-        ],
+        runs=runs,
     )
 
 
@@ -322,6 +330,36 @@ def _resolve_project_workspace(project: Project) -> Path:
             or target.resolve() != base / relative):
         raise HTTPException(404, "项目工作区不存在")
     return target
+
+
+async def _delivery_files(db: AsyncSession, project_id: str, seq: int) -> dict[str, bytes]:
+    project = await db.get(Project, project_id)
+    if not project:
+        raise HTTPException(404, "项目不存在")
+    commit = await deliveries.delivery_commit(db, project_id, seq)
+    return await deliveries.snapshot(_resolve_project_workspace(project), commit)
+
+
+@router.get("/{project_id}/deliveries/{seq}/download")
+async def download_delivery(project_id: str, seq: int, db: AsyncSession = Depends(get_db)):
+    from fastapi.responses import Response
+    files = await _delivery_files(db, project_id, seq)
+    data = await asyncio.to_thread(deliveries.archive, files)
+    return Response(data, media_type="application/zip", headers={
+        "Content-Disposition": f'attachment; filename="project-{project_id}-delivery-{seq}.zip"',
+        "Cache-Control": "no-store",
+    })
+
+
+@router.get("/{project_id}/deliveries/{seq}/diff")
+async def diff_delivery(
+    project_id: str, seq: int, base_seq: int | None = None, db: AsyncSession = Depends(get_db),
+):
+    if base_seq is not None and base_seq >= seq:
+        raise HTTPException(422, "请选择更早的交付记录进行比较")
+    after = await _delivery_files(db, project_id, seq)
+    before = await _delivery_files(db, project_id, base_seq) if base_seq is not None else {}
+    return await asyncio.to_thread(deliveries.compare, before, after)
 
 
 @router.get("/{project_id}/preview/status")
@@ -534,7 +572,12 @@ async def publish_project_to_github(
     gh = which("gh")
     if not gh:
         raise HTTPException(503, "请先安装 GitHub CLI 并执行 gh auth login")
-    data = await _artifacts(project_id, db, "zip")
+    commit = await deliveries.delivery_commit(db, project_id, None)
+    if commit:
+        files = await deliveries.snapshot(_resolve_project_workspace(project), commit)
+        data = await asyncio.to_thread(deliveries.archive, files)
+    else:
+        data = await _artifacts(project_id, db, "zip")
     repo_url = await publish_snapshot(gh, data, body)
     cfg = dict(project.config or {})
     if repo_url:

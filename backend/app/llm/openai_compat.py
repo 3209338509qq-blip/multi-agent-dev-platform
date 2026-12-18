@@ -3,8 +3,11 @@
 Covers: DeepSeek / MiMo / Qwen / OpenAI / SiliconFlow /chat/completions.
 """
 from __future__ import annotations
-import json, logging, re, time
-from typing import Any
+import json
+import logging
+import re
+import time
+from typing import Any, NoReturn
 
 import httpx
 from tenacity import (
@@ -19,7 +22,13 @@ from app.llm import (
 from app.llm.usage import check_budget, mark_permanent_failure, record_usage
 
 
+class _PermanentHTTPError(httpx.HTTPStatusError):
+    """Some providers return 429 for exhausted credit, which backoff cannot fix."""
+
+
 def _is_retryable(exc: BaseException) -> bool:
+    if isinstance(exc, _PermanentHTTPError):
+        return False
     if isinstance(exc, httpx.HTTPStatusError):
         return exc.response.status_code in (408, 429) or exc.response.status_code >= 500
     return isinstance(exc, httpx.TransportError)
@@ -27,6 +36,101 @@ def _is_retryable(exc: BaseException) -> bool:
 
 logger = logging.getLogger("madp.llm.openai_compat")
 DEEPSEEK_JSON_RETRY_TOKEN_LIMIT = 32768
+
+
+def _reject(message: str) -> NoReturn:
+    mark_permanent_failure()
+    raise SchemaValidationError(message)
+
+
+def _tokens(value: Any) -> int:
+    if isinstance(value, str) and value.isascii() and value.isdecimal() and len(value) <= 10:
+        value = int(value)
+    return value if type(value) is int and 0 <= value <= 2_147_483_647 else 0
+
+
+def _read_response(resp: httpx.Response, requested_model: str, api_key: str) -> LLMResponse:
+    """Account for each billed reply before inspecting choices or retrying."""
+    try:
+        data = resp.json()
+    except (ValueError, RecursionError):
+        data = None
+    body = data if isinstance(data, dict) else {}
+    usage = body.get("usage")
+    usage = usage if isinstance(usage, dict) else {}
+    prompt = _tokens(usage.get("prompt_tokens", usage.get("input_tokens")))
+    completion = _tokens(usage.get("completion_tokens", usage.get("output_tokens")))
+    model = body.get("model")
+    if (not isinstance(model, str) or not model.strip() or len(model) > 128
+            or not model.isprintable() or (api_key and api_key in model)):
+        model = requested_model[:128]
+    response = LLMResponse(
+        text="", model=model, prompt_tokens=prompt, completion_tokens=completion,
+        total_tokens=max(_tokens(usage.get("total_tokens")), prompt + completion), raw=body,
+    )
+    status = resp.status_code
+    if usage or 200 <= status < 300:
+        record_usage(response)
+
+    error = body.get("error")
+    codes = [error.get("code"), error.get("type")] if isinstance(error, dict) else []
+    exhausted = any(c in ("insufficient_quota", "insufficient_balance", "billing_hard_limit_reached")
+                    for c in codes)
+    if not 200 <= status < 300:
+        permanent = exhausted or (status < 500 and status not in (408, 429))
+        if permanent:
+            mark_permanent_failure()
+        hint = {
+            400: "请检查模型名称及请求参数", 401: "请检查 API Key", 403: "请检查模型访问权限",
+            404: "请检查接口地址及模型名称", 429: "请求过于频繁，请稍后重试",
+        }.get(status, "请检查接口地址或服务状态")
+        if exhausted:
+            hint = "模型服务额度不足，请检查余额及配额"
+        error_type = _PermanentHTTPError if permanent else httpx.HTTPStatusError
+        raise error_type(f"模型接口返回 HTTP {status}，{hint}", request=resp.request, response=resp)
+    if not isinstance(data, dict):
+        _reject("模型接口未返回 JSON 对象，请检查 Base URL 和 Chat Completions 兼容性。")
+    if exhausted:
+        _reject("模型服务额度不足，请检查余额及配额。")
+    if error:
+        if any(c in ("rate_limit_exceeded", "server_error", "overloaded_error") for c in codes):
+            raise SchemaValidationError("模型服务繁忙，请稍后重试。")
+        _reject("模型接口返回错误，请检查密钥、模型名称和请求参数。")
+    choices = body.get("choices")
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        _reject("模型响应缺少有效的 choices，请检查 Chat Completions 兼容性。")
+    choice = choices[0]
+    reason = choice.get("finish_reason")
+    if reason in ("content_filter", "safety", "refusal"):
+        _reject("模型拒绝生成或触发内容过滤，请检查需求。")
+    if reason in ("tool_calls", "function_call"):
+        _reject("模型要求工具调用，请改用支持直接文本输出的模型。")
+    response.finish_reason = "length" if reason == "max_tokens" else reason
+    message = choice.get("message")
+    if not isinstance(message, dict):
+        _reject("模型响应缺少有效的 choices[0].message，请检查接口格式。")
+    if message.get("tool_calls") or message.get("function_call"):
+        _reject("模型要求工具调用，请改用支持直接文本输出的模型。")
+    if message.get("refusal"):
+        _reject("模型拒绝生成，请检查需求。")
+    if "content" not in message and not message.get("reasoning_content") and response.finish_reason != "length":
+        _reject("模型响应缺少 choices[0].message.content，请检查接口格式。")
+    content = message.get("content")
+    if isinstance(content, list):
+        parts = []
+        for block in content:
+            if isinstance(block, dict) and block.get("type") == "refusal":
+                _reject("模型拒绝生成，请检查需求。")
+            if isinstance(block, dict) and block.get("type") in ("text", "output_text"):
+                if not isinstance(block.get("text"), str):
+                    _reject("模型响应中的文本块缺少有效的 text 字段。")
+                parts.append(block["text"])
+        content = "".join(parts)
+    if content is not None and not isinstance(content, str):
+        _reject("模型响应的 content 应为文本或文本块列表。")
+    # Never promote private reasoning to answer text.
+    response.text = content or ""
+    return response
 
 
 class OpenAICompatProvider(LLMProvider):
@@ -78,26 +182,16 @@ class OpenAICompatProvider(LLMProvider):
         ):
             with attempt:
                 check_budget()
-                resp = await client.post("/chat/completions", json=payload, timeout=httpx.Timeout(req_timeout))
-                if resp.status_code >= 400:
-                    if resp.status_code < 500 and resp.status_code not in (408, 429):
-                        mark_permanent_failure()
-                    resp.raise_for_status()
-        data = resp.json()
-        choice = data["choices"][0]
-        msg = choice["message"]
-        usage = data.get("usage") or {}
+                try:
+                    resp = await client.post("/chat/completions", json=payload, timeout=httpx.Timeout(req_timeout))
+                except httpx.TimeoutException:
+                    raise httpx.TimeoutException("模型请求超时，请稍后重试。") from None
+                except httpx.TransportError:
+                    raise httpx.TransportError("模型请求失败，请检查网络和接口地址。") from None
+                response = _read_response(resp, payload["model"], self._api_key)
         duration_ms = int((time.monotonic() - t0) * 1000)
-        logger.info("LLM %s: %dms, prompt=%d, completion=%d", payload["model"], duration_ms, usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0))
-        # MiMo 等推理模型：thinking 在 reasoning_content，answer 在 content
-        # 当 content 为空时保留空字符串（不 fallback 到 reasoning），由调用方决定
-        response = LLMResponse(
-            text=msg.get("content") or "", model=data.get("model", payload["model"]),
-            prompt_tokens=usage.get("prompt_tokens", 0), completion_tokens=usage.get("completion_tokens", 0),
-            total_tokens=usage.get("total_tokens", 0), finish_reason=choice.get("finish_reason"), raw=data,
-        )
-
-        record_usage(response)
+        logger.info("LLM: %dms, prompt=%d, completion=%d", duration_ms,
+                    response.prompt_tokens, response.completion_tokens)
         return response
 
     async def generate_json(self, messages: list[ChatMessage], schema: dict[str, Any], *,
@@ -126,18 +220,20 @@ class OpenAICompatProvider(LLMProvider):
             if resp.finish_reason != "length" or retry_tokens > max_tokens:
                 resp = await self.generate(enhanced, max_tokens=retry_tokens, **options)
         if resp.finish_reason == "length":
-            raise SchemaValidationError("模型输出达到 token 上限，JSON 被截断。请缩小本次需求范围后重试。")
+            _reject("模型输出达到 token 上限，JSON 被截断。请缩小本次需求范围后重试。")
         text = resp.text.strip()
         if not text:
-            raise SchemaValidationError("模型返回了空的 JSON 内容。")
+            _reject("模型未返回可解析的正文，请检查模型是否支持 JSON 输出。")
         if text.startswith("```"):
-            text = re.sub(r"^```(?:json)?\s*", "", text)
+            text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.IGNORECASE)
             text = re.sub(r"\s*```$", "", text)
             text = text.strip()
         try:
             result = json.loads(text)
         except json.JSONDecodeError as e:
-            raise SchemaValidationError(f"LLM output is not valid JSON: {e}") from None
+            raise SchemaValidationError(f"模型输出不是有效 JSON（第 {e.lineno} 行，第 {e.colno} 列）。") from None
+        except (ValueError, RecursionError):
+            raise SchemaValidationError("模型输出的 JSON 数值或嵌套层级超出解析限制。") from None
         if not isinstance(result, dict):
             raise SchemaValidationError("模型返回的 JSON 必须是一个对象。")
         required = schema.get("required", [])

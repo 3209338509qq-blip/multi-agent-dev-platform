@@ -2,6 +2,8 @@
 from __future__ import annotations
 import asyncio
 import logging
+import os
+import stat
 from contextlib import suppress
 from pathlib import Path
 
@@ -36,6 +38,20 @@ async def _run_git(args: list[str], cwd: Path, timeout: float = GIT_TIMEOUT_SECO
     )
 
 
+def _check_exportable_files(repo: Path) -> None:
+    # Git blobs lose link counts. Check before staging a downloadable snapshot.
+    def fail(error: OSError) -> None:
+        raise error
+
+    for root, dirs, files in os.walk(repo, onerror=fail):
+        dirs[:] = [name for name in dirs if allowed([name])]
+        for name in files:
+            if allowed([name]):
+                info = (Path(root) / name).lstat()
+                if stat.S_ISREG(info.st_mode) and info.st_nlink > 1:
+                    raise ValueError("交付文件包含硬链接，请改用独立文件后重试")
+
+
 class GitAgent(BaseAgent):
     role = AgentRole.GIT
 
@@ -60,6 +76,7 @@ class GitAgent(BaseAgent):
                 await _run_git(["config", "user.email", "agent@madp.local"], repo_path)
                 await _run_git(["config", "user.name", "MADP Agent"], repo_path)
 
+            await asyncio.to_thread(_check_exportable_files, repo_path)
             code, _, err = await _run_git(["add", "-A"], repo_path)
             if code != 0:
                 return AgentResult(status=TaskStatus.FAILED, error=f"Git add error: {err[:500]}")

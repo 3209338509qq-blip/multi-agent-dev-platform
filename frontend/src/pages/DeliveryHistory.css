@@ -1,0 +1,43 @@
+.delivery-tools, .delivery-compare { min-width: 0; display: grid; gap: 10px; }
+.delivery-controls, .delivery-bases, .delivery-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.delivery-controls [aria-expanded="true"] { border-color: var(--accent-border); color: var(--accent); background: var(--accent-soft); }
+.delivery-compare { background: var(--glass-recessed); border: 1px solid var(--line); padding: 14px; border-radius: var(--radius-md); }
+.delivery-bases, .delivery-summary, .delivery-changes { font-size: 13px; }
+.delivery-bases select {
+  min-width: 0;
+  max-width: 100%;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 6px 10px;
+}
+.delivery-summary { color: var(--muted); font-variant-numeric: tabular-nums; }
+.delivery-changes { max-height: 540px; min-width: 0; overflow: auto; border-radius: var(--radius-sm); background: var(--glass-surface); }
+.delivery-changes details + details { border-top: 1px solid var(--line); }
+.delivery-changes summary { cursor: pointer; padding: 9px 12px; }
+.delivery-changes summary b { margin-right: 8px; font-size: 12px; }
+.delivery-changes [data-kind="added"] { color: var(--good); }
+.delivery-changes [data-kind="deleted"] { color: var(--crit); }
+.delivery-changes [data-kind="modified"] { color: var(--accent); }
+.delivery-changes p { color: var(--muted); padding: 0 12px 10px; }
+.delivery-changes pre {
+  margin: 0 0 8px;
+  font: 12px/1.65 var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 4;
+}
+.delivery-changes pre span { padding-inline: 12px; display: block; min-height: 1.65em; }
+.delivery-changes pre [data-kind="added"] { background: var(--good-soft); }
+.delivery-changes pre [data-kind="deleted"] { background: var(--crit-soft); }
+.delivery-changes pre [data-kind="modified"] { background: var(--accent-soft); }
+@media (max-width: 480px) {
+  .delivery-compare { padding: 10px; }
+  .delivery-bases select { width: 100%; }
+  .delivery-controls .button { min-height: 38px; }
+}
