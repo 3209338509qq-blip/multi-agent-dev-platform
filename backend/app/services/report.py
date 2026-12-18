@@ -1,0 +1,171 @@
+"""项目交付报告生成器：汇总任务状态、测试统计、代码审查结论、运行指标与交付元信息（绝不包含密钥）。"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Any
+
+from app.models import AgentRun, Project, Task
+
+STATUS_LABELS = {
+    "planning": "待启动",
+    "architecting": "架构设计中",
+    "coding": "编码中",
+    "testing": "测试中",
+    "reviewing": "审查中",
+    "completed": "已交付",
+    "failed": "失败",
+    "cancelled": "已取消",
+    "pending": "等待",
+    "running": "执行中",
+    "success": "成功",
+    "retrying": "重试中",
+    "blocked": "阻塞",
+}
+
+ROLE_LABELS = {
+    "pm": "需求分析 (PM)",
+    "architect": "架构设计 (Architect)",
+    "backend": "后端开发 (Backend)",
+    "frontend": "前端开发 (Frontend)",
+    "test": "自动测试 (Test)",
+    "review": "代码审查 (Review)",
+    "debug": "自动修复 (Debug)",
+    "git": "Git 交付 (Git)",
+}
+
+SEVERITY_LABELS = {"high": "高", "medium": "中", "low": "低"}
+
+
+def _format_duration(ms: int) -> str:
+    if ms < 1000:
+        return f"{ms}ms"
+    sec = ms / 1000
+    if sec < 60:
+        return f"{sec:.1f}s"
+    return f"{int(sec // 60)}m{round(sec % 60)}s"
+
+
+def _iso_utc(dt: datetime | None) -> str:
+    if dt is None:
+        return "—"
+    aware = dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    return aware.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+
+def build_project_report(project: Project, tasks: list[Task], runs: list[AgentRun]) -> str:
+    status_val = project.status.value if hasattr(project.status, "value") else str(project.status)
+    status_label = STATUS_LABELS.get(status_val, status_val)
+
+    total_prompt = sum(r.prompt_tokens or 0 for r in runs)
+    total_completion = sum(r.completion_tokens or 0 for r in runs)
+    total_tokens = total_prompt + total_completion
+    total_duration_ms = sum(r.duration_ms or 0 for r in runs)
+
+    cfg: dict[str, Any] = project.config or {}
+    github_url = cfg.get("github_url") if isinstance(cfg.get("github_url"), str) else ""
+    skill_ids = cfg.get("skill_ids") if isinstance(cfg.get("skill_ids"), list) else []
+
+    lines = [
+        f"# {project.name} · 交付报告",
+        "",
+        f"- **项目 ID**：`{project.id}`",
+        f"- **当前状态**：{status_label} (`{status_val}`)",
+        f"- **创建时间**：{_iso_utc(project.created_at)}",
+        f"- **更新时间**：{_iso_utc(project.updated_at)}",
+        f"- **启用技能**：{', '.join(str(s) for s in skill_ids) if skill_ids else '无'}",
+    ]
+    if github_url:
+        lines.append(f"- **GitHub 仓库**：{github_url}")
+
+    lines.extend([
+        "",
+        "## 一、原始需求与迭代记录",
+        "",
+        project.requirement.strip() or "（无需求描述）",
+        "",
+        "## 二、运行指标汇总",
+        "",
+        "| 指标 | 数值 |",
+        "| :--- | :--- |",
+        f"| 执行轮次 | {len(runs)} |",
+        f"| 累计耗时 | {_format_duration(total_duration_ms)} |",
+        f"| Token 用量（输入 / 输出 / 合计） | {total_prompt:,} / {total_completion:,} / {total_tokens:,} |",
+        "",
+        "## 三、任务流水线明细",
+        "",
+        "| 角色 | 任务标题 | 状态 | 重试 | 备注 / 错误 |",
+        "| :--- | :--- | :--- | :--- | :--- |",
+    ])
+
+    for task in tasks:
+        role_val = task.agent_role.value if hasattr(task.agent_role, "value") else str(task.agent_role)
+        t_status = task.status.value if hasattr(task.status, "value") else str(task.status)
+        role_label = ROLE_LABELS.get(role_val, role_val)
+        st_label = STATUS_LABELS.get(t_status, t_status)
+        note = (task.error or "").replace("\n", " ").replace("|", "\\|").strip()[:120] or "—"
+        title = task.title.replace("|", "\\|")
+        lines.append(f"| {role_label} | {title} | {st_label} | {task.retry_count}/{task.max_retries} | {note} |")
+
+    # 自动测试摘要
+    test_tasks = [t for t in tasks if (t.agent_role.value if hasattr(t.agent_role, "value") else str(t.agent_role)) == "test"]
+    if test_tasks:
+        lines.extend(["", "## 四、自动测试结果", ""])
+        for t in test_tasks:
+            data = t.output_data or {}
+            if all(isinstance(data.get(k), int) for k in ("passed", "failed", "skipped", "total")):
+                lines.append(
+                    f"- **用例统计**：通过 {data['passed']} / 失败 {data['failed']} / 跳过 {data['skipped']} / 共 {data['total']} 项"
+                )
+            if data.get("sandbox") in ("docker", "local"):
+                lines.append(f"- **执行环境**：{'Docker 容器沙箱' if data['sandbox'] == 'docker' else '本地隔离虚拟环境'}")
+            if data.get("smoke_only") is True:
+                lines.append("- **提示**：仅执行了基础诊断检查，未运行项目业务测试。")
+            if "exit_code" in data:
+                lines.append(f"- **退出码**：`{data['exit_code']}`")
+
+    # 代码审查摘要
+    review_tasks = [t for t in tasks if (t.agent_role.value if hasattr(t.agent_role, "value") else str(t.agent_role)) == "review"]
+    if review_tasks:
+        lines.extend(["", "## 五、代码审查结论", ""])
+        for t in review_tasks:
+            data = t.output_data or {}
+            verdict = data.get("verdict")
+            verdict_text = "审查通过 (APPROVE)" if verdict == "APPROVE" else ("需要修改 (REQUEST_CHANGES)" if verdict == "REQUEST_CHANGES" else "暂无结论")
+            lines.append(f"- **结论**：{verdict_text}")
+            if isinstance(data.get("summary"), str) and data["summary"].strip():
+                lines.append(f"- **总结**：{data['summary'].strip()}")
+            issues = data.get("issues")
+            if isinstance(issues, list) and issues:
+                lines.append(f"- **发现问题（{len(issues)} 项）**：")
+                for idx, raw in enumerate(issues, 1):
+                    if isinstance(raw, dict):
+                        sev = SEVERITY_LABELS.get(str(raw.get("severity", "")), str(raw.get("severity", "")))
+                        loc = ":".join(str(x) for x in (raw.get("file", ""), raw.get("line", "")) if str(x).strip())
+                        desc = str(raw.get("description", "")).strip() or "未提供描述"
+                        prefix = f"[{sev}] " if sev else ""
+                        loc_text = f"`{loc}` " if loc else ""
+                        lines.append(f"  {idx}. {prefix}{loc_text}{desc}")
+                    else:
+                        lines.append(f"  {idx}. {str(raw).strip()}")
+
+    # Git 交付记录
+    git_tasks = [t for t in tasks if (t.agent_role.value if hasattr(t.agent_role, "value") else str(t.agent_role)) == "git"]
+    commit_hash = next(
+        ((t.output_data or {}).get("hash") for t in git_tasks if isinstance((t.output_data or {}).get("hash"), str)),
+        None,
+    )
+    if commit_hash:
+        lines.extend([
+            "",
+            "## 六、Git 交付记录",
+            "",
+            f"- **本地提交哈希**：`{commit_hash}`",
+        ])
+
+    lines.extend([
+        "",
+        "---",
+        f"*由 MADP (Multi-Agent Dev Platform) 自动生成 · {_iso_utc(datetime.now(timezone.utc))}*",
+        "",
+    ])
+    return "\n".join(lines)

@@ -4,6 +4,7 @@ import ProjectList from "./pages/ProjectList";
 import ProjectDetail from "./pages/ProjectDetail";
 import SettingsModal from "./pages/SettingsModal";
 import SkillsModal from "./pages/SkillsModal";
+import CommandPalette from "./components/CommandPalette";
 import "./index.css";
 
 type Page = { type: "home" } | { type: "project"; id: string };
@@ -32,6 +33,7 @@ export default function App() {
   const [sysStatus, setSysStatus] = useState<SystemStatus | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [showSkills, setShowSkills] = useState(false);
+  const [showPalette, setShowPalette] = useState(false);
   const [theme, setTheme] = useState(() => {
     try { return localStorage.getItem("madp-theme") || "system"; }
     catch { return "system"; }
@@ -54,6 +56,17 @@ export default function App() {
     refreshSystemStatus();
   }, [refreshSystemStatus]);
 
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setShowPalette(open => !open);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
   return (
     <div className="app-shell">
       <header className="topbar">
@@ -71,6 +84,15 @@ export default function App() {
           </button>
           <div className="topbar-actions">
             {demo && <span className="status-pill" data-status="running" title="使用固定示例，不调用在线模型">离线演示 · 固定示例</span>}
+            <button
+              type="button"
+              onClick={() => setShowPalette(true)}
+              className="button compact ghost kbd-btn"
+              title="打开快捷命令面板 (⌘K / Ctrl+K)"
+            >
+              <span>快捷命令</span>
+              <kbd>⌘K</kbd>
+            </button>
             {!demo && (
               <button type="button" onClick={() => setShowSkills(true)} className="button compact">
                 技能管理
@@ -107,6 +129,17 @@ export default function App() {
       )}
       {showSkills && (
         <SkillsModal onClose={() => setShowSkills(false)} />
+      )}
+      {showPalette && (
+        <CommandPalette
+          demo={demo}
+          onClose={() => setShowPalette(false)}
+          onNavigateHome={() => navigate({ type: "home" })}
+          onOpenProject={(id) => navigate({ type: "project", id })}
+          onOpenSettings={() => setShowSettings(true)}
+          onOpenSkills={() => setShowSkills(true)}
+          onSetTheme={setTheme}
+        />
       )}
     </div>
   );

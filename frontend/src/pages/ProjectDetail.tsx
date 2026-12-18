@@ -386,7 +386,7 @@ export default function ProjectDetail({ projectId, onBack }: { projectId: string
       {view === "运行历史" && <RunHistory projectId={projectId} tasks={tasks}
         initialTask={selected?.id ?? ""} revision={events.length} />}
       {view === "交付记录" && <DeliveryHistory events={events} project={project} />}
-      {view === "测试与审查" && <QualityPanel tasks={tasks} />}
+      {view === "测试与审查" && <QualityPanel tasks={tasks} projectId={projectId} />}
       {view === "任务协作" && <div className="detail-grid">
         <section className="panel">
           <div className="section-head">

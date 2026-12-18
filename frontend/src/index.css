@@ -1319,6 +1319,65 @@ h2 {
   .modal-grid { grid-template-columns: minmax(0, 1fr); }
 }
 
+.kbd-btn kbd {
+  font: 600 10px var(--font-mono);
+  padding: 1px 5px;
+  border-radius: 5px;
+  border: 1px solid var(--line);
+  background: var(--glass-recessed);
+  color: var(--muted);
+}
+.cmd-palette {
+  width: min(100%, 540px);
+  padding: 0;
+  overflow: hidden;
+}
+.cmd-input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--line);
+}
+.cmd-input-row input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  font-size: 14px;
+  outline: none;
+}
+.cmd-list {
+  max-height: 360px;
+  overflow: auto;
+  padding: 6px;
+  display: grid;
+  gap: 2px;
+}
+.cmd-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  text-align: left;
+}
+.cmd-item[data-active="true"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.cmd-item-main {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+.cmd-item-main strong { font-size: 13px; }
+.cmd-item-main small { font-size: 11px; color: var(--muted); }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     scroll-behavior: auto !important;

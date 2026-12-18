@@ -242,6 +242,26 @@ export function getEvents(id: string, afterSeq = 0): Promise<Event[]> {
   return request("/projects/" + encodeURIComponent(id) + "/events?after_seq=" + afterSeq);
 }
 
+export async function fetchProjectReport(id: string): Promise<string> {
+  const response = await fetch(`${BASE}/projects/${encodeURIComponent(id)}/report?format=markdown`);
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    throw new Error(typeof body?.detail === "string" ? body.detail : `导出报告失败 (${response.status})`);
+  }
+  return response.text();
+}
+
+export async function downloadProjectReport(id: string): Promise<void> {
+  const content = await fetchProjectReport(id);
+  const blob = new Blob([content], { type: "text/markdown;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `report-${id.slice(0, 8)}.md`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 export type Connection = "connecting" | "live" | "polling" | "offline";
 
 export function connectWS(

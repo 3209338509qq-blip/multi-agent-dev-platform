@@ -1,4 +1,5 @@
-import type { Task } from "../api";
+import { useRef, useState } from "react";
+import { downloadProjectReport, fetchProjectReport, type Task } from "../api";
 import "./QualityPanel.css";
 
 const states: Record<string, string> = {
@@ -39,13 +40,29 @@ function ReviewResult({ data }: { data: Record<string, unknown> }) {
   const { verdict, issues } = data;
   const summary = asText(data.summary);
   const report = asText(data.report);
+  const list = Array.isArray(issues) ? issues : [];
+  const counts = { high: 0, medium: 0, low: 0 };
+  for (const item of list) {
+    if (item && typeof item === "object") {
+      const level = asText((item as Record<string, unknown>).severity);
+      if (level === "high" || level === "medium" || level === "low") counts[level] += 1;
+    }
+  }
+  const hasSeverity = counts.high + counts.medium + counts.low > 0;
   return <>
     <strong>{verdict === "APPROVE" ? "审查通过" : verdict === "REQUEST_CHANGES" ? "需要修改" : "暂无审查结论"}</strong>
+    {hasSeverity && (
+      <div className="quality-counts" aria-label="问题严重度统计">
+        {counts.high > 0 && <span className="status-pill" data-status="failed">高 {counts.high}</span>}
+        {counts.medium > 0 && <span className="status-pill" data-status="blocked">中 {counts.medium}</span>}
+        {counts.low > 0 && <span className="status-pill" data-status="pending">低 {counts.low}</span>}
+      </div>
+    )}
     {summary && <p>{summary}</p>}
-    {Array.isArray(issues) && issues.length > 0 && <details className="task-diagnostic">
-      <summary>查看问题（{issues.length}）</summary>
-      <ol>{issues.map((item, index) => {
-        const issue = item && typeof item === "object" ? item : {};
+    {list.length > 0 && <details className="task-diagnostic">
+      <summary>查看问题（{list.length}）</summary>
+      <ol>{list.map((item, index) => {
+        const issue = item && typeof item === "object" ? item as Record<string, unknown> : {};
         const level = asText(issue.severity);
         const line = typeof issue.line === "number" ? String(issue.line) : asText(issue.line);
         return <li key={index}>
@@ -62,9 +79,57 @@ function ReviewResult({ data }: { data: Record<string, unknown> }) {
   </>;
 }
 
-export default function QualityPanel({ tasks }: { tasks: Task[] }) {
+export default function QualityPanel({ tasks, projectId }: { tasks: Task[]; projectId?: string }) {
+  const [busy, setBusy] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [error, setError] = useState("");
+  const copyTimer = useRef<number | undefined>(undefined);
+
+  async function handleExport() {
+    if (!projectId) return;
+    setBusy(true);
+    setError("");
+    try {
+      await downloadProjectReport(projectId);
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCopy() {
+    if (!projectId) return;
+    setBusy(true);
+    setError("");
+    try {
+      const md = await fetchProjectReport(projectId);
+      await navigator.clipboard.writeText(md);
+      setCopied(true);
+      window.clearTimeout(copyTimer.current);
+      copyTimer.current = window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setError("无法自动写入剪贴板，请直接点击导出交付报告");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return <section className="panel" aria-label="质量报告">
-    <div className="section-head"><h2>质量报告</h2></div>
+    <div className="section-head">
+      <h2>质量报告</h2>
+      {projectId && (
+        <div className="actions">
+          <button type="button" onClick={handleCopy} disabled={busy} className="button compact ghost">
+            {copied ? "已复制" : "复制报告"}
+          </button>
+          <button type="button" onClick={handleExport} disabled={busy} className="button compact">
+            {busy ? "生成中…" : "导出报告 (.md)"}
+          </button>
+        </div>
+      )}
+    </div>
+    {error && <p role="alert" className="error-note artifact-note">{error}</p>}
     <div className="quality-grid">
       {(["test", "review"] as const).map(role => {
         const matching = tasks.filter(task => task.agent_role === role);

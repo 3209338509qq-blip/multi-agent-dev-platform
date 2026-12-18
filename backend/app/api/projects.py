@@ -259,6 +259,29 @@ async def list_events(project_id: str, after_seq: int = 0, db: AsyncSession = De
     return [event.to_dict() for event in events]
 
 
+@router.get("/{project_id}/report")
+async def export_project_report(project_id: str, format: str = "markdown", db: AsyncSession = Depends(get_db)):
+    from fastapi.responses import Response
+    from app.services.report import build_project_report
+
+    if format != "markdown":
+        raise HTTPException(422, "目前仅支持 format=markdown")
+    project = await db.get(Project, project_id)
+    if not project:
+        raise HTTPException(404, "Project not found")
+    tasks = list(await db.scalars(select(Task).where(Task.project_id == project_id).order_by(Task.created_at)))
+    runs = list(await db.scalars(select(AgentRun).where(AgentRun.project_id == project_id).order_by(AgentRun.started_at)))
+    content = build_project_report(project, tasks, runs)
+    return Response(
+        content.encode("utf-8"),
+        media_type="text/markdown; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="report-{project_id[:8]}.md"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
 @router.get("/{project_id}/metrics", response_model=ProjectMetricsOut)
 async def get_project_metrics(project_id: str, db: AsyncSession = Depends(get_db)):
     project = await db.get(Project, project_id)
