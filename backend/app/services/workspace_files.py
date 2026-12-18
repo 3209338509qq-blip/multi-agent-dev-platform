@@ -103,6 +103,12 @@ def _install(parent, name: Path, data: bytes, expected: str | None,
                 os.unlink(temp, dir_fd=parent)
 
 
+def create_binary(root: Path, relative: Path, data: bytes) -> None:
+    """Install an exported file without replacing another path in the new workspace."""
+    with _parent(root, relative, True) as (parent, name):
+        _install(parent, name, data, None)
+
+
 def write_text(root: Path, relative: Path, text: str, *, create=True, expected: str | None = None, exclusive=False):
     data = text.encode("utf-8")
     with _parent(root, relative, create) as (parent, name):

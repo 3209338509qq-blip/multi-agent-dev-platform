@@ -182,3 +182,59 @@ async def test_workspace_diff_tracks_disk_without_modifying_delivery(history):
     assert "-new\n+unverified" in rows["src/页面.html"]["patch"]
     (ws / "src" / "页面.html").write_text("new\n")
     assert len((await client.get(url)).json()["files"]) == 2
+
+
+async def test_fork_uses_historical_files_and_fresh_project_state(history):
+    client, path, ws, (first, last) = history
+    url = f"{path}/deliveries/{first}/fork"
+    body = {"name": " 分支项目 ", "requirement": " 保留旧版，添加搜索 "}
+    assert (await client.post(url, json={**body, "config": {"github_url": "fake"}})).status_code == 422
+    assert (await client.post(url, json={**body, "requirement": " "})).status_code == 422
+    assert (await client.post("/api/projects", json={**body, "config": {"forked_from": {}}})).status_code == 422
+    response = await client.post(url, json=body)
+    assert response.status_code == 201, response.text
+    new = response.json()
+    assert new["name"] == "分支项目" and new["status"] == "planning"
+    assert set(new["config"]) == {"forked_from"}
+    origin = new["config"]["forked_from"]
+    assert origin["seq"] == first and origin["project_id"] == ws.name and len(origin["commit"]) >= 40
+    root = ws.parent / new["id"]
+    assert root != ws and not (root / ".git").exists()
+    assert sorted(p.name for p in (root / "src").iterdir()) == ["binary.bin", "empty.txt", "remove.py", "页面.html"]
+    assert (root / "src/binary.bin").read_bytes() == b"\x00\xff"
+    assert (root / "src/页面.html").read_text() == "old\n"
+    (root / "src/页面.html").write_text("independent")
+    assert (ws / "src/页面.html").read_text() == "unverified"
+    tasks = (await client.get("/api/projects/" + new["id"])).json()["tasks"]
+    assert len(tasks) == 1 and tasks[0]["input_data"]["requirement"] == "保留旧版，添加搜索"
+    assert (await client.post(f"/api/projects/{new['id']}/deliveries/{last}/fork", json=body)).status_code == 404
+
+
+async def test_fork_copy_failure_cleans_up(history, monkeypatch):
+    from app.services import workspace_files
+    client, path, ws, (first, _) = history
+    original = workspace_files.create_binary
+
+    def fail_after_first(root, relative, data):
+        if (root / "src").exists():
+            raise OSError("disk full")
+        original(root, relative, data)
+
+    monkeypatch.setattr(workspace_files, "create_binary", fail_after_first)
+    body = {"name": "副本", "requirement": "添加搜索"}
+    response = await client.post(f"{path}/deliveries/{first}/fork", json=body)
+    assert response.status_code == 409
+    assert list(ws.parent.iterdir()) == [ws]
+    assert len((await client.get("/api/projects")).json()) == 1
+
+
+async def test_fork_cannot_reuse_an_existing_directory(history, monkeypatch):
+    from app.api import projects
+
+    client, path, ws, (first, _) = history
+    monkeypatch.setattr(projects, "_generate_id", lambda: ws.name)
+    response = await client.post(f"{path}/deliveries/{first}/fork",
+                                 json={"name": "副本", "requirement": "添加搜索"})
+    assert response.status_code == 409
+    assert (ws / "src/页面.html").read_text() == "unverified"
+    assert (ws / ".git").is_dir()

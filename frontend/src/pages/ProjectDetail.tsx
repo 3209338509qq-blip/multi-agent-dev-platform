@@ -230,6 +230,7 @@ export default function ProjectDetail({ projectId, onBack }: { projectId: string
   const percent = tasks.length ? Math.round(doneCount / tasks.length * 100) : 0;
   const isActive = ACTIVE_STATUSES.has(project.status);
   const canIterate = ["completed", "failed", "cancelled"].includes(project.status);
+  const origin = project.config?.forked_from as { project_id?: string; commit?: string } | undefined;
   const githubUrl = typeof project.config?.github_url === "string" ? project.config.github_url : "";
 
   return (
@@ -258,6 +259,11 @@ export default function ProjectDetail({ projectId, onBack }: { projectId: string
           <p className="eyebrow">研发工作台 / 项目详情</p>
           <h1>{project.name}</h1>
           <p className="requirement">{project.requirement}</p>
+          {typeof origin?.project_id === "string" && typeof origin.commit === "string" && <p className="repo-link-row">
+            <a className="repo-link-pill" href={"#/projects/" + encodeURIComponent(origin.project_id)}>
+              来源项目 · {origin.commit.slice(0, 10)} ↗
+            </a>
+          </p>}
           {/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/?$/.test(githubUrl) && (
             <p className="repo-link-row">
               <a href={githubUrl} target="_blank" rel="noreferrer" className="repo-link-pill">

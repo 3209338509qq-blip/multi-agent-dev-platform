@@ -365,6 +365,33 @@ test("integrated demo with FastAPI, SQLite, Vite and Chromium", { timeout: 90000
         await current.screenshot({ path: join(evidenceDir, name + ".png"), animations: "disabled" });
       }
     }
+    await page.setViewportSize({ width: 375, height: 960 });
+    const first = versions.last();
+    await first.getByRole("button", { name: "从此版本新建项目" }).click();
+    const form = first.getByRole("form", { name: "从交付新建项目" });
+    const create = form.getByRole("button", { name: "创建并打开副本" });
+    assert(await create.isDisabled());
+    await form.getByLabel("新项目名称").fill("旧版独立副本");
+    await form.getByLabel("新项目需求").fill("验收保留初版页面，新增收藏功能");
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await first.getByRole("button", { name: "收起新建表单" }).click();
+    await first.getByRole("button", { name: "从此版本新建项目" }).click();
+    assert.equal(await form.getByLabel("新项目需求").inputValue(), "验收保留初版页面，新增收藏功能");
+    if (evidenceDir) await first.screenshot({ path: join(evidenceDir, "10-fork.png"), animations: "disabled" });
+    await create.click();
+    await page.getByRole("heading", { name: "旧版独立副本" }).waitFor();
+    const copyId = page.url().split("/").at(-1);
+    assert.notEqual(copyId, id);
+    const copy = await getProject(page, copyId);
+    assert.equal(copy.status, "planning");
+    assert.equal(copy.config.forked_from.project_id, id);
+    assert.equal(await readFile(join(copy.workspace_path, "src/frontend/index.html"), "utf8"), "<p>验收前端</p>\n");
+    await page.getByRole("button", { name: "运行 Agent" }).click();
+    await page.getByText("project_completed", { exact: true }).waitFor();
+    assert.equal((await getProject(page, copyId)).status, "completed");
+    await page.getByRole("link", { name: /来源项目/ }).click();
+    await page.getByRole("heading", { name: "断线迭代验收" }).waitFor();
+    assert.equal(await readFile(local, "utf8"), "<p>本地手动修改</p>\n");
   });
 
   await t.test("failed generated tests keep diagnostics and block Git", async (s) => {

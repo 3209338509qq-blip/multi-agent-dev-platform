@@ -74,6 +74,13 @@ export function createProject(data: { name: string; requirement: string; descrip
   return request("/projects", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) });
 }
 
+export function forkDelivery(id: string, seq: number, name: string, requirement: string): Promise<Project> {
+  return request(`/projects/${encodeURIComponent(id)}/deliveries/${seq}/fork`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name, requirement }),
+  });
+}
+
 export function runProject(id: string): Promise<{ status: string }> {
   return request("/projects/" + encodeURIComponent(id) + "/run", { method: "POST" });
 }

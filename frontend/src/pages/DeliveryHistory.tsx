@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import "./DeliveryHistory.css";
-import { downloadArtifacts, type DeliveryVersion as Version, type Event, type Project } from "../api";
+import { forkDelivery, downloadArtifacts, type DeliveryVersion as Version, type Event, type Project } from "../api";
 import { projectStatus } from "../status";
 import ProjectArtifacts, { FileDownload } from "./ProjectArtifacts";
 
@@ -125,11 +125,49 @@ function Comparison({ url, ...sides }: Sides & { url: string }) {
   </>;
 }
 
-function VersionTools({ projectId, version, previous }: {
-  projectId: string; version: Version; previous: Version[];
+function ForkForm({ project, version }: { project: Project; version: Version }) {
+  const [name, setName] = useState(project.name.slice(0, 235) + " · 版本 " + version.run + " 副本");
+  const [goal, setGoal] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function submit() {
+    if (busy || !name.trim() || !goal.trim()) return;
+    setBusy(true);
+    setError("");
+    const source = window.location.hash;
+    try {
+      const copy = await forkDelivery(project.id, version.seq, name.trim(), goal.trim());
+      if (window.location.hash === source) window.location.hash = "/projects/" + copy.id;
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <form className="form-panel delivery-compare" aria-label="从交付新建项目"
+    onSubmit={event => { event.preventDefault(); void submit(); }}>
+    <strong>从第 {version.run} 次运行新建项目</strong>
+    <p>只复制此版本可下载的文件。原项目保持不变，新项目需手动启动，运行记录和 GitHub 关联独立。</p>
+    <label>新项目名称<input required maxLength={255} value={name} disabled={busy}
+      onChange={e => setName(e.target.value)} /></label>
+    <label>新项目需求<textarea rows={4} required value={goal} disabled={busy}
+      placeholder="说明要保留的功能，以及下一步想做的改动" onChange={e => setGoal(e.target.value)} /></label>
+    {error && <p className="task-error" role="alert">{error}</p>}
+    <button className="button primary" disabled={busy || !name.trim() || !goal.trim()}>
+      {busy ? "正在复制…" : "创建并打开副本"}
+    </button>
+  </form>;
+}
+
+function VersionTools({ project, version, previous }: {
+  project: Project; version: Version; previous: Version[];
 }) {
+  const projectId = project.id;
+  const [forkStarted, setForkStarted] = useState(false);
   const [base, setBase] = useState<string>();
-  const [mode, setMode] = useState<"history" | "workspace" | "files" | null>(null);
+  const [mode, setMode] = useState<"history" | "workspace" | "files" | "fork" | null>(null);
   const [refresh, setRefresh] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -160,7 +198,12 @@ function VersionTools({ projectId, version, previous }: {
       <button type="button" className="button compact" disabled={busy} onClick={download}>
         {busy ? "正在打包…" : "下载此版本 ZIP"}
       </button>
+      <button type="button" className="button compact" aria-expanded={mode === "fork"}
+        onClick={() => { setForkStarted(true); setMode(mode === "fork" ? null : "fork"); }}>
+        {mode === "fork" ? "收起新建表单" : "从此版本新建项目"}
+      </button>
     </div>
+    {forkStarted && <div hidden={mode !== "fork"}><ForkForm project={project} version={version} /></div>}
     {error && <p role="alert" className="task-error">版本下载失败。{error}</p>}
     {mode === "files" && <ProjectArtifacts key={version.seq} projectId={projectId} version={version} />}
     {mode === "workspace" && <div className="delivery-compare">
@@ -228,7 +271,7 @@ export default function DeliveryHistory({ events, project }: { events: Event[]; 
           {summary?.verdict === "REQUEST_CHANGES" && <span>审查要求修改</span>}
           {version && <code title={version.commit}>Git {version.commit.slice(0, 10)}</code>}
         </div>
-        {version && <VersionTools projectId={project.id} version={version}
+        {version && <VersionTools project={project} version={version}
           previous={versions.filter(v => v.seq < version.seq)} />}
         {paths.length > 0 && <details className="task-diagnostic">
           <summary>查看变更文件（{paths.length}）</summary><pre>{paths.join("\n")}</pre>

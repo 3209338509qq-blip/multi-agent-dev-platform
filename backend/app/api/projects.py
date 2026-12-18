@@ -5,6 +5,7 @@ Phase 2 提供核心路由；Phase 10 扩展 metrics/git/artifacts。
 from __future__ import annotations
 import asyncio
 import logging
+import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
@@ -14,6 +15,7 @@ from fastapi.responses import JSONResponse, Response
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
+from starlette.concurrency import run_in_threadpool
 
 from app import database
 from app.database import get_db
@@ -21,7 +23,7 @@ from app.models import (
     ACTIVE_PROJECT_STATUSES, AgentRole, AgentRun, Project, ProjectStatus, RunStatus, Task, TaskStatus,
 )
 from app.schemas import (
-    AgentRunOut, AgentRunPage, EventOut, GitHubPublishRequest, ProjectCreate, ProjectDetailOut,
+    AgentRunOut, AgentRunPage, EventOut, GitHubPublishRequest, ProjectCreate, ProjectDetailOut, ProjectFork,
     ProjectIterateRequest, ProjectMetricsOut, ProjectOut, TaskOut,
 )
 from app.services.event_bus import EventBus, Event as BusEvent, EventCommitError, read_project_events
@@ -65,18 +67,58 @@ def _get_memory() -> MemoryService:
 
 @router.post("", response_model=ProjectOut, status_code=201)
 async def create_project(body: ProjectCreate, db: AsyncSession = Depends(get_db)):
-    if {"iterations", "github_url"}.intersection(body.config):
-        raise HTTPException(422, "迭代历史与 GitHub 链接由平台维护")
+    if {"iterations", "github_url", "forked_from"}.intersection(body.config):
+        raise HTTPException(422, "迭代历史、交付来源与 GitHub 链接由平台维护")
     if "skill_ids" in body.config:
         try:
             validate_skill_ids(body.config["skill_ids"])
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
 
+    return await _create_workspace_project(body, db)
+
+
+def _seed_workspace(root: Path, files: dict[str, bytes]):
+    from app.services.workspace_files import create_binary
+
+    (root / ".agent").mkdir()
+    for name, data in files.items():
+        create_binary(root, Path(name), data)
+
+
+async def _create_workspace_project(body: ProjectCreate, db: AsyncSession, files: dict[str, bytes] | None = None):
     settings = _get_settings()
     project_id = _generate_id()
     workspace_path = Path(settings.workspace_root) / "projects" / project_id
-    (workspace_path / ".agent").mkdir(parents=True, exist_ok=True)
+    if workspace_path.parent.is_symlink():
+        raise HTTPException(409, "项目目录不能是符号链接")
+    try:
+        workspace_path.mkdir(parents=True, exist_ok=False)
+    except OSError as exc:
+        raise HTTPException(409, "无法创建项目目录，请检查工作区及写入权限") from exc
+    committed = False
+    try:
+        try:
+            await run_in_threadpool(_seed_workspace, workspace_path, files or {})
+        except OSError as exc:
+            raise HTTPException(409, "无法创建项目文件，请检查磁盘空间、权限及文件名冲突") from exc
+        project = await _insert_project(body, db, project_id, workspace_path, settings.task_max_retries)
+        await db.commit()
+        committed = True
+    finally:
+        if not committed:
+            await db.rollback()
+            await run_in_threadpool(shutil.rmtree, workspace_path, ignore_errors=True)
+
+    await db.refresh(project)
+    await _get_event_bus().emit(BusEvent(
+        type=PROJECT_CREATED, project_id=project_id,
+        payload={"name": body.name, "task_count": 1},
+    ))
+    return project
+
+
+async def _insert_project(body: ProjectCreate, db: AsyncSession, project_id: str, workspace_path: Path, retries: int):
 
     project = Project(
         id=project_id,
@@ -98,19 +140,9 @@ async def create_project(body: ProjectCreate, db: AsyncSession = Depends(get_db)
         description=f"分析需求：{body.requirement[:200]}",
         status=TaskStatus.PENDING,
         input_data={"requirement": body.requirement, "project_name": body.name},
-        max_retries=settings.task_max_retries,
+        max_retries=retries,
     )
     db.add(pm_task)
-    await db.commit()
-    await db.refresh(project)
-
-    # 广播事件
-    event_bus = _get_event_bus()
-    await event_bus.emit(BusEvent(
-        type=PROJECT_CREATED, project_id=project_id,
-        payload={"name": body.name, "task_count": 1},
-    ))
-
     return project
 
 
@@ -249,7 +281,6 @@ async def get_project_metrics(project_id: str, db: AsyncSession = Depends(get_db
 @router.delete("/{project_id}", dependencies=[Depends(_exclusive_workspace)])
 async def delete_project(project_id: str, request: Request):
     import os
-    import shutil
     from sqlalchemy import delete as sa_delete
     from app.models import Event as StoredEvent, TaskDependency
 
@@ -321,7 +352,6 @@ async def download_artifacts(project_id: str, path: str | None = None, db: Async
 
 
 async def _artifacts(project_id, db, mode, path=""):
-    from starlette.concurrency import run_in_threadpool
     project = await db.get(Project, project_id)
     if not project:
         raise HTTPException(404, "Project not found")
@@ -353,6 +383,19 @@ async def _delivery_source(db: AsyncSession, project_id: str, seq: int) -> tuple
 
 async def _delivery_files(db: AsyncSession, project_id: str, seq: int) -> dict[str, bytes]:
     return await deliveries.snapshot(*await _delivery_source(db, project_id, seq))
+
+
+@router.post("/{project_id}/deliveries/{seq}/fork", response_model=ProjectOut, status_code=201)
+async def fork_delivery(project_id: str, seq: int, body: ProjectFork, db: AsyncSession = Depends(get_db)):
+    repo, commit = await _delivery_source(db, project_id, seq)
+    files = await deliveries.snapshot(repo, commit)
+    if not files:
+        raise HTTPException(409, "此交付没有可复制的成果文件")
+    project = ProjectCreate(
+        name=body.name, requirement=body.requirement,
+        config={"forked_from": {"project_id": project_id, "seq": seq, "commit": commit}},
+    )
+    return await _create_workspace_project(project, db, files)
 
 
 @router.get("/{project_id}/deliveries/{seq}/artifacts")

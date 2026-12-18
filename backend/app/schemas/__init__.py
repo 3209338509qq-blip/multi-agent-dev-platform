@@ -43,10 +43,14 @@ class AgentRole(str, Enum):
     GIT = "git"
 
 
-class ProjectCreate(BaseModel):
-    model_config = ConfigDict(str_strip_whitespace=True)
+class ProjectFork(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
     name: str = Field(..., min_length=1, max_length=255)
     requirement: str = Field(..., min_length=1)
+
+
+class ProjectCreate(ProjectFork):
+    model_config = ConfigDict(extra="ignore")
     description: str = Field(default="")
     config: dict[str, Any] = Field(default_factory=dict)
 
