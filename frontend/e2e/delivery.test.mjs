@@ -317,6 +317,15 @@ test("integrated demo with FastAPI, SQLite, Vite and Chromium", { timeout: 90000
       "import sys,zipfile; print(zipfile.ZipFile(sys.argv[1]).read('src/frontend/index.html').decode().strip())",
       oldZip], { encoding: "utf8" }).trim(), "<p>验收前端</p>");
     await evidence(page, "06-version-diff.png");
+    const current = versions.first();
+    await current.getByRole("button", { name: "对比工作区" }).click();
+    await current.getByText("两个版本的文件内容相同。").waitFor();
+    const local = join(state, "workspace", "projects", id, "src/frontend/index.html");
+    await writeFile(local, "<p>本地手动修改</p>\n");
+    await current.getByRole("button", { name: "刷新差异" }).click();
+    await current.locator(".delivery-changes summary").click();
+    await current.getByText("+<p>本地手动修改</p>", { exact: true }).waitFor();
+    await evidence(page, "07-workspace-diff.png");
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   });
 

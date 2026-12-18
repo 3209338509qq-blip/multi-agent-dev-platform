@@ -125,18 +125,25 @@ def artifacts(workspace_root, project_id, workspace_path, mode, path=""):
         files = inventory(root)
         if mode == "list":
             return {"files": files}
+        if mode == "snapshot":
+            return dict(_contents(root, files))
         output = io.BytesIO()
-        total = 0
         with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
-            for item in files:
-                with open_file(root, item["path"]) as fd:
-                    data = bytearray()
-                    while chunk := os.read(fd, 65536):
-                        data.extend(chunk)
-                        if len(data) > MAX_FILE_BYTES:
-                            raise HTTPException(413, "Artifact file limit exceeded")
-                total += len(data)
-                if total > MAX_TOTAL_BYTES:
-                    raise HTTPException(413, "Artifact total limit exceeded")
-                archive.writestr(item["path"], data)
+            for name, data in _contents(root, files):
+                archive.writestr(name, data)
         return output.getvalue()
+
+
+def _contents(root, files):
+    total = 0
+    for item in files:
+        with open_file(root, item["path"]) as fd:
+            data = bytearray()
+            while chunk := os.read(fd, 65536):
+                data.extend(chunk)
+                if len(data) > MAX_FILE_BYTES:
+                    raise HTTPException(413, "Artifact file limit exceeded")
+        total += len(data)
+        if total > MAX_TOTAL_BYTES:
+            raise HTTPException(413, "Artifact total limit exceeded")
+        yield item["path"], bytes(data)

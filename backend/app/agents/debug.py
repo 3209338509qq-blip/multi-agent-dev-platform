@@ -8,7 +8,7 @@ import logging
 from pathlib import Path
 
 from app.agents import AgentContext, AgentResult, BaseAgent
-from app.agents.generated_files import write_generated_files
+from app.agents.generated_files import SourceConflict, write_generated_files
 from app.llm import ChatMessage, LLMProvider
 from app.models import AgentRole, TaskStatus
 from app.services.workspace_files import read_sources
@@ -68,9 +68,11 @@ class DebugAgent(BaseAgent):
             if not isinstance(source_files, dict) or not source_files:
                 source_files, _ = read_sources(Path(ctx.workspace_path), "backend", SOURCE_LIMIT)
 
+            if len(source_files) > 300 or sum(len(text) for text in source_files.values()) > SOURCE_LIMIT:
+                return AgentResult(status=TaskStatus.FAILED, error="修复源码超过上下文上限", retryable=False)
             source_context = ""
             for path, content in source_files.items():
-                source_context += f"\n=== {path} ===\n{str(content)[:6000]}\n"
+                source_context += f"\n=== {path} ===\n{content}\n"
 
             messages = [
                 ChatMessage(role="system", content=DEBUG_SYSTEM_PROMPT),
@@ -85,7 +87,7 @@ class DebugAgent(BaseAgent):
             result = await self._llm.generate_json(messages, schema=schema, max_tokens=16000)
 
             _validate_fixes(result.get("fixes"), source_files)
-            fixes_applied = write_generated_files(ctx, result.get("fixes"), subdir="backend")
+            fixes_applied = write_generated_files(ctx, result.get("fixes"), subdir="backend", sources=source_files)
             for rel_path in fixes_applied:
                 logger.info("Applied fix to src/backend/%s", rel_path)
 
@@ -98,6 +100,8 @@ class DebugAgent(BaseAgent):
                 },
             )
 
+        except SourceConflict as exc:
+            return AgentResult(status=TaskStatus.FAILED, error=str(exc), retryable=False)
         except Exception as e:
             logger.exception("Debug Agent failed")
             return AgentResult(status=TaskStatus.FAILED, error=str(e))

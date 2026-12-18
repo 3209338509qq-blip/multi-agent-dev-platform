@@ -6,12 +6,14 @@ import stat
 
 
 @contextmanager
-def regular_file(root: Path, relative: Path, *, writable=False, create=False):
+def regular_file(root: Path, relative: Path, *, writable=False, create=False, exclusive=False):
     if relative.is_absolute() or not relative.parts or ".." in relative.parts or root.is_symlink():
         raise OSError("Invalid workspace path")
     if create:
         root.mkdir(parents=True, exist_ok=True)
     flags = (os.O_RDWR if writable else os.O_RDONLY) | (os.O_CREAT if create else 0)
+    if exclusive:
+        flags |= os.O_CREAT | os.O_EXCL
     with ExitStack() as stack:
         if os.name == "posix":
             directory = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
@@ -38,13 +40,13 @@ def regular_file(root: Path, relative: Path, *, writable=False, create=False):
         yield stream
 
 
-def write_text(root: Path, relative: Path, text: str, *, create=True, expected: str | None = None):
+def write_text(root: Path, relative: Path, text: str, *, create=True, expected: str | None = None, exclusive=False):
     data = text.encode("utf-8")
-    with regular_file(root, relative, writable=True, create=create) as stream:
+    with regular_file(root, relative, writable=True, create=create, exclusive=exclusive) as stream:
         if expected is not None:
             previous = expected.encode("utf-8")
             if stream.read(len(previous) + 1) != previous:
-                raise ValueError("源码在修复期间已变化")
+                raise ValueError("源码在生成期间已变化")
             stream.seek(0)
         stream.write(data)
         stream.truncate()

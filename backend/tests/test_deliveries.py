@@ -118,3 +118,18 @@ def test_patch_budget_and_empty_files(monkeypatch):
     rows = deliveries.compare({"x": b"a\n" * 200}, {"x": b"b\n" * 200, "z": b""})["files"]
     assert rows[0]["truncated"] and len(rows[0]["patch"]) == 40
     assert rows[1]["status"] == "added"
+
+
+async def test_workspace_diff_tracks_disk_without_modifying_delivery(history):
+    client, path, ws, (_, last) = history
+    url = f"{path}/deliveries/{last}/workspace-diff"
+    (ws / "src" / "added.txt").unlink()
+    response = await client.get(url)
+    assert response.headers["cache-control"] == "no-store"
+    rows = {row["path"]: row for row in response.json()["files"]}
+    assert {name: row["status"] for name, row in rows.items()} == {
+        "src/页面.html": "modified", "src/extra.py": "added", "src/added.txt": "deleted",
+    }
+    assert "-new\n+unverified" in rows["src/页面.html"]["patch"]
+    (ws / "src" / "页面.html").write_text("new\n")
+    assert len((await client.get(url)).json()["files"]) == 2

@@ -8,7 +8,7 @@ import json
 import logging
 
 from app.agents import AgentContext, AgentResult, BaseAgent
-from app.agents.generated_files import iteration_context, write_generated_files
+from app.agents.generated_files import SourceConflict, iteration_context, write_generated_files
 from app.llm import ChatMessage, LLMProvider
 from app.models import AgentRole, TaskStatus
 
@@ -56,13 +56,14 @@ class BackendAgent(BaseAgent):
                 for field in ("tech_stack", "directory_structure", "api_design", "database_schema", "risks", "architecture_doc")
                 if field in arch_data
             }
+            context, sources = iteration_context(ctx)
             messages = [
                 self.system_message(ctx, BACKEND_SYSTEM_PROMPT),
                 ChatMessage(role="user", content=(
                     f"项目名称：{arch_data.get('project_name', 'unknown')}\n"
                     f"用户需求：{arch_data.get('requirement', '')}\n"
                     f"架构设计：\n{json.dumps(architecture, ensure_ascii=False)}\n\n"
-                    f"{iteration_context(ctx)}"
+                    f"{context}"
                     f"请生成完整后端代码。"
                 )),
             ]
@@ -74,13 +75,15 @@ class BackendAgent(BaseAgent):
 
             result = await self._llm.generate_json(messages, schema=schema, max_tokens=24000)
 
-            files_written = write_generated_files(ctx, result.get("files"))
+            files_written = write_generated_files(ctx, result.get("files"), sources=sources)
 
             return AgentResult(
                 status=TaskStatus.SUCCESS,
                 output_data={"files_written": files_written, "summary": result.get("summary", "")},
             )
 
+        except SourceConflict as exc:
+            return AgentResult(status=TaskStatus.FAILED, error=str(exc), retryable=False)
         except Exception as e:
             logger.exception("Backend Agent failed")
             return AgentResult(status=TaskStatus.FAILED, error=str(e))

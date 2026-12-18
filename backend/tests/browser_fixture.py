@@ -72,6 +72,8 @@ class CheckedBackend(BackendAgent):
         result = await super().run(ctx)
         if result.status == TaskStatus.SUCCESS:
             source = Path(ctx.workspace_path) / "src/backend"
+            if not ctx.config.get("iterations"):
+                (source / ".fixture-secret").write_text("hidden fixture")
             (source / "raw.bin").write_bytes(b"\x00\xff\x10")
             if "断言失败" in ctx.input_data["requirement"]:
                 (source / "tests/test_demo.py").write_text(
@@ -99,7 +101,6 @@ registry.register(CheckedBackend(response({"files": [
     {"path": "说明.txt", "content": "成果验收：你好，世界！\n"},
     {"path": "tests/test_demo.py", "content": "def test_delivery():\n    assert 2 + 2 == 4\n"},
     {"path": "requirements.txt", "content": "# No additional packages for this fixture\n"},
-    {"path": ".fixture-secret", "content": "hidden fixture"},
 ]})))
 registry.register(CheckedFrontend(response({"files": [
     {"path": "index.html", "content": "<p>验收前端</p>\n"},

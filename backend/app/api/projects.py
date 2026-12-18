@@ -351,6 +351,16 @@ async def download_delivery(project_id: str, seq: int, db: AsyncSession = Depend
     })
 
 
+@router.get("/{project_id}/deliveries/{seq}/workspace-diff")
+async def diff_workspace(project_id: str, seq: int, db: AsyncSession = Depends(get_db)):
+    from fastapi.responses import JSONResponse
+
+    before = await _delivery_files(db, project_id, seq)
+    current = await _artifacts(project_id, db, "snapshot")
+    changes = await asyncio.to_thread(deliveries.compare, before, current)
+    return JSONResponse(changes, headers={"Cache-Control": "no-store"})
+
+
 @router.get("/{project_id}/deliveries/{seq}/diff")
 async def diff_delivery(
     project_id: str, seq: int, base_seq: int | None = None, db: AsyncSession = Depends(get_db),

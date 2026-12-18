@@ -107,7 +107,8 @@ function VersionTools({ projectId, version, previous }: {
   projectId: string; version: Version; previous: Version[];
 }) {
   const [base, setBase] = useState<string>();
-  const [expanded, setExpanded] = useState(false);
+  const [mode, setMode] = useState<"history" | "workspace" | null>(null);
+  const [refresh, setRefresh] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const root = `/api/projects/${encodeURIComponent(projectId)}/deliveries/${version.seq}`;
@@ -132,14 +133,25 @@ function VersionTools({ projectId, version, previous }: {
   }
   return <div className="delivery-tools">
     <div className="delivery-controls">
-      <button type="button" className="button compact" aria-expanded={expanded}
-        onClick={() => setExpanded(!expanded)}>{expanded ? "收起对比" : "对比版本"}</button>
+      <button type="button" className="button compact" aria-expanded={mode === "history"}
+        onClick={() => setMode(mode === "history" ? null : "history")}>{mode === "history" ? "收起对比" : "对比版本"}</button>
+      <button type="button" className="button compact" aria-expanded={mode === "workspace"}
+        onClick={() => setMode(mode === "workspace" ? null : "workspace")}>
+        {mode === "workspace" ? "收起工作区对比" : "对比工作区"}
+      </button>
       <button type="button" className="button compact" disabled={busy} onClick={download}>
         {busy ? "正在打包…" : "下载此版本 ZIP"}
       </button>
     </div>
     {error && <p role="alert" className="task-error">版本下载失败。{error}</p>}
-    {expanded && <div className="delivery-compare">
+    {mode === "workspace" && <div className="delivery-compare">
+      <div className="delivery-bases">
+        <span>第 {version.run} 次运行 → 当前工作区</span>
+        <button type="button" className="button compact" onClick={() => setRefresh(n => n + 1)}>刷新差异</button>
+      </div>
+      <Comparison key={refresh} url={root + "/workspace-diff"} />
+    </div>}
+    {mode === "history" && <div className="delivery-compare">
       <label className="delivery-bases">对比基准
         <select value={selected} onChange={event => setBase(event.target.value)}>
           {previous.map(item => <option key={item.seq} value={item.seq}>
