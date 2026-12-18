@@ -191,6 +191,8 @@ async def get_project(project_id: str, db: AsyncSession = Depends(get_db)):
 
 @router.get("/{project_id}/tasks", response_model=list[TaskOut])
 async def list_tasks(project_id: str, db: AsyncSession = Depends(get_db)):
+    if not await db.get(Project, project_id):
+        raise HTTPException(404, "Project not found")
     result = await db.execute(
         select(Task).where(Task.project_id == project_id).order_by(Task.created_at)
         .options(selectinload(Task.dependencies))
@@ -251,6 +253,8 @@ async def list_runs(
 
 @router.get("/{project_id}/events", response_model=list[EventOut])
 async def list_events(project_id: str, after_seq: int = 0, db: AsyncSession = Depends(get_db)):
+    if not await db.get(Project, project_id):
+        raise HTTPException(404, "Project not found")
     events = await read_project_events(db, project_id, after_seq)
     return [event.to_dict() for event in events]
 

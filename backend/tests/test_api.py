@@ -140,5 +140,6 @@ async def test_create_project_validation():
 @pytest.mark.asyncio
 async def test_get_nonexistent_project():
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        resp = await client.get("/api/projects/nonexistent")
-    assert resp.status_code == 404
+        assert (await client.get("/api/projects/nonexistent")).status_code == 404
+        assert (await client.get("/api/projects/nonexistent/tasks")).status_code == 404
+        assert (await client.get("/api/projects/nonexistent/events")).status_code == 404
