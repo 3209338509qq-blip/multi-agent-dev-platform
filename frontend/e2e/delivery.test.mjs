@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer as createTCPServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -75,7 +75,18 @@ function renderedSeqs(page) {
 }
 
 async function evidence(page, filename) {
-  if (evidenceDir) await page.screenshot({ path: join(evidenceDir, filename), fullPage: true });
+  if (!evidenceDir) return;
+  await page.mouse.move(0, 0);
+  await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
+  await page.screenshot({ path: join(evidenceDir, filename), fullPage: true, animations: "disabled" });
+}
+
+async function verifyFile(page, scope, label, filename, content) {
+  const downloading = page.waitForEvent("download", { timeout: 8000 });
+  await scope.getByRole("button", { name: label, exact: true }).click();
+  const download = await downloading;
+  assert.equal(download.suggestedFilename(), filename);
+  assert.deepEqual(await readFile(await download.path()), Buffer.from(content));
 }
 
 test("integrated demo with FastAPI, SQLite, Vite and Chromium", { timeout: 90000 }, async (t) => {
@@ -234,6 +245,7 @@ test("integrated demo with FastAPI, SQLite, Vite and Chromium", { timeout: 90000
     await page.getByRole("button", { name: "刷新文件" }).click();
     await page.getByRole("button", { name: /raw\.bin/ }).click();
     await page.getByRole("alert").filter({ hasText: "Only UTF-8 text can be previewed" }).waitFor();
+    await verifyFile(page, page, "下载文件", "raw.bin", [0, 255, 16]);
     assert.equal(await page.getByRole("button", { name: /fixture-secret/ }).count(), 0);
     assert.equal((await page.request.get(projectAPI(id) + "/artifacts/file", {
       params: { path: "src/backend/.fixture-secret" },
@@ -264,6 +276,122 @@ test("integrated demo with FastAPI, SQLite, Vite and Chromium", { timeout: 90000
     assert.deepEqual(archived, expected);
     s.diagnostic("ZIP entries verified byte-for-byte: " + Object.keys(archived).join(", "));
     await evidence(page, "01-delivery.png");
+  });
+
+  await t.test("REST fallback and a second iteration retain the original plan", async (s) => {
+    const page = await openPage();
+    s.after(() => page.context().close());
+    const { id } = await createProject(page, "断线迭代验收", "验收离线事件同步");
+    await page.routeWebSocket(/\/ws\/projects\//, socket => socket.close());
+    await page.goto(projectURL(base, id));
+    await page.getByRole("button", { name: "运行 Agent" }).click();
+    await page.getByText("project_completed", { exact: true }).waitFor();
+    await page.getByText("7/7 已完成", { exact: true }).waitFor();
+    const before = await getProject(page, id);
+    await page.getByRole("button", { name: "继续迭代" }).click();
+    await page.getByLabel("补充需求或修改意见").fill("保留已有页面并增加筛选");
+    await page.getByRole("button", { name: "提交迭代并运行" }).click();
+    await page.getByText("project_completed", { exact: true }).nth(1).waitFor();
+    await page.getByText("7/7 已完成", { exact: true }).waitFor();
+    const after = await getProject(page, id);
+    assert.equal(after.status, "completed");
+    assert.equal(after.config.iterations.length, 1);
+    for (const role of ["pm", "architect"]) {
+      assert.deepEqual(retained(byRole(before, role)), retained(byRole(after, role)));
+    }
+    const rest = await history(page, id);
+    assert.deepEqual(await renderedSeqs(page), rest.map(e => e.seq));
+    await page.getByRole("searchbox", { name: "筛选事件类型" }).fill("后端开发");
+    assert((await renderedSeqs(page)).length > 0);
+    assert((await renderedSeqs(page)).length < rest.length);
+    await page.setViewportSize({ width: 375, height: 812 });
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await evidence(page, "05-mobile-iteration.png");
+    await page.getByRole("button", { name: "交付记录" }).click();
+    const deliveries = page.getByRole("region", { name: "交付记录" });
+    assert.equal(await deliveries.getByRole("article").count(), 2);
+    await deliveries.getByText("第 2 次运行 · 迭代 #1").waitFor();
+    await deliveries.getByText("保留已有页面并增加筛选").waitFor();
+    assert.equal(await deliveries.getByText("测试通过 1 / 1", { exact: true }).count(), 2);
+    const versions = deliveries.getByRole("article");
+    await versions.first().getByRole("button", { name: "对比版本" }).click();
+    await versions.first().getByText("共 1 个变更文件", { exact: false }).waitFor();
+    await versions.first().locator(".delivery-changes summary").click();
+    await versions.first().getByText("+<p>验收前端 · 新增筛选</p>", { exact: true }).waitFor();
+    await verifyFile(page, versions.first(), "下载第 1 次文件", "run-1-index.html", "<p>验收前端</p>\n");
+    await verifyFile(page, versions.first(), "下载第 2 次文件", "run-2-index.html", "<p>验收前端 · 新增筛选</p>\n");
+    const download = page.waitForEvent("download");
+    await versions.last().getByRole("button", { name: "下载此版本 ZIP" }).click();
+    const oldZip = join(state, "first-delivery.zip");
+    await (await download).saveAs(oldZip);
+    assert.equal(execFileSync(python, ["-c",
+      "import sys,zipfile; print(zipfile.ZipFile(sys.argv[1]).read('src/frontend/index.html').decode().strip())",
+      oldZip], { encoding: "utf8" }).trim(), "<p>验收前端</p>");
+    await evidence(page, "06-version-diff.png");
+    const current = versions.first();
+    await current.getByRole("button", { name: "对比工作区" }).click();
+    await current.getByText("两个版本的文件内容相同。").waitFor();
+    const local = join(state, "workspace", "projects", id, "src/frontend/index.html");
+    await writeFile(local, "<p>本地手动修改</p>\n");
+    await current.getByRole("button", { name: "刷新差异" }).click();
+    await current.locator(".delivery-changes summary").click();
+    await current.getByText("+<p>本地手动修改</p>", { exact: true }).waitFor();
+    await verifyFile(page, current, "下载工作区文件", "index.html", "<p>本地手动修改</p>\n");
+    await verifyFile(page, current, "下载第 2 次文件", "run-2-index.html", "<p>验收前端 · 新增筛选</p>\n");
+    await evidence(page, "07-workspace-diff.png");
+    await current.getByRole("button", { name: "浏览文件" }).click();
+    const files = current.getByRole("region", { name: "第 2 次运行的文件" });
+    const query = files.getByRole("searchbox", { name: "筛选版本文件" });
+    await query.fill("说明");
+    await files.getByRole("button", { name: /说明\.txt/ }).click();
+    await files.getByText("成果验收：你好，世界！").waitFor();
+    await verifyFile(page, files, "下载文件", "run-2-说明.txt", "成果验收：你好，世界！\n");
+    await query.clear();
+    await files.getByRole("button", { name: /raw\.bin/ }).click();
+    await files.getByRole("alert").filter({ hasText: "Only UTF-8" }).waitFor();
+    await verifyFile(page, files, "下载文件", "run-2-raw.bin", [0, 255, 16]);
+    await files.getByRole("button", { name: /index\.html/ }).click();
+    await files.getByText("<p>验收前端 · 新增筛选</p>").waitFor();
+    await files.getByRole("button", { name: "沙箱预览" }).click();
+    await files.frameLocator("iframe").getByText("验收前端 · 新增筛选", { exact: true }).waitFor();
+    await files.getByRole("button", { name: "源码" }).click();
+    assert.equal(await files.getByRole("button", { name: /试跑/ }).count(), 0);
+    assert.equal(await readFile(local, "utf8"), "<p>本地手动修改</p>\n");
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (evidenceDir) {
+      for (const [width, name] of [[375, "08-history-mobile"], [1280, "09-history-desktop"]]) {
+        await page.setViewportSize({ width, height: 1050 });
+        await current.evaluate(el => el.scrollIntoView({ block: "center", behavior: "instant" }));
+        await current.screenshot({ path: join(evidenceDir, name + ".png"), animations: "disabled" });
+      }
+    }
+    await page.setViewportSize({ width: 375, height: 960 });
+    const first = versions.last();
+    await first.getByRole("button", { name: "从此版本新建项目" }).click();
+    const form = first.getByRole("form", { name: "从交付新建项目" });
+    const create = form.getByRole("button", { name: "创建并打开副本" });
+    assert(await create.isDisabled());
+    await form.getByLabel("新项目名称").fill("旧版独立副本");
+    await form.getByLabel("新项目需求").fill("验收保留初版页面，新增收藏功能");
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await first.getByRole("button", { name: "收起新建表单" }).click();
+    await first.getByRole("button", { name: "从此版本新建项目" }).click();
+    assert.equal(await form.getByLabel("新项目需求").inputValue(), "验收保留初版页面，新增收藏功能");
+    if (evidenceDir) await first.screenshot({ path: join(evidenceDir, "10-fork.png"), animations: "disabled" });
+    await create.click();
+    await page.getByRole("heading", { name: "旧版独立副本" }).waitFor();
+    const copyId = page.url().split("/").at(-1);
+    assert.notEqual(copyId, id);
+    const copy = await getProject(page, copyId);
+    assert.equal(copy.status, "planning");
+    assert.equal(copy.config.forked_from.project_id, id);
+    assert.equal(await readFile(join(copy.workspace_path, "src/frontend/index.html"), "utf8"), "<p>验收前端</p>\n");
+    await page.getByRole("button", { name: "运行 Agent" }).click();
+    await page.getByText("project_completed", { exact: true }).waitFor();
+    assert.equal((await getProject(page, copyId)).status, "completed");
+    await page.getByRole("link", { name: /来源项目/ }).click();
+    await page.getByRole("heading", { name: "断线迭代验收" }).waitFor();
+    assert.equal(await readFile(local, "utf8"), "<p>本地手动修改</p>\n");
   });
 
   await t.test("failed generated tests keep diagnostics and block Git", async (s) => {

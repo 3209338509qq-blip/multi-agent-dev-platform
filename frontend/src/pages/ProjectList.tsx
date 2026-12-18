@@ -2,7 +2,44 @@ import { useEffect, useState, useCallback } from "react";
 import { listProjects, createProject, listSkills, type AgentSkill, type Project } from "../api";
 import { projectStatus } from "../status";
 
-type FilterKind = "all" | "active" | "completed" | "failed";
+import "./ProjectList.css";
+
+type FilterKind = "all" | "planning" | "active" | "completed" | "failed" | "cancelled";
+type Draft = { name: string; requirement: string; skillIds: string[] | null };
+const DRAFT_KEY = "madp:project-draft:v1";
+
+function readDraft(): Draft | null {
+  try {
+    const data = JSON.parse(sessionStorage.getItem(DRAFT_KEY) ?? "null");
+    if (!data || typeof data.name !== "string" || data.name.length > 255 ||
+        typeof data.requirement !== "string" || (data.skillIds !== null &&
+          (!Array.isArray(data.skillIds) || data.skillIds.some((id: unknown) => typeof id !== "string")))) {
+      return null;
+    }
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+function discardDraft() {
+  try { sessionStorage.removeItem(DRAFT_KEY); } catch { /* Browser storage may be disabled. */ }
+}
+
+function saveDraft(draft: Draft): string {
+  const text = draft.name + "\n" + draft.requirement;
+  if (/(?:sk-|gh[pousr]_|github_pat_)[a-z0-9_-]{12,}|bearer\s+\S+|(?:password|token|api[_-]?key|密码|密钥)["']?\s*[:=：]\s*\S|-----BEGIN .*PRIVATE KEY-----/i.test(text)) {
+    discardDraft();
+    return "疑似包含凭据，未保存草稿。请勿在需求中填写密钥。";
+  }
+  try {
+    sessionStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
+    return "草稿已暂存于本标签页";
+  } catch {
+    discardDraft();
+    return "浏览器无法暂存草稿，仍可创建项目";
+  }
+}
 
 const ACTIVE_STATUSES = new Set(["architecting", "coding", "testing", "reviewing"]);
 
@@ -27,40 +64,98 @@ const PRESETS = [
 export default function ProjectList({ onOpen, supportsSkills }: {
   onOpen: (id: string) => void; supportsSkills: boolean;
 }) {
+  const [listError, setListError] = useState("");
+  const [ready, setReady] = useState(false);
   const [projects, setProjects] = useState<Project[]>([]);
-  const [showCreate, setShowCreate] = useState(false);
-  const [name, setName] = useState("");
-  const [req, setReq] = useState("");
+  const [initialDraft] = useState(readDraft);
+  const [showCreate, setShowCreate] = useState(!!initialDraft);
+  const [name, setName] = useState(initialDraft?.name ?? "");
+  const [req, setReq] = useState(initialDraft?.requirement ?? "");
+  const [draftMessage, setDraftMessage] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [skills, setSkills] = useState<AgentSkill[]>([]);
-  const [selectedSkillIds, setSelectedSkillIds] = useState<string[] | null>(null);
+  const [selectedSkillIds, setSelectedSkillIds] = useState<string[] | null>(supportsSkills ? initialDraft?.skillIds ?? null : null);
+  const [skillsLoading, setSkillsLoading] = useState(supportsSkills);
   const [skillError, setSkillError] = useState(false);
   const [filter, setFilter] = useState<FilterKind>("all");
   const [query, setQuery] = useState("");
-  const skillIds = selectedSkillIds ?? skills.map(skill => skill.name);
+  const skillIds = skills.filter(s => selectedSkillIds === null || selectedSkillIds.includes(s.name)).map(s => s.name);
+  const hasDraft = !!(name || req || selectedSkillIds !== null);
+
+  useEffect(() => {
+    if (hasDraft) {
+      setDraftMessage(saveDraft({ name, requirement: req, skillIds: selectedSkillIds }));
+    } else {
+      discardDraft();
+      setDraftMessage("");
+    }
+  }, [hasDraft, name, req, selectedSkillIds]);
+
+  function clearDraft() {
+    discardDraft();
+    setName("");
+    setReq("");
+    setSelectedSkillIds(null);
+    setError("");
+  }
 
   useEffect(() => {
     if (!supportsSkills) return;
-    let current = true;
-    listSkills().then(
-      available => { if (current) setSkills(available); },
-      () => { if (current) setSkillError(true); },
-    );
-    return () => { current = false; };
+    let request = 0;
+    const refreshSkills = async () => {
+      const id = ++request;
+      setSkillsLoading(true);
+      try {
+        const available = await listSkills();
+        if (id !== request) return;
+        setSkills(available);
+        setSelectedSkillIds(prev => prev?.filter(name => available.some(s => s.name === name)) ?? null);
+        setSkillError(false);
+      } catch {
+        if (id === request) {
+          setSkillError(true);
+          setSkills([]);
+        }
+      } finally {
+        if (id === request) setSkillsLoading(false);
+      }
+    };
+    void refreshSkills();
+    window.addEventListener("madp:skills-changed", refreshSkills);
+    return () => {
+      request++;
+      window.removeEventListener("madp:skills-changed", refreshSkills);
+    };
   }, [supportsSkills]);
 
-  const load = useCallback(async () => {
-    try {
-      setProjects(await listProjects());
-    } catch (err) {
-      setError(String(err));
+  const [revision, setRevision] = useState(0);
+  const refresh = useCallback(() => setRevision(n => n + 1), []);
+  useEffect(() => {
+    let current = true;
+    let timer: number;
+    async function load() {
+      let delay = 15000;
+      try {
+        const data = await listProjects();
+        if (!current) return;
+        setProjects(data);
+        setReady(true);
+        setListError("");
+        if (data.some(p => ACTIVE_STATUSES.has(p.status))) delay = 3000;
+      } catch (err) {
+        if (current) setListError(String(err));
+      } finally {
+        if (current) timer = window.setTimeout(load, delay);
+      }
     }
-  }, []);
-  useEffect(() => { load(); }, [load]);
+    void load();
+    window.addEventListener("focus", refresh);
+    return () => { current = false; window.clearTimeout(timer); window.removeEventListener("focus", refresh); };
+  }, [revision, refresh]);
 
   const handleCreate = async () => {
-    if (!name.trim() || !req.trim()) return;
+    if (loading || skillsLoading || !name.trim() || !req.trim()) return;
     setLoading(true);
     setError("");
     try {
@@ -68,7 +163,8 @@ export default function ProjectList({ onOpen, supportsSkills }: {
         name, requirement: req,
         ...(skillIds.length ? { config: { skill_ids: skillIds } } : {}),
       });
-      setName(""); setReq(""); setShowCreate(false);
+      clearDraft();
+      setShowCreate(false);
       onOpen(p.id);
     } catch (err) {
       setError(String(err));
@@ -82,22 +178,21 @@ export default function ProjectList({ onOpen, supportsSkills }: {
   const keyword = query.trim().toLowerCase();
   const visibleProjects = projects.filter(project => {
     if (filter === "active" && !ACTIVE_STATUSES.has(project.status)) return false;
-    if (filter === "completed" && project.status !== "completed") return false;
-    if (filter === "failed" && project.status !== "failed" && project.status !== "cancelled") return false;
+    if (filter !== "all" && filter !== "active" && filter !== project.status) return false;
     if (keyword && !`${project.name} ${project.requirement}`.toLowerCase().includes(keyword)) return false;
     return true;
   });
 
   return (
-    <div className="page-stack">
+    <div className="page-stack project-overview">
       <section className="workspace-heading">
         <div>
           <p className="eyebrow">Multi-Agent Workspace</p>
           <h1>项目列表</h1>
           <p className="requirement">输入软件需求，自动编排需求拆解、架构设计、前后端编码、测试验证与代码审查。</p>
         </div>
-        <button type="button" onClick={() => setShowCreate(open => !open)} className="button primary">
-          {showCreate ? "收起表单" : "＋ 新建项目"}
+        <button type="button" aria-expanded={showCreate} onClick={() => setShowCreate(open => !open)} className="button primary">
+          {showCreate ? "收起表单" : hasDraft ? "继续编辑草稿" : "＋ 新建项目"}
         </button>
       </section>
 
@@ -107,6 +202,9 @@ export default function ProjectList({ onOpen, supportsSkills }: {
         <div data-tone="good"><span>已交付</span><strong>{completed}</strong></div>
       </div>
 
+      {listError && <div role="alert" className="error-note">
+        项目列表读取失败，{listError} <button className="button compact" onClick={refresh}>重试</button>
+      </div>}
       {error && <p role="alert" className="error-note">{error}</p>}
 
       {showCreate && (
@@ -118,7 +216,7 @@ export default function ProjectList({ onOpen, supportsSkills }: {
                 <button
                   key={preset.label}
                   type="button"
-                  className="preset-chip"
+                  disabled={loading} className="preset-chip"
                   onClick={() => { setName(preset.name); setReq(preset.requirement); }}
                 >
                   {preset.label}
@@ -127,13 +225,23 @@ export default function ProjectList({ onOpen, supportsSkills }: {
             </div>
           </div>
           <label htmlFor="project-name">项目名称</label>
-          <input id="project-name" value={name} onChange={e => setName(e.target.value)} placeholder="项目名称" required autoFocus />
+          <input disabled={loading} id="project-name" maxLength={255} value={name} onChange={e => setName(e.target.value)} placeholder="项目名称" required autoFocus />
           <label htmlFor="project-requirement">软件需求</label>
-          <textarea id="project-requirement" value={req} onChange={e => setReq(e.target.value)} placeholder="描述你的软件需求..." rows={3} required />
-          {supportsSkills && (skills.length > 0 || skillError) && (
-            <fieldset className="skill-picker">
+          <textarea disabled={loading} id="project-requirement" value={req} onChange={e => setReq(e.target.value)} placeholder="描述你的软件需求..." rows={3} required />
+          {hasDraft && <div className="project-draft">
+            <span role="status">{draftMessage}</span>
+            <button className="button compact ghost" type="button" disabled={loading}
+              onClick={() => { if (window.confirm("清除当前项目草稿与技能选择？")) clearDraft(); }}>清除草稿</button>
+          </div>}
+          {supportsSkills && (skills.length > 0 || skillError || skillsLoading) && (
+            <fieldset className="skill-picker" disabled={loading || skillsLoading}>
               <legend>Agent 技能</legend>
-              {skillError && <p className="subtle" role="status">当前无法加载技能目录</p>}
+              {skillsLoading ? <p className="subtle" role="status">正在读取技能…</p> : skillError && (
+                <div className="actions">
+                  <p className="subtle" role="status">技能目录不可用，直接创建将不启用技能。</p>
+                  <button type="button" className="button compact" onClick={() => window.dispatchEvent(new Event("madp:skills-changed"))}>重试加载技能</button>
+                </div>
+              )}
               {skills.map(skill => (
                 <label key={skill.name} htmlFor={"skill-" + skill.name}>
                   <input
@@ -149,8 +257,8 @@ export default function ProjectList({ onOpen, supportsSkills }: {
             </fieldset>
           )}
           <div className="actions">
-            <button type="submit" disabled={loading} className="button primary">{loading ? "创建中..." : "创建项目"}</button>
-            <button type="button" onClick={() => setShowCreate(false)} className="button">取消</button>
+            <button type="submit" disabled={loading || skillsLoading || !name.trim() || !req.trim()} className="button primary">{loading ? "创建中..." : "创建项目"}</button>
+            <button type="button" disabled={loading} onClick={() => setShowCreate(false)} className="button">收起</button>
           </div>
         </form>
       )}
@@ -160,9 +268,11 @@ export default function ProjectList({ onOpen, supportsSkills }: {
           <div className="filter-tabs" role="group" aria-label="按状态筛选">
             {([
               ["all", "全部"],
+              ["planning", "待启动"],
               ["active", "运行中"],
               ["completed", "已交付"],
-              ["failed", "失败/取消"],
+              ["failed", "失败"],
+              ["cancelled", "已取消"],
             ] as const).map(([key, label]) => (
               <button
                 key={key}
@@ -186,8 +296,13 @@ export default function ProjectList({ onOpen, supportsSkills }: {
         </div>
       )}
 
+      {projects.length > 0 && (keyword || filter !== "all") && <div className="project-matches">
+        <span role="status">匹配 {visibleProjects.length} / {projects.length} 个项目</span>
+        <button type="button" className="button compact" onClick={() => { setFilter("all"); setQuery(""); }}>清空筛选</button>
+      </div>}
       <section className="project-list" aria-label="项目">
-        {projects.length === 0 && <p className="panel empty">暂无项目，点击右上角「新建项目」开始一次多 Agent 研发交付。</p>}
+        {!ready && !listError && <p className="empty" role="status">正在读取项目…</p>}
+        {ready && projects.length === 0 && <p className="panel empty">暂无项目，点击右上角「新建项目」开始一次多 Agent 研发交付。</p>}
         {projects.length > 0 && visibleProjects.length === 0 && <p className="panel empty">没有匹配当前筛选条件的项目</p>}
         {visibleProjects.map(p => (
           <button key={p.id} onClick={() => onOpen(p.id)} className="project-row">

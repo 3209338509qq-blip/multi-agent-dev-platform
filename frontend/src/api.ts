@@ -19,10 +19,15 @@ export interface Event {
 }
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
-  const response = await fetch(BASE + path, options);
+  const timeout = path.includes("/preview/") ? 270_000 : options?.method ? 65_000 : 15_000;
+  const response = await fetch(BASE + path, { signal: AbortSignal.timeout(timeout), ...options });
   if (!response.ok) {
     const body = await response.json().catch(() => null);
-    throw new Error(typeof body?.detail === "string" ? body.detail : `请求失败 (${response.status})`);
+    const detail = body?.detail;
+    if (Array.isArray(detail)) {
+      throw new Error(detail.map(item => [item.loc?.at(-1), item.msg].filter(Boolean).join(" · ")).join("，"));
+    }
+    throw new Error(typeof detail === "string" ? detail : `请求失败 (${response.status})`);
   }
   return response.json();
 }
@@ -69,6 +74,13 @@ export function createProject(data: { name: string; requirement: string; descrip
   return request("/projects", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) });
 }
 
+export function forkDelivery(id: string, seq: number, name: string, requirement: string): Promise<Project> {
+  return request(`/projects/${encodeURIComponent(id)}/deliveries/${seq}/fork`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name, requirement }),
+  });
+}
+
 export function runProject(id: string): Promise<{ status: string }> {
   return request("/projects/" + encodeURIComponent(id) + "/run", { method: "POST" });
 }
@@ -103,6 +115,7 @@ export interface AgentRun {
   model: string | null;
   prompt_tokens: number;
   completion_tokens: number;
+  total_tokens?: number;
   duration_ms: number;
   error: string | null;
   started_at: string;
@@ -186,7 +199,7 @@ export function getPreviewStatus(id: string): Promise<PreviewStatus> {
   return request("/projects/" + encodeURIComponent(id) + "/preview/status");
 }
 
-export function startPreview(id: string, mode: "auto" | "frontend" | "backend" = "auto"): Promise<PreviewStatus> {
+export function startPreview(id: string, mode: "auto" | "frontend" | "backend" | "fullstack" = "auto"): Promise<PreviewStatus> {
   return request("/projects/" + encodeURIComponent(id) + "/preview/start?mode=" + encodeURIComponent(mode), {
     method: "POST",
   });
@@ -229,80 +242,124 @@ export function getEvents(id: string, afterSeq = 0): Promise<Event[]> {
   return request("/projects/" + encodeURIComponent(id) + "/events?after_seq=" + afterSeq);
 }
 
-export function connectWS(projectId: string, onEvent: (event: Event) => void, onReconnect?: () => void): () => void {
+export type Connection = "connecting" | "live" | "polling" | "offline";
+
+export function connectWS(
+  projectId: string, onEvent: (event: Event) => void,
+  onReconnect?: () => void, onStatus?: (status: Connection) => void,
+): () => void {
   const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
   const url = protocol + "//" + window.location.host + "/ws/projects/" + encodeURIComponent(projectId);
-  let socket: WebSocket;
+  let socket: WebSocket | undefined;
   let timer: number | undefined;
+  let fallback: number | undefined;
   let nextSeq = 0;
   let retryDelay = 500;
   let closed = false;
+  let online = false;
+  let polling = false;
+
+  function accept(event: Event) {
+    if (closed || !event || !Number.isSafeInteger(event.seq) || event.seq < nextSeq ||
+        typeof event.type !== "string" || typeof event.ts !== "string") return;
+    nextSeq = event.seq + 1;
+    onEvent(event);
+  }
+
+  // 与 WebSocket 共用包含起点的游标。迟到的分页结果只补充尚未显示的事件。
+  async function poll() {
+    if (closed || online || polling) return;
+    polling = true;
+    try {
+      while (!closed && !online) {
+        const from = nextSeq;
+        const page = await getEvents(projectId, from);
+        if (closed || online) return;
+        page.forEach(accept);
+        onStatus?.("polling");
+        if (page.length < 500 || nextSeq === from) break;
+      }
+    } catch {
+      if (!closed && !online) onStatus?.("offline");
+    } finally {
+      polling = false;
+    }
+  }
+
+  function disconnected() {
+    if (closed) return;
+    online = false;
+    onStatus?.("connecting");
+    timer = window.setTimeout(() => connect(true), retryDelay);
+    retryDelay = Math.min(retryDelay * 2, 10000);
+  }
 
   function connect(reconnecting = false) {
-    socket = new WebSocket(url + "?after_seq=" + nextSeq);
+    if (closed) return;
+    try {
+      socket = new WebSocket(url + "?after_seq=" + nextSeq);
+    } catch {
+      disconnected();
+      return;
+    }
     socket.onopen = () => {
-      retryDelay = 500;
-      if (reconnecting && !closed) onReconnect?.();
+      if (closed) return;
+      online = true;
+      onStatus?.("live");
+      if (reconnecting) onReconnect?.();
     };
     socket.onmessage = (message) => {
       let event: Event;
-      try {
-        event = JSON.parse(message.data);
-      } catch {
-        return;
-      }
-      if (!event || !Number.isInteger(event.seq) || event.seq < nextSeq) return;
-      nextSeq = event.seq + 1;
-      onEvent(event);
+      try { event = JSON.parse(message.data); } catch { return; }
+      retryDelay = 500;
+      accept(event);
     };
-    socket.onclose = () => {
-      if (closed) return;
-      timer = window.setTimeout(() => connect(true), retryDelay);
-      retryDelay = Math.min(retryDelay * 2, 5000);
-    };
+    socket.onclose = disconnected;
   }
 
   connect();
+  fallback = window.setInterval(poll, 3000);
   return () => {
     closed = true;
     window.clearTimeout(timer);
-    socket.onmessage = null;
-    socket.close();
+    window.clearInterval(fallback);
+    socket?.close();
   };
 }
 
 export interface Artifact { path: string; size: number }
 export interface ArtifactPreview extends Artifact { content: string }
+export interface DeliveryVersion { seq: number; run: number; commit: string }
 
-async function artifactRequest<T>(id: string, suffix = ""): Promise<T> {
-  const r = await fetch(`${BASE}/projects/${encodeURIComponent(id)}/artifacts${suffix}`);
-  if (!r.ok) {
-    const body = await r.json().catch(() => ({}));
-    throw new Error(body.detail || `请求失败 (${r.status})`);
-  }
-  return r.json();
+function artifactRoot(id: string, version?: DeliveryVersion) {
+  return "/projects/" + encodeURIComponent(id) + (version ? "/deliveries/" + version.seq : "");
 }
-export const listArtifacts = (id: string) => artifactRequest<{ files: Artifact[] }>(id);
-export const previewArtifact = (id: string, path: string) =>
-  artifactRequest<ArtifactPreview>(id, `/file?path=${encodeURIComponent(path)}`);
-export async function downloadArtifacts(id: string): Promise<void> {
-  const r = await fetch(`${BASE}/projects/${encodeURIComponent(id)}/artifacts/download`);
+
+export const listArtifacts = (id: string, version?: DeliveryVersion) =>
+  request<{ files: Artifact[] }>(artifactRoot(id, version) + "/artifacts", { cache: "no-store" });
+export const previewArtifact = (id: string, path: string, version?: DeliveryVersion) =>
+  request<ArtifactPreview>(artifactRoot(id, version) + "/artifacts/file?path=" + encodeURIComponent(path),
+    { cache: "no-store", signal: AbortSignal.timeout(35000) });
+
+export async function downloadArtifacts(id: string, version?: DeliveryVersion, path?: string): Promise<void> {
+  const root = BASE + artifactRoot(id, version) + (version ? "" : "/artifacts");
+  const query = path === undefined ? "" : "?path=" + encodeURIComponent(path);
+  const r = await fetch(root + "/download" + query, { cache: "no-store", signal: AbortSignal.timeout(60000) });
   if (!r.ok) {
     const body = await r.json().catch(() => ({}));
     throw new Error(body.detail || `下载失败 (${r.status})`);
   }
+  if (path !== undefined && r.headers.get("content-type")?.split(";")[0] !== "application/octet-stream") {
+    throw new Error("服务器没有返回单个文件，请检查后端版本。");
+  }
   const url = URL.createObjectURL(await r.blob());
   const a = document.createElement("a");
   a.href = url;
-  a.download = `project-${id}.zip`;
+  const suffix = version ? `-run-${version.run}-${version.commit.slice(0, 10)}` : "";
+  a.download = path === undefined ? `project-${id}${suffix}.zip`
+    : (version ? `run-${version.run}-` : "") + path.split("/").pop();
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
-export interface AgentRun {
-  id: string; task_id: string; agent_role: string; status: string;
-  model: string | null; prompt_tokens: number; completion_tokens: number;
-  duration_ms: number; error: string | null; started_at: string; finished_at: string | null;
 }
 
 export function listRuns(id: string, taskId: string, offset: number, limit: number) {

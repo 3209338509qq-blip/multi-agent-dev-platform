@@ -7,3 +7,8 @@
 **/.pytest_cache
 backend/data
 frontend/dist
+workspace
+backend/workspace
+.demo-data
+.demo-runtime
+dist

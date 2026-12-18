@@ -1,0 +1,258 @@
+"""Real Git objects under temporary workspaces, no external repositories."""
+import asyncio
+import io
+import zipfile
+from urllib.parse import unquote
+
+import pytest
+from httpx import AsyncClient, ASGITransport
+
+from app import database
+from app.agents import AgentContext
+from app.agents.git import GitAgent
+from app.config import get_settings
+from app.main import app
+from app.models import AgentRole, Event, Project, ProjectStatus, TaskStatus
+from app.services import deliveries, artifacts, publish
+
+
+@pytest.fixture
+async def history(tmp_path, monkeypatch):
+    engine = database.create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/db.sqlite")
+    monkeypatch.setattr(database, "engine", engine)
+    monkeypatch.setattr(database, "async_session_factory", database.async_sessionmaker(engine, expire_on_commit=False))
+    monkeypatch.setattr(get_settings(), "workspace_root", str(tmp_path))
+    async with app.router.lifespan_context(app), AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        project = (await client.post("/api/projects", json={"name": "history", "requirement": "test"})).json()
+        pid = project["id"]
+        ws = tmp_path / "projects" / pid
+        src = ws / "src"
+        src.mkdir()
+        (src / "页面.html").write_text("old\n")
+        (src / "remove.py").write_text("old")
+        (src / "binary.bin").write_bytes(b"\x00\xff")
+        (src / "empty.txt").touch()
+        (src / ".private").write_text("secret")
+        (src / "alias").symlink_to(src / ".private")
+        ctx = AgentContext("git", pid, AgentRole.GIT, "commit", "", workspace_path=ws)
+        seqs = []
+        for i in range(2):
+            if i:
+                (src / "页面.html").write_text("new\n")
+                (src / "remove.py").unlink()
+                (src / "added.txt").write_text("new")
+                (src / "binary.bin").write_bytes(b"\x00\x01")
+            result = await GitAgent().run(ctx)
+            assert result.status == TaskStatus.SUCCESS, result.error
+            async with database.async_session_factory() as db:
+                (await db.get(Project, pid)).status = ProjectStatus.COMPLETED
+                event = Event(project_id=pid, type="project_completed",
+                              payload={"delivery": {"commit": result.output_data["hash"]}})
+                db.add(event)
+                await db.commit()
+                seqs.append(event.id)
+        (src / "页面.html").write_text("unverified")
+        (src / "extra.py").write_text("unverified")
+        yield client, f"/api/projects/{pid}", ws, seqs
+    await engine.dispose()
+
+
+async def test_snapshot_excludes_later_changes_private_files_and_links(history):
+    client, path, ws, (first, last) = history
+    resp = await client.get(f"{path}/deliveries/{first}/download")
+    assert resp.status_code == 200, resp.content
+    assert resp.headers["cache-control"] == "no-store"
+    with zipfile.ZipFile(io.BytesIO(resp.content)) as z:
+        assert sorted(z.namelist()) == ["src/binary.bin", "src/empty.txt", "src/remove.py", "src/页面.html"]
+        assert z.read("src/页面.html") == b"old\n"
+    assert (ws / "src/页面.html").read_text() == "unverified"
+    response = await client.get(f"{path}/deliveries/{last}/diff?base_seq={first}")
+    rows = {row["path"]: row for row in response.json()["files"]}
+    assert rows["src/binary.bin"]["binary"] and rows["src/binary.bin"]["patch"] is None
+    assert rows["src/remove.py"]["status"] == "deleted"
+    assert rows["src/added.txt"]["status"] == "added"
+    assert "-old\n+new\n" in rows["src/页面.html"]["patch"]
+    assert len(rows) == 4
+    assert (await client.get(f"{path}/deliveries/{last}/diff?base_seq={last}")).status_code == 422
+    assert (await client.get(f"{path}/deliveries/{2**63}/download")).status_code == 422
+
+
+async def test_browse_and_download_individual_versions(history):
+    client, path, ws, (first, last) = history
+    old, new = (f"{path}/deliveries/{seq}" for seq in (first, last))
+    listing = await client.get(old + "/artifacts")
+    assert {row["path"]: row["size"] for row in listing.json()["files"]} == {
+        "src/binary.bin": 2, "src/empty.txt": 0, "src/remove.py": 3, "src/页面.html": 4,
+    }
+    (ws / "src/binary.bin").write_bytes(b"\x00\x02")
+    for url, text, binary in [
+        (old, "old\n", b"\x00\xff"),
+        (new, "new\n", b"\x00\x01"),
+        (path, "unverified", b"\x00\x02"),
+    ]:
+        files = url + "/artifacts"
+        download = (files if url == path else url) + "/download"
+        for name, content in [("src/页面.html", text), ("src/empty.txt", "")]:
+            preview = await client.get(files + "/file", params={"path": name})
+            assert preview.json() == {"path": name, "size": len(content.encode()), "content": content}
+            response = await client.get(download, params={"path": name})
+            assert response.status_code == 200 and response.content == content.encode()
+            disposition = unquote(response.headers["content-disposition"])
+            assert disposition.startswith("attachment;") and name.split("/")[-1] in disposition
+            assert response.headers["content-type"] == "application/octet-stream"
+            assert response.headers["x-content-type-options"] == "nosniff"
+            assert response.headers["cache-control"] == "no-store"
+        params = {"path": "src/binary.bin"}
+        assert (await client.get(files + "/file", params=params)).status_code == 415
+        assert (await client.get(download, params=params)).content == binary
+    assert (ws / "src/页面.html").read_text() == "unverified"
+
+
+async def test_individual_delivery_files_obey_filters_and_limits(history, monkeypatch):
+    client, path, _, (first, _) = history
+    url = f"{path}/deliveries/{first}"
+    for suffix in ["/artifacts/file", "/download"]:
+        for name in ["", "src/.private", "../secret", "src/alias", "src/added.txt", "src/extra.py"]:
+            assert (await client.get(url + suffix, params={"path": name})).status_code in {403, 404}
+    params = {"path": "src/页面.html"}
+    monkeypatch.setattr(artifacts, "MAX_PREVIEW_BYTES", 3)
+    assert (await client.get(url + "/artifacts/file", params=params)).status_code == 413
+    assert (await client.get(url + "/download", params=params)).content == b"old\n"
+    monkeypatch.setattr(artifacts, "MAX_FILE_BYTES", 3)
+    assert (await client.get(url + "/download", params=params)).status_code == 413
+
+
+async def test_git_blocks_exportable_hardlinks_before_commit(history):
+    _, _, ws, _ = history
+    (ws / "src" / "copy.txt").hardlink_to(ws / "src" / ".private")
+    ctx = AgentContext("git", ws.name, AgentRole.GIT, "commit", "", workspace_path=ws)
+    result = await GitAgent().run(ctx)
+    assert result.status == TaskStatus.FAILED
+    assert "硬链接" in result.error
+
+
+async def test_history_authorizes_only_project_completion_events(history, monkeypatch):
+    client, path, ws, (first, last) = history
+    other = (await client.post("/api/projects", json={"name": "other", "requirement": "test"})).json()["id"]
+    foreign = f"/api/projects/{other}/deliveries/{first}"
+    for suffix in ["/download", "/artifacts", "/artifacts/file?path=src/remove.py", "/download?path=src/remove.py"]:
+        assert (await client.get(foreign + suffix)).status_code == 404
+    assert (await client.get(f"{path}/deliveries/1/download")).status_code == 404
+    monkeypatch.setattr(artifacts, "MAX_TOTAL_BYTES", 2)
+    assert (await client.get(f"{path}/deliveries/{first}/download")).status_code == 413
+    (ws / ".git").rename(ws / ".saved")
+    (ws / ".git").symlink_to(ws / ".saved")
+    assert (await client.get(f"{path}/deliveries/{last}/diff")).status_code == 409
+
+
+async def test_publish_uses_verified_commit_even_if_workspace_is_dirty(history, monkeypatch):
+    client, path, ws, _ = history
+    import shutil
+
+    async def capture(gh, data, body):
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            assert z.read("src/页面.html") == b"new\n"
+            assert "src/extra.py" not in z.namelist()
+        return "https://github.com/example/demo"
+
+    monkeypatch.setattr(shutil, "which", lambda name: "gh")
+    monkeypatch.setattr(publish, "publish_snapshot", capture)
+    response = await client.post(f"{path}/publish-github", json={"repo_name": "demo"})
+    assert response.status_code == 200, response.content
+
+
+def test_patch_budget_and_empty_files(monkeypatch):
+    monkeypatch.setattr(deliveries, "PATCH_BUDGET", 40)
+    rows = deliveries.compare({"x": b"a\n" * 200}, {"x": b"b\n" * 200, "z": b""})["files"]
+    assert rows[0]["truncated"] and len(rows[0]["patch"]) == 40
+    assert rows[1]["status"] == "added"
+
+
+async def test_workspace_diff_tracks_disk_without_modifying_delivery(history):
+    client, path, ws, (_, last) = history
+    url = f"{path}/deliveries/{last}/workspace-diff"
+    (ws / "src" / "added.txt").unlink()
+    response = await client.get(url)
+    assert response.headers["cache-control"] == "no-store"
+    rows = {row["path"]: row for row in response.json()["files"]}
+    assert {name: row["status"] for name, row in rows.items()} == {
+        "src/页面.html": "modified", "src/extra.py": "added", "src/added.txt": "deleted",
+    }
+    assert "-new\n+unverified" in rows["src/页面.html"]["patch"]
+    (ws / "src" / "页面.html").write_text("new\n")
+    assert len((await client.get(url)).json()["files"]) == 2
+
+
+async def test_fork_uses_historical_files_and_fresh_project_state(history):
+    client, path, ws, (first, last) = history
+    url = f"{path}/deliveries/{first}/fork"
+    body = {"name": " 分支项目 ", "requirement": " 保留旧版，添加搜索 "}
+    assert (await client.post(url, json={**body, "config": {"github_url": "fake"}})).status_code == 422
+    assert (await client.post(url, json={**body, "requirement": " "})).status_code == 422
+    assert (await client.post("/api/projects", json={**body, "config": {"forked_from": {}}})).status_code == 422
+    response = await client.post(url, json=body)
+    assert response.status_code == 201, response.text
+    new = response.json()
+    assert new["name"] == "分支项目" and new["status"] == "planning"
+    assert set(new["config"]) == {"forked_from"}
+    origin = new["config"]["forked_from"]
+    assert origin["seq"] == first and origin["project_id"] == ws.name and len(origin["commit"]) >= 40
+    root = ws.parent / new["id"]
+    assert root != ws and not (root / ".git").exists()
+    assert sorted(p.name for p in (root / "src").iterdir()) == ["binary.bin", "empty.txt", "remove.py", "页面.html"]
+    assert (root / "src/binary.bin").read_bytes() == b"\x00\xff"
+    assert (root / "src/页面.html").read_text() == "old\n"
+    (root / "src/页面.html").write_text("independent")
+    assert (ws / "src/页面.html").read_text() == "unverified"
+    tasks = (await client.get("/api/projects/" + new["id"])).json()["tasks"]
+    assert len(tasks) == 1 and tasks[0]["input_data"]["requirement"] == "保留旧版，添加搜索"
+    assert (await client.post(f"/api/projects/{new['id']}/deliveries/{last}/fork", json=body)).status_code == 404
+
+
+async def test_fork_copy_failure_cleans_up(history, monkeypatch):
+    from app.services import workspace_files
+    client, path, ws, (first, _) = history
+    original = workspace_files.create_binary
+
+    def fail_after_first(root, relative, data):
+        if (root / "src").exists():
+            raise OSError("disk full")
+        original(root, relative, data)
+
+    monkeypatch.setattr(workspace_files, "create_binary", fail_after_first)
+    body = {"name": "副本", "requirement": "添加搜索"}
+    response = await client.post(f"{path}/deliveries/{first}/fork", json=body)
+    assert response.status_code == 409
+    assert list(ws.parent.iterdir()) == [ws]
+    assert len((await client.get("/api/projects")).json()) == 1
+
+
+async def test_fork_cannot_reuse_an_existing_directory(history, monkeypatch):
+    from app.api import projects
+
+    client, path, ws, (first, _) = history
+    monkeypatch.setattr(projects, "_generate_id", lambda: ws.name)
+    response = await client.post(f"{path}/deliveries/{first}/fork",
+                                 json={"name": "副本", "requirement": "添加搜索"})
+    assert response.status_code == 409
+    assert (ws / "src/页面.html").read_text() == "unverified"
+    assert (ws / ".git").is_dir()
+
+
+async def test_concurrent_previews_only_open_stdin_for_batch_reads(history, monkeypatch):
+    client, path, _, (first, _) = history
+    spawn = asyncio.create_subprocess_exec
+    inputs = []
+
+    async def observe(*args, **kwargs):
+        inputs.append(("ls-tree" in args, kwargs["stdin"]))
+        return await spawn(*args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", observe)
+    url = f"{path}/deliveries/{first}/artifacts/file"
+    replies = await asyncio.gather(*(client.get(url, params={"path": "src/页面.html"}) for _ in range(6)))
+    assert all(r.status_code == 200 and r.json()["content"] == "old\n" for r in replies)
+    assert inputs.count((True, asyncio.subprocess.DEVNULL)) == 6
+    assert inputs.count((False, asyncio.subprocess.PIPE)) == 6

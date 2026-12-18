@@ -10,47 +10,60 @@
 | --- | --- |
 | `/api/projects/{id}/artifacts` | `{files: [{path, size}]}`，相对路径、字节数 |
 | `/api/projects/{id}/artifacts/file?path=src/backend/app.py` | `{path, size, content}`，UTF-8 文本 |
+| `/api/projects/{id}/artifacts/download?path=src/backend/app.py` | 当前磁盘上的单文件附件，保留原始字节 |
 | `/api/projects/{id}/artifacts/download` | `application/zip` 附件，保留相对目录 |
 
-前端详情页增加成果面板：进入时加载列表，手动刷新、选择文件、显示代码或错误、下载 ZIP。快速切换文件会丢弃过时的预览响应。文本通过 React 转义显示，不渲染 HTML、不执行代码。Vite 开发代理保留 `/api`，与 FastAPI 路由一致。
+前端详情页增加成果面板：进入时加载列表，手动刷新、选择文件、显示代码或错误、下载 ZIP。快速切换文件会丢弃过时的预览响应。默认以转义文本显示源码。HTML 可显式切换到独立沙箱预览，外部资源受限。全栈试跑会在本机执行生成后端，仅限可信项目。Vite 开发代理保留 `/api`，与 FastAPI 路由一致。
 
 ## 边界与限制
 
 - 先查项目存在性（404），再核对数据库路径必须等于配置根目录下 `projects/<id>`。配置目录有路径别名时，也接受其规范路径下的同一项目。实际读取从规范根目录逐级打开。
 - ID 仅允许字母、数字、下划线及连字符；拒绝绝对路径、空路径段、点目录、反斜线、NUL 与越界路径（403）。
 - 从可信配置根目录逐级打开项目目录，目录及文件使用 `O_NOFOLLOW`、基于文件描述符读取；拒绝目录/文件符号链接和非普通文件（Linux/POSIX 后端）。
-- 列表和 ZIP 排除隐藏文件/目录（含 `.agent`、`.git`、`.env`）、`node_modules`、`__pycache__`、`venv`、`dist`、`build` 以及 `.pem`、`.key`、`.pyc`；预览不能直接绕过这些过滤。
+- 列表和 ZIP 排除隐藏文件/目录（含 `.agent`、`.git`、`.env`）、`node_modules`、`__pycache__`、`venv`、`dist`、`build` 以及密钥、证书、Python 字节码、常见 SQLite 数据文件、日志和具有多个硬链接的文件；预览不能直接绕过这些过滤。
 - 最多 1000 文件、单文件 8 MiB、总量 32 MiB、目录深度 32；超过返回 413，整个列表/打包失败，不静默截断。ZIP 在内存中构建，放到线程池执行，读取时再次限制大小。
-- 单文件预览上限 256 KiB（413），非 UTF-8 或含 NUL 内容返回 415；二进制仍可打包下载。
+- 单文件预览上限 256 KiB（413），非 UTF-8 或含 NUL 内容返回 415。可以单独下载二进制或超过预览上限的文件，单文件最多 8 MiB。下载接口省略 `path` 时返回 ZIP，传入空路径会被拒绝。
 - 存在但为空的项目返回空列表/有效空 ZIP；前端空列表时禁用下载。不存在的工作区返回 404。
 - 运行中也可读取，显示当前磁盘内容；并非一致性快照或质量验收结果。并发改写/删除可能使本次请求失败，用户可刷新重试。
 - 沿用平台现有访问控制；本次未新增用户认证与项目所有权系统。过滤不等于完整密钥识别：普通源码内的秘密仍可能随成果导出。
 
-## 修改文件
+## 历史版本
 
-- `backend/app/api/projects.py`：三个 GET 路由、项目查找、线程池调用。
-- `backend/app/services/artifacts.py`：统一路径约束、过滤、文件读取和 ZIP。
-- `backend/tests/test_artifacts.py`：真实 SQLite/HTTP/文件系统集成测试。
-- `frontend/src/api.ts`：成果类型、错误处理、预览与 Blob 下载。
-- `frontend/src/pages/ProjectArtifacts.tsx`：成果列表、刷新、预览、下载及状态。
-- `frontend/src/pages/ProjectDetail.tsx`：面板入口。
-- `frontend/vite.config.ts`：修正开发代理路径。
-- `docs/project-artifacts.md`：接口、验证与范围说明。
+「成果文件」读取当前工作区。「交付记录」按本地 Git 提交读取文件。即使下一轮迭代失败，也可以下载之前成功交付的版本。下载和对比都不会切换分支或覆盖当前文件。
 
-## 验收
+- `GET /api/projects/{id}/deliveries/{seq}/artifacts` 列出指定交付的路径和字节数。只读取 Git 文件清单。
+- `GET /api/projects/{id}/deliveries/{seq}/artifacts/file?path=src/frontend/index.html` 预览指定文件，结构与限制同工作区。历史 HTML 可在浏览器沙箱预览，本地试跑始终使用当前工作区。
+- `GET /api/projects/{id}/deliveries/{seq}/download` 下载指定交付的 ZIP。传入 `?path=src/frontend/index.html` 时只下载该文件。路径必须与交付文件清单中的一项完全匹配，缺失时返回 404，不会改读工作区。
+- `GET /api/projects/{id}/deliveries/{seq}/diff?base_seq={earlier}` 返回新增、删除和修改的文件。省略基准时视为空目录。
+- `GET /api/projects/{id}/deliveries/{seq}/workspace-diff` 将指定交付与当前工作区对比。选择「对比工作区」后，绿色新增行来自当前磁盘，红色删除行来自该次交付。再次编辑后点击「刷新差异」。工作区按成果下载规则过滤，运行期间文件可能继续变化。
+- 展开变更项即可下载对应文件。新增项只提供新版，删除项只提供旧版，修改项同时提供两侧。点击「下载工作区文件」读取点击时磁盘上的内容。页面下载的历史文件名带运行序号，如 `run-2-index.html`。单文件响应使用 `application/octet-stream`，禁用缓存和内容类型嗅探。
+- 编号取自同一项目的 `project_completed` 事件序号，不能填运行次数或任意 Git 引用。找不到记录返回 404，提交缺失或不可读返回 409。
+- 历史版本沿用成果路径过滤和文件数量、大小限制，跳过符号链接和子模块。Git 不保存硬链接信息，新交付会在暂存前检查可导出文件的硬链接。旧提交的来源仍需自行核对。
+- 二进制文件只显示变更状态。任一版本超过 256 KiB、双方行数乘积超过 400 万或对比总额度用完时跳过正文。每个文件最多展示 65,536 个差异字符，每次请求累计最多 524,288 个字符。完整内容可通过单文件或 ZIP 下载获取。
 
-```bash
-cd backend
-uv sync --frozen
-.venv/bin/python -m pytest -q tests/test_artifacts.py
-.venv/bin/python -m pytest -q
-cd ../frontend
-npm ci
-npm run build
-cd ..
-git diff --check
+## 从一次交付新建项目
+
+如果要在旧版上尝试另一条开发路线，在「交付记录」中选择「从此版本新建项目」。填写要保留的功能和新需求，点击「创建并打开副本」。副本处于规划状态，只有一个待执行的需求分析任务。检查文件后再点击「运行 Agent」。新项目的来源链接可跳回原项目，删除原项目后副本文件仍然可用。
+
+`POST /api/projects/{id}/deliveries/{seq}/fork` 只接受新名称和新需求。例如：
+
+```json
+{"name":"词汇练习 · 听写版","requirement":"保留现有词库和错题本，增加听写练习。"}
 ```
 
-自动测试覆盖中文文件名、文本内容、二进制预览拒绝、ZIP 内容与附件头、空目录、文件/项目不存在、非法路径、DB 路径篡改、符号链接目录和文件、FIFO、过滤一致性以及大小/数量限制。全套测试不调用真实模型；模型连通性测试在缺少原环境时跳过。
+- 响应为 201 和新项目，`config.forked_from` 记录来源项目 ID、交付事件序号和 Git 提交。服务端只读取该项目成功交付对应的本地 Git 对象。
+- 复制范围与该版本 ZIP 一致，包括二进制文件和空文件。不会复制当前未提交的改动、Git 历史、隐藏文件、平台的原项目配置、运行记录或 GitHub 关联。文件按新工作区的默认权限创建。
+- 副本拥有独立的工作区。创建时不调用模型或执行源码。若没有可复制文件、项目目录已存在或复制失败，返回 409。复制失败时清理新建目录，原工作区不受影响。
 
-手动联调：在 backend 运行 `.venv/bin/uvicorn app.main:app --port 8000`，frontend 运行 `npm run dev`；创建项目，在返回的 workspace_path 内加入 `src/demo.py`，打开详情，刷新列表，点击文件并下载 ZIP。检查中文内容及目录结构；加入二进制文件确认预览报错；不要使用真实密钥作测试数据。
+## GitHub 发布
+
+`POST /api/projects/{id}/publish-github` 仅接受当前状态为已交付的项目。发布读取最近成功交付对应的提交，之后手动修改的文件不会随之上传。只有缺少交付数据的旧项目才读取当前工作区。已有交付数据但提交丢失时，发布会停止。
+
+平台在临时仓库创建单次提交，使用本机已登录的 GitHub CLI 推送，不上传工作区 Git 历史。发布期间该项目无法同时迭代或删除。发布前请检查对应 ZIP 中是否有凭据或个人数据。
+
+## 相关代码
+
+- `backend/app/api/projects.py` 提供成果、历史版本和发布接口。
+- `backend/app/services/artifacts.py` 负责路径过滤、工作区读取和打包，`deliveries.py` 读取交付提交并计算差异。
+- `backend/tests/test_artifacts.py` 和 `test_deliveries.py` 覆盖工作区和真实 Git 仓库。
+- `frontend/src/pages/ProjectArtifacts.tsx` 和 `DeliveryHistory.tsx` 分别展示当前成果和历史交付。

@@ -8,12 +8,14 @@ import signal
 from contextlib import suppress
 from pathlib import Path
 from shutil import which
+from uuid import uuid4
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
 
 from app.agents import AgentContext, AgentResult, BaseAgent
 from app.models import AgentRole, TaskStatus
+from app.sandbox import DOCKER_TEST_IMAGE, build_docker_pytest_command
 
 logger = logging.getLogger("madp.agents.test")
 
@@ -57,23 +59,54 @@ async def _run_command(
     return process.returncode, stdout.decode("utf-8", errors="replace")
 
 
+def _build_env() -> dict[str, str]:
+    # 构建项目依赖也可能运行项目代码，不向构建进程传入平台凭据。
+    allowed = {"PATH", "HOME", "USER", "TMPDIR", "TEMP", "TMP", "SYSTEMROOT", "WINDIR",
+               "LANG", "LC_ALL", "UV_CACHE_DIR", "UV_OFFLINE", "SSL_CERT_FILE", "SSL_CERT_DIR"}
+    return {k: v for k, v in os.environ.items() if k in allowed}
+
+
 class TestAgent(BaseAgent):
     role = AgentRole.TEST
 
-    def __init__(self, python: str | None = None) -> None:
+    def __init__(self, python: str | None = None, *, sandbox_backend: str = "local") -> None:
+        self._sandbox = sandbox_backend
         self._python = python or sys.executable
+
+    async def preflight(self) -> None:
+        if self._sandbox == "local":
+            return
+        if self._sandbox != "docker":
+            raise RuntimeError("未知的测试沙箱配置")
+        docker = which("docker")
+        if not docker:
+            raise RuntimeError("未找到 Docker，请先安装并启动 Docker 或修改测试设置")
+        try:
+            code, _ = await _run_command(
+                [docker, "image", "inspect", "--format", "{{.Id}}", DOCKER_TEST_IMAGE],
+                Path.cwd(), timeout=4,
+            )
+        except (OSError, asyncio.TimeoutError):
+            raise RuntimeError("无法连接 Docker，请确认 Docker 正在运行") from None
+        if code:
+            raise RuntimeError("Docker 或测试镜像不可用，请启动 Docker 并执行 make sandbox-image")
 
     async def run(self, ctx: AgentContext) -> AgentResult:
         phase = "创建测试环境"
         try:
-            backend_dir = (Path(ctx.workspace_path) / "src" / "backend").resolve()
+            workspace = Path(ctx.workspace_path).resolve()
+            backend_dir = workspace / "src" / "backend"
+            if backend_dir.resolve() != backend_dir or (backend_dir / "tests").is_symlink():
+                return self._environment_error("测试目录不允许使用符号链接")
             if not backend_dir.is_dir():
                 return AgentResult(status=TaskStatus.FAILED, error="后端代码目录不存在")
 
             tests_dir = backend_dir / "tests"
             old_smoke = tests_dir / "test_smoke.py"
             ignore = []
-            if old_smoke.is_file() and old_smoke.read_bytes() == SMOKE_TEST.encode("utf-8"):
+            if (not old_smoke.is_symlink() and old_smoke.is_file()
+                    and old_smoke.stat().st_size == len(SMOKE_TEST.encode())
+                    and old_smoke.read_bytes() == SMOKE_TEST.encode()):
                 # 之前的版本会把诊断文件留在工作区，重跑时仍不能算作业务测试。
                 ignore.append(f"--ignore={old_smoke}")
             smoke_only = not any(
@@ -81,39 +114,7 @@ class TestAgent(BaseAgent):
                 for pattern in ("test_*.py", "*_test.py") for file in tests_dir.rglob(pattern)
             )
 
-            uv = which("uv")
-            if uv is None:
-                return AgentResult(status=TaskStatus.FAILED, error="未找到 uv，无法创建项目测试环境")
-
             with tempfile.TemporaryDirectory(prefix="madp-pytest-") as temp_dir:
-                venv = Path(temp_dir) / "venv"
-                code, output = await _run_command(
-                    [uv, "--no-config", "venv", "--no-project", "--no-python-downloads",
-                     "--python", self._python, str(venv)],
-                    backend_dir,
-                )
-                if code != 0:
-                    return AgentResult(
-                        status=TaskStatus.FAILED, error="无法创建项目测试环境",
-                        output_data={"output": output[-4000:], "exit_code": code, "phase": "environment"},
-                    )
-
-                scripts = venv / ("Scripts" if os.name == "nt" else "bin")
-                python_cmd = str(scripts / ("python.exe" if os.name == "nt" else "python"))
-                install = [uv, "--no-config", "pip", "install", "--python", python_cmd, "pytest"]
-                req_file = backend_dir / "requirements.txt"
-                if req_file.exists():
-                    install.extend(["-r", str(req_file)])
-                phase = "安装测试依赖"
-                code, output = await _run_command(
-                    install, backend_dir, timeout=240,
-                )
-                if code != 0:
-                    return AgentResult(
-                        status=TaskStatus.FAILED, error="依赖安装失败，测试未执行",
-                        output_data={"output": output[-4000:], "exit_code": code, "phase": "install"},
-                    )
-
                 report_path = Path(temp_dir) / "report.xml"
                 target = tests_dir
                 if smoke_only:
@@ -122,49 +123,117 @@ class TestAgent(BaseAgent):
                         SMOKE_TEST.replace("Path(__file__).resolve().parent.parent", "Path.cwd()"),
                         encoding="utf-8",
                     )
-                safe_keys = {
-                    "HOME", "USER", "LOGNAME", "TMPDIR", "TEMP", "TMP",
-                    "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TZ",
-                    "SYSTEMROOT", "COMSPEC", "PATHEXT", "WINDIR",
-                    "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE",
-                }
-                env = {k: v for k, v in os.environ.items() if k in safe_keys}
-                env["PATH"] = os.pathsep.join([str(scripts), os.environ.get("PATH", "")])
-                env["VIRTUAL_ENV"] = str(venv)
-                env["PYTHONDONTWRITEBYTECODE"] = "1"
-                phase = "执行项目测试"
-                code, output = await _run_command(
-                    [python_cmd, "-m", "pytest", str(target), *ignore, "-v", "--tb=short",
-                     f"--junitxml={report_path}"], backend_dir, env=env,
-                )
-                counts = {"passed": 0, "failed": 0, "skipped": 0, "total": 0}
-                report_valid = report_path.is_file()
-                if report_valid:
+                if self._sandbox == "docker":
+                    phase = "Docker 测试"
+                    docker = which("docker")
+                    if not docker:
+                        return self._environment_error("未找到 Docker，请安装并启动 Docker 或修改测试设置")
+                    name = f"madp-test-{uuid4().hex}"
+                    args = build_docker_pytest_command(
+                        docker, backend_dir, Path(temp_dir),
+                        "/out/test_smoke.py" if smoke_only else "tests", name=name,
+                    )
+                    if ignore:
+                        args.append("--ignore=tests/test_smoke.py")
                     try:
-                        report = ET.parse(report_path).getroot()
-                        for case in report.iter("testcase"):
-                            counts["total"] += 1
-                            if case.find("failure") is not None or case.find("error") is not None:
-                                counts["failed"] += 1
-                            elif case.find("skipped") is not None:
-                                counts["skipped"] += 1
-                            else:
-                                counts["passed"] += 1
-                    except ET.ParseError:
-                        report_valid = False
+                        code, output = await _run_command(args, backend_dir)
+                    except (asyncio.CancelledError, asyncio.TimeoutError):
+                        # 只杀掉 docker 客户端不会终止守护进程中的容器。
+                        with suppress(OSError, asyncio.TimeoutError):
+                            await _run_command([docker, "rm", "-f", name], backend_dir, timeout=5)
+                        raise
+                    if code in (125, 126, 127) or not report_path.exists():
+                        return self._environment_error(
+                            "Docker 测试未生成报告，请检查 Docker 并执行 make sandbox-image", output, code,
+                        )
+                elif self._sandbox == "local":
+                    uv = which("uv")
+                    if uv is None:
+                        return self._environment_error("未找到 uv，无法创建项目测试环境")
+                    venv = Path(temp_dir) / "venv"
+                    code, output = await _run_command(
+                        [uv, "--no-config", "venv", "--no-project", "--no-python-downloads",
+                         "--python", self._python, str(venv)],
+                        backend_dir, env=_build_env(),
+                    )
+                    if code != 0:
+                        return self._environment_error("无法创建项目测试环境", output, code)
 
-            success = not smoke_only and code == 0 and report_valid and counts["passed"] > 0 and counts["failed"] == 0
-            error = f"测试未通过（退出码 {code}，通过 {counts['passed']}，失败 {counts['failed']}）"
-            if smoke_only:
-                error = "未找到项目测试，仅执行了基础检查"
-            return AgentResult(
-                status=TaskStatus.SUCCESS if success else TaskStatus.FAILED,
-                error=None if success else error,
-                output_data={**counts, "output": output[-4000:], "exit_code": code,
-                             "smoke_only": smoke_only, "report_valid": report_valid},
-            )
+                    scripts = venv / ("Scripts" if os.name == "nt" else "bin")
+                    python_cmd = str(scripts / ("python.exe" if os.name == "nt" else "python"))
+                    install = [uv, "--no-config", "pip", "install", "--python", python_cmd, "pytest"]
+                    req_file = backend_dir / "requirements.txt"
+                    if req_file.exists():
+                        install.extend(["-r", str(req_file)])
+                    phase = "安装测试依赖"
+                    code, output = await _run_command(
+                        install, backend_dir, timeout=240, env=_build_env(),
+                    )
+                    if code != 0:
+                        return AgentResult(
+                            status=TaskStatus.FAILED, error="依赖安装失败，测试未执行",
+                            output_data={"output": output[-4000:], "exit_code": code, "phase": "install", "sandbox": self._sandbox},
+                        )
+
+                    safe_keys = {
+                        "HOME", "USER", "LOGNAME", "TMPDIR", "TEMP", "TMP",
+                        "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TZ",
+                        "SYSTEMROOT", "COMSPEC", "PATHEXT", "WINDIR",
+                        "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE",
+                    }
+                    env = {k: v for k, v in os.environ.items() if k in safe_keys}
+                    env["PATH"] = os.pathsep.join([str(scripts), os.environ.get("PATH", "")])
+                    env["VIRTUAL_ENV"] = str(venv)
+                    env["PYTHONDONTWRITEBYTECODE"] = "1"
+                    phase = "执行项目测试"
+                    code, output = await _run_command(
+                        [python_cmd, "-m", "pytest", str(target), *ignore, "-v", "--tb=short",
+                         f"--junitxml={report_path}"], backend_dir, env=env,
+                    )
+                else:
+                    return self._environment_error("未知的测试沙箱配置")
+                return self._report(report_path, code, output, smoke_only)
         except asyncio.TimeoutError:
-            return AgentResult(status=TaskStatus.FAILED, error=f"{phase}超时")
+            return self._environment_error(f"{phase}超时")
         except Exception as exc:
             logger.exception("Test Agent failed")
-            return AgentResult(status=TaskStatus.FAILED, error=str(exc))
+            return self._environment_error(str(exc))
+
+    def _environment_error(self, message: str, output: str = "", code: int | None = None) -> AgentResult:
+        return AgentResult(
+            status=TaskStatus.FAILED, error=message, retryable=False,
+            output_data={"phase": "environment", "sandbox": self._sandbox,
+                         "output": output[-4000:], "exit_code": code},
+        )
+
+    def _report(self, report_path: Path, code: int, output: str, smoke_only: bool) -> AgentResult:
+        counts = {"passed": 0, "failed": 0, "skipped": 0, "total": 0}
+        report_valid = (
+            not report_path.is_symlink() and report_path.is_file()
+            and report_path.stat().st_nlink == 1 and report_path.stat().st_size <= 8 * 1024 * 1024
+        )
+        if report_valid:
+            try:
+                report = ET.parse(report_path).getroot()
+                for case in report.iter("testcase"):
+                    counts["total"] += 1
+                    if case.find("failure") is not None or case.find("error") is not None:
+                        counts["failed"] += 1
+                    elif case.find("skipped") is not None:
+                        counts["skipped"] += 1
+                    else:
+                        counts["passed"] += 1
+            except ET.ParseError:
+                report_valid = False
+
+        success = not smoke_only and code == 0 and report_valid and counts["passed"] > 0 and counts["failed"] == 0
+        error = f"测试未通过（退出码 {code}，通过 {counts['passed']}，失败 {counts['failed']}）"
+        if smoke_only:
+            error = "未找到项目测试，仅执行了基础检查"
+        return AgentResult(
+            status=TaskStatus.SUCCESS if success else TaskStatus.FAILED,
+            error=None if success else error,
+            retryable=not smoke_only and report_valid and counts["failed"] > 0,
+            output_data={**counts, "sandbox": self._sandbox, "output": output[-4000:], "exit_code": code,
+                         "smoke_only": smoke_only, "report_valid": report_valid},
+        )

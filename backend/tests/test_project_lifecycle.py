@@ -247,7 +247,8 @@ async def test_terminal_transaction_serializes_with_normal_event_write(client, m
     ]
 
 
-async def test_failed_project_rerun_preserves_completed_tasks(client, isolated_project_db):
+@pytest.mark.parametrize("action", ["run", "iterate"])
+async def test_failed_project_rerun_preserves_completed_tasks(client, isolated_project_db, action):
     pm = ScriptedAgent(AgentRole.PM, {"output": {"tasks": [
         {"role": "architect", "depends_on": ["pm"]},
         {"role": "backend", "depends_on": ["architect"]},
@@ -283,7 +284,7 @@ async def test_failed_project_rerun_preserves_completed_tasks(client, isolated_p
 
     architect = ScriptedAgent(AgentRole.ARCHITECT)
     isolated_project_db.register(architect)
-    assert (await client.post(path + "/run")).status_code == 200
+    assert (await client.post(path + "/" + action, json={"feedback": "修复架构"})).status_code == 200
     project = await wait_for_status(client, path, "completed")
     assert (pm.run_count, architect.run_count, backend.run_count) == (1, 1, 1)
     assert all(task["status"] == "success" and task["error"] is None for task in project["tasks"])
@@ -491,3 +492,85 @@ async def test_model_config_error_keeps_project_and_tasks_unchanged(
     assert project_id not in app.state.project_runs
     async with database.async_session_factory() as db:
         assert await db.scalar(select(AgentRun)) is None
+
+
+async def test_publish_snapshot_is_private_and_excludes_history(client, monkeypatch):
+    import shutil
+    from pathlib import Path
+    from app.services import publish
+    from app.agents.git import _run_git
+
+    path = await project_path(client)
+    project = (await client.get(path)).json()
+    ws = Path(project["workspace_path"])
+    (ws / "src").mkdir()
+    (ws / "src/app.py").write_text("version = 2")
+    (ws / "src/test.db").write_bytes(b"private")
+    (ws / ".git").mkdir()
+    (ws / ".git/config").write_text("old workspace history")
+    (ws / ".env").write_text("fixture")
+    (ws / ".agent/notes.txt").write_text("notes")
+    payload = {"repo_name": "demo"}
+    assert (await client.post(path + "/publish-github", json=payload)).status_code == 409
+    async with database.async_session_factory() as db:
+        stored = await db.get(Project, project["id"])
+        stored.status = ProjectStatus.COMPLETED
+        await db.commit()
+
+    calls = []
+
+    async def fake_gh(gh, args, cwd, timeout):
+        calls.append(args)
+        if args[0] == "auth":
+            return 0, ""
+        assert "--private" in args and "--push" in args
+        assert cwd != ws
+        code, files, _ = await _run_git(["ls-files"], cwd)
+        assert code == 0 and files.splitlines() == ["src/app.py"]
+        assert (await _run_git(["rev-list", "--count", "HEAD"], cwd))[1].strip() == "1"
+        assert (await client.delete(path)).status_code == 409
+        assert (await client.post(path + "/iterate", json={"feedback": "change"})).status_code == 409
+        return 0, "https://github.com/example/demo\n"
+
+    monkeypatch.setattr(shutil, "which", lambda _: "gh")
+    monkeypatch.setattr(publish, "_gh", fake_gh)
+    response = await client.post(path + "/publish-github", json=payload)
+    assert len(calls) == 2 and response.status_code == 200
+    assert (await client.get(path)).json()["config"]["github_url"] == "https://github.com/example/demo"
+    assert (ws / ".git/config").read_text() == "old workspace history"
+    assert (await client.delete(path)).status_code == 200
+
+
+async def test_symlink_project_parent_blocks_preview_and_cleanup(client, tmp_path):
+    from pathlib import Path
+
+    path = await project_path(client)
+    ws = Path((await client.get(path)).json()["workspace_path"])
+    moved = tmp_path / "outside"
+    ws.parent.rename(moved)
+    ws.parent.symlink_to(moved, target_is_directory=True)
+    assert (await client.get(path + "/preview/status")).status_code == 404
+    assert (await client.delete(path)).status_code == 200
+    assert (moved / ws.name).exists()
+
+
+async def test_provider_total_only_usage_is_consistent_across_views(client, isolated_project_db):
+    from app.llm.fake import FakeProvider
+
+    class BilledPM(BaseAgent):
+        role = AgentRole.PM
+
+        async def run(self, ctx):
+            llm = FakeProvider({"total_tokens": 123, "prompt_tokens": 0, "completion_tokens": 0})
+            await llm.generate([], max_tokens=3)
+            return AgentResult(status=TaskStatus.SUCCESS)
+
+    isolated_project_db.register(BilledPM())
+    path = await project_path(client)
+    assert (await client.post(path + "/run")).status_code == 200
+    await wait_for_status(client, path, "completed")
+    stats = (await client.get(path + "/metrics")).json()
+    assert stats["total_tokens"] == stats["runs"][0]["total_tokens"] == 123
+    assert stats["total_prompt_tokens"] == stats["total_completion_tokens"] == 0
+    assert (await client.get(path + "/runs")).json()["items"][0]["total_tokens"] == 123
+    assert (await client.get(path + "/events")).json()[-1]["payload"]["run_tokens"] == 123

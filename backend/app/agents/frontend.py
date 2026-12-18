@@ -8,7 +8,7 @@ import json
 import logging
 
 from app.agents import AgentContext, AgentResult, BaseAgent
-from app.agents.generated_files import write_generated_files
+from app.agents.generated_files import SourceConflict, iteration_context, write_generated_files
 from app.llm import ChatMessage, LLMProvider
 from app.models import AgentRole, TaskStatus
 
@@ -46,6 +46,7 @@ class FrontendAgent(BaseAgent):
     async def run(self, ctx: AgentContext) -> AgentResult:
         try:
             arch_data = ctx.input_data or {}
+            context, sources = iteration_context(ctx)
             messages = [
                 self.system_message(ctx, FRONTEND_SYSTEM_PROMPT),
                 ChatMessage(role="user", content=(
@@ -54,6 +55,7 @@ class FrontendAgent(BaseAgent):
                     f"任务说明：{ctx.description}\n"
                     f"API 设计：{json.dumps(arch_data.get('api_design', []), ensure_ascii=False)}\n"
                     f"数据库模型：{json.dumps(arch_data.get('database_schema', []), ensure_ascii=False)[:2000]}\n\n"
+                    f"{context}"
                     f"请生成前端代码。"
                 )),
             ]
@@ -61,13 +63,15 @@ class FrontendAgent(BaseAgent):
             schema = {"type": "object", "required": ["files"]}
             result = await self._llm.generate_json(messages, schema=schema, max_tokens=6000)
 
-            files_written = write_generated_files(ctx, result.get("files"))
+            files_written = write_generated_files(ctx, result.get("files"), sources=sources)
 
             return AgentResult(
                 status=TaskStatus.SUCCESS,
                 output_data={"files_written": files_written, "summary": result.get("summary", "")},
             )
 
+        except SourceConflict as exc:
+            return AgentResult(status=TaskStatus.FAILED, error=str(exc), retryable=False)
         except Exception as e:
             logger.exception("Frontend Agent failed")
             return AgentResult(status=TaskStatus.FAILED, error=str(e))

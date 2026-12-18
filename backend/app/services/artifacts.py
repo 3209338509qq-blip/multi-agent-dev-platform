@@ -18,10 +18,15 @@ EXCLUDED = {"node_modules", "__pycache__", "venv", "dist", "build"}
 
 def allowed(parts):
     # Inventory and direct reads must agree, even on case-insensitive volumes.
+    private_suffixes = (
+        ".pem", ".key", ".pyc", ".log", ".p12", ".pfx", ".db", ".sqlite", ".sqlite3",
+        ".db-wal", ".db-shm", ".db-journal", ".sqlite-wal", ".sqlite-shm", ".sqlite-journal",
+        ".sqlite3-wal", ".sqlite3-shm", ".sqlite3-journal",
+    )
     return all(
         p and not p.startswith(".") and "\\" not in p and "\x00" not in p
         and p.lower() not in EXCLUDED
-        and not p.lower().endswith((".pem", ".key", ".pyc"))
+        and not p.lower().endswith(private_suffixes)
         for p in parts
     )
 
@@ -66,7 +71,8 @@ def open_file(root, path):
             fds.append(fd)
         fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
         fds.append(fd)
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             raise HTTPException(403, "Only regular files are available")
         yield fd
     finally:
@@ -93,7 +99,7 @@ def inventory(root):
                     walk(child, path + "/", depth + 1)
                 finally:
                     os.close(child)
-            elif stat.S_ISREG(info.st_mode):
+            elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
                 total += info.st_size
                 if len(files) >= MAX_FILES or info.st_size > MAX_FILE_BYTES or total > MAX_TOTAL_BYTES:
                     raise HTTPException(413, "Artifact size or file count limit exceeded")
@@ -102,35 +108,54 @@ def inventory(root):
     return files
 
 
+def preview(path: str, data: bytes) -> dict:
+    if len(data) > MAX_PREVIEW_BYTES:
+        raise HTTPException(413, "Preview exceeds 256 KiB")
+    try:
+        content = data.decode("utf-8")
+        if "\x00" in content:
+            raise ValueError()
+    except (UnicodeDecodeError, ValueError):
+        raise HTTPException(415, "Only UTF-8 text can be previewed")
+    return {"path": path, "content": content, "size": len(data)}
+
+
+def _read_file(root, path, limit):
+    if path.count("/") > 32:
+        raise HTTPException(413, "Artifact tree is too deep")
+    with open_file(root, path) as fd:
+        data = bytearray()
+        while chunk := os.read(fd, min(65536, limit + 1 - len(data))):
+            data.extend(chunk)
+            if len(data) > limit:
+                raise HTTPException(413, "Preview exceeds 256 KiB" if limit == MAX_PREVIEW_BYTES
+                                    else "Artifact file limit exceeded")
+    return bytes(data)
+
+
 def artifacts(workspace_root, project_id, workspace_path, mode, path=""):
     with project_root(workspace_root, project_id, workspace_path) as root:
         if mode == "preview":
-            with open_file(root, path) as fd:
-                data = os.read(fd, MAX_PREVIEW_BYTES + 1)
-            if len(data) > MAX_PREVIEW_BYTES:
-                raise HTTPException(413, "Preview exceeds 256 KiB")
-            try:
-                content = data.decode("utf-8")
-                if "\x00" in content:
-                    raise ValueError()
-            except (UnicodeDecodeError, ValueError):
-                raise HTTPException(415, "Only UTF-8 text can be previewed")
-            return {"path": path, "content": content, "size": len(data)}
+            return preview(path, _read_file(root, path, MAX_PREVIEW_BYTES))
+        if mode == "download":
+            return _read_file(root, path, MAX_FILE_BYTES)
         files = inventory(root)
         if mode == "list":
             return {"files": files}
+        if mode == "snapshot":
+            return dict(_contents(root, files))
         output = io.BytesIO()
-        total = 0
         with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
-            for item in files:
-                with open_file(root, item["path"]) as fd:
-                    data = bytearray()
-                    while chunk := os.read(fd, 65536):
-                        data.extend(chunk)
-                        if len(data) > MAX_FILE_BYTES:
-                            raise HTTPException(413, "Artifact file limit exceeded")
-                total += len(data)
-                if total > MAX_TOTAL_BYTES:
-                    raise HTTPException(413, "Artifact total limit exceeded")
-                archive.writestr(item["path"], data)
+            for name, data in _contents(root, files):
+                archive.writestr(name, data)
         return output.getvalue()
+
+
+def _contents(root, files):
+    total = 0
+    for item in files:
+        data = _read_file(root, item["path"], MAX_FILE_BYTES)
+        total += len(data)
+        if total > MAX_TOTAL_BYTES:
+            raise HTTPException(413, "Artifact total limit exceeded")
+        yield item["path"], data

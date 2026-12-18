@@ -1,69 +1,83 @@
 #!/usr/bin/env bash
+# One supervisor for "make start", the macOS launcher, and development mode.
 set -euo pipefail
-
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+export BACKEND_PORT="${BACKEND_PORT:-8000}"
+FRONTEND_PORT="${FRONTEND_PORT:-5173}"
+backend_url="http://127.0.0.1:$BACKEND_PORT"
+frontend_url="http://127.0.0.1:$FRONTEND_PORT"
+backend_pid=""
+frontend_pid=""
 
-echo "============================================"
-echo "  MADP v1.0.0 · 多 Agent 软件研发工作台"
-echo "============================================"
-
-for cmd in uv node npm; do
-  if ! command -v "$cmd" >/dev/null 2>&1; then
-    echo "缺少依赖命令：$cmd，请先安装后重试。"
-    exit 1
-  fi
+for cmd in uv node npm curl; do
+  command -v "$cmd" >/dev/null || { echo "缺少命令 $cmd，请先安装。"; exit 1; }
 done
 
-if [ ! -f "$ROOT/.env" ]; then
-  cp "$ROOT/.env.example" "$ROOT/.env"
-  echo "已生成默认 .env，请在其中填写 LLM_API_KEY / LLM_BASE_URL / LLM_MODEL 以启用在线大模型。"
+(cd backend && uv sync --frozen --inexact)
+if [[ ! -x frontend/node_modules/.bin/vite || frontend/package-lock.json -nt frontend/node_modules/.package-lock.json ]]; then
+  (cd frontend && npm ci)
 fi
 
-if [ ! -d "$ROOT/backend/.venv" ]; then
-  echo "首次启动：同步后端 Python 依赖..."
-  (cd "$ROOT/backend" && uv sync)
-fi
+echo "MADP 多 Agent 研发工作台"
+[[ -f .env ]] || echo "可在工作台右上角配置模型，保存后会自动生成 .env。"
 
-if [ ! -d "$ROOT/frontend/node_modules" ]; then
-  echo "首次启动：安装前端依赖..."
-  (cd "$ROOT/frontend" && npm install)
-fi
-
-BACKEND_PORT="${BACKEND_PORT:-8000}"
-FRONTEND_PORT="${FRONTEND_PORT:-5173}"
+# Check both ports before FastAPI opens the database and recovers interrupted runs.
+backend/.venv/bin/python - "$BACKEND_PORT" "$FRONTEND_PORT" <<'PY'
+import socket
+import sys
+ports = sys.argv[1:]
+if not all(p.isascii() and p.isdecimal() and 1 <= int(p) <= 65535 for p in ports):
+    raise SystemExit("端口必须为 1 到 65535 的整数")
+if int(ports[0]) == int(ports[1]):
+    raise SystemExit("前端与后端需要使用不同端口")
+for port in ports:
+    with socket.socket() as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            sock.bind(("127.0.0.1", int(port)))
+        except OSError:
+            raise SystemExit(f"端口 {port} 已被占用，请检查已启动的服务或修改 BACKEND_PORT / FRONTEND_PORT") from None
+PY
 
 cleanup() {
-  echo ""
-  echo "正在停止 MADP 服务..."
-  [ -n "${BACKEND_PID:-}" ] && kill "$BACKEND_PID" 2>/dev/null || true
-  [ -n "${FRONTEND_PID:-}" ] && kill "$FRONTEND_PID" 2>/dev/null || true
+  local pid
+  for pid in "$frontend_pid" "$backend_pid"; do
+    if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; fi
+  done
   wait 2>/dev/null || true
 }
-trap cleanup INT TERM EXIT
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 
-echo "启动后端服务 (http://127.0.0.1:${BACKEND_PORT})..."
-(cd "$ROOT/backend" && uv run uvicorn app.main:app --host 127.0.0.1 --port "$BACKEND_PORT") &
-BACKEND_PID=$!
+backend_args=(app.main:app --host 127.0.0.1 --port "$BACKEND_PORT")
+if [[ "${MADP_RELOAD:-0}" == 1 ]]; then backend_args+=(--reload --reload-dir app); fi
+(cd backend && exec .venv/bin/python -m uvicorn "${backend_args[@]}") &
+backend_pid=$!
+(cd frontend && exec node_modules/.bin/vite --host 127.0.0.1 --port "$FRONTEND_PORT" --strictPort) &
+frontend_pid=$!
 
-for _ in $(seq 1 40); do
-  if curl -fsS "http://127.0.0.1:${BACKEND_PORT}/health" >/dev/null 2>&1; then
-    break
+check_services() {
+  kill -0 "$backend_pid" 2>/dev/null || { echo "后端服务已退出"; exit 1; }
+  kill -0 "$frontend_pid" 2>/dev/null || { echo "前端服务已退出"; exit 1; }
+}
+for ((attempt=0; attempt<80; attempt++)); do
+  check_services
+  if curl --noproxy '*' -fsS --max-time 2 "$backend_url/health" 2>/dev/null | grep -q multi-agent-dev-platform &&
+     curl --noproxy '*' -fsS --max-time 2 "$frontend_url/" >/dev/null 2>&1; then
+    check_services
+    echo "工作台已就绪 $frontend_url  ·  API 文档 $backend_url/docs"
+    if [[ "${MADP_NO_OPEN:-0}" != 1 ]]; then
+      if [[ "$(uname)" == Darwin ]]; then open "$frontend_url" || true
+      elif command -v xdg-open >/dev/null; then xdg-open "$frontend_url" >/dev/null 2>&1 || true
+      fi
+    fi
+    while true; do check_services; sleep 0.5; done
   fi
   sleep 0.25
 done
-
-echo "启动前端工作台 (http://127.0.0.1:${FRONTEND_PORT})..."
-(cd "$ROOT/frontend" && npx vite --host 127.0.0.1 --port "$FRONTEND_PORT") &
-FRONTEND_PID=$!
-
-sleep 1.5
-URL="http://127.0.0.1:${FRONTEND_PORT}"
-echo "工作台已就绪：$URL"
-if command -v open >/dev/null 2>&1; then
-  open "$URL"
-elif command -v xdg-open >/dev/null 2>&1; then
-  xdg-open "$URL" >/dev/null 2>&1 || true
-fi
-
-wait
+echo "启动超时，请检查上方服务日志。"
+exit 1

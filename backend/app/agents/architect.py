@@ -9,6 +9,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from app.services.workspace_files import write_text
 from app.agents import AgentContext, AgentResult, BaseAgent
 from app.llm import ChatMessage, LLMProvider
 from app.models import AgentRole, TaskStatus
@@ -91,7 +92,7 @@ class ArchitectAgent(BaseAgent):
             ws_path.mkdir(parents=True, exist_ok=True)
             arch_doc = result.get("architecture_doc", "")
             if arch_doc:
-                (ws_path / "architecture.md").write_text(arch_doc, encoding="utf-8")
+                write_text(ws_path, Path("architecture.md"), arch_doc)
                 logger.info("Wrote architecture.md (%d chars)", len(arch_doc))
 
             return AgentResult(

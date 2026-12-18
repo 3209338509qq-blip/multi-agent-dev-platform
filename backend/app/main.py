@@ -3,7 +3,8 @@ import asyncio
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, HTTPException, WebSocketException
+from starlette.requests import HTTPConnection
 from fastapi.middleware.cors import CORSMiddleware
 
 from app import __version__
@@ -36,7 +37,23 @@ async def lifespan(app: FastAPI):
         logger.info("Platform shutting down")
 
 
+async def check_browser_origin(conn: HTTPConnection) -> None:
+    """CORS alone does not prevent a preview tab from sending a form POST or opening a socket."""
+    if conn.scope.get("method") in {"GET", "HEAD", "OPTIONS"}:
+        return
+    origin = conn.headers.get("origin")
+    if origin is None:  # CLI and other non-browser clients
+        return
+    scheme = "https" if conn.scope.get("scheme") in {"https", "wss"} else "http"
+    if origin == f"{scheme}://{conn.headers.get('host')}" or origin in settings.cors_origin_list:
+        return
+    if conn.scope["type"] == "websocket":
+        raise WebSocketException(code=1008)
+    raise HTTPException(403, "不接受来自其他网页的操作，请在工作台中重试")
+
+
 app = FastAPI(
+    dependencies=[Depends(check_browser_origin)],
     title="Multi-Agent Dev Platform",
     version=__version__,
     description="输入软件需求，自动完成 需求分析→架构→编码→测试→Review→Git 交付 的闭环平台",
@@ -68,5 +85,5 @@ async def health() -> dict:
         "status": "ok",
         "service": "multi-agent-dev-platform",
         "version": __version__,
-        "sandbox_backend": settings.sandbox_backend,
+        "sandbox_backend": get_settings().sandbox_backend,
     }

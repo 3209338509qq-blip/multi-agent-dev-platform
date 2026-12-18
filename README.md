@@ -1,80 +1,89 @@
-# MADP — Multi-Agent 软件研发平台 (v1.0.0)
+# MADP · 多 Agent 软件研发工作台
 
-输入一句软件需求，由多 Agent 协同完成 **需求拆解 (PM) → 架构设计 (Architect) → 前后端编码 (Backend / Frontend) → 隔离测试与自动调试 (Test ⇄ Debug) → 代码审查 (Review) → Git 交付与 GitHub 发布** 的本地开发者工具。
+在本机输入软件需求，由 PM 拆解任务，架构师约定接口，前后端并行开发。测试通过后进入审查和本地 Git 提交。可以在浏览器中检查每次运行、试跑成果、继续迭代，也可以选择下载 ZIP 或发布到新的 GitHub 仓库。
 
----
+## 快速开始
 
-## 核心特性
-
-- **Token 预算控制**：项目详情实时显示本次运行累计 Token 用量，达到 `PROJECT_TOKEN_BUDGET`（默认 600,000，设为 0 关闭）后自动停止新模型请求。
-
-- **8-Agent 异步 DAG 编排**：自研 `Orchestrator + Scheduler + TaskStateMachine`，前后端并行生成、任务依赖校验、原子并发领取、优雅取消与断电/重启自动恢复。
-- **Test ⇄ Debug 自动修复闭环**：`TestAgent` 在临时隔离 `venv` 中运行真实 `pytest` 与 JUnit 报告校验，剥离宿主机敏感环境变量；测试失败时自动调用 `DebugAgent` 定位根因、经路径安全校验落盘补丁并自动复测（最多 `DEBUG_MAX_ROUNDS` 轮）。
-- **多轮增量迭代**：在已交付或失败的项目上直接补充修改需求，保留 PM 与架构产物，基于现有代码增量重跑编码、测试、审查与交付。
-- **液态毛玻璃研发工作台**：
-  - 顶栏实时展示本地模型就绪状态与浅色/深色/跟随系统三态切换
-  - 项目列表支持状态筛选、关键词搜索与一键需求模板
-  - 项目详情提供 **Agent 流水线阶段条**、**执行指标与 Token 消耗面板**、可展开单节点输出详情、WebSocket 断点续传实时日志
-  - 成果浏览器支持路径筛选、**HTML 前端安全沙箱实时预览**、一键复制源码、ZIP 打包下载与**一键推送 GitHub 新仓库**（基于本机 `gh` CLI）
-- **安全边界**：`write_generated_files` 拦截路径穿越、符号链接与 `.git`/`.agent` 写入；成果读取采用 `O_NOFOLLOW` + `dir_fd` 防逃逸。
-
----
-
-## 快速开始（macOS / Linux 一键启动）
-
-### 方式一：一键启动完整工作台（推荐）
+需要 Git、uv、Python 3.12 或更高版本、Node.js 22 和 npm。首次安装需要联网。在仓库根目录运行以下命令。
 
 ```bash
-# 1. 复制并配置大模型参数（支持 DeepSeek / OpenAI / 任意 OpenAI 兼容接口）
-cp .env.example .env
-
-# 2. 一键安装依赖、启动前后端并自动打开浏览器
-./scripts/start.sh
-# macOS 也可以直接双击 scripts/MADP.command
+make start
 ```
 
-> 只需在 `.env` 中配置 `LLM_BASE_URL`、`LLM_API_KEY`、`LLM_MODEL` 即可运行。若本机已安装并登录 GitHub CLI（`gh auth login`），交付完成后可直接在页面内一键推送至 GitHub 新仓库。
+默认工作台地址为 [127.0.0.1:5173](http://127.0.0.1:5173)，后端提供 [API 文档](http://127.0.0.1:8000/docs)。如有端口冲突，可执行 `BACKEND_PORT=8100 FRONTEND_PORT=5180 make start`。设置 `MADP_NO_OPEN=1` 可关闭自动打开网页。按 Control+C 结束两个服务。
 
-### 方式二：离线演示模式（无需模型密钥）
+macOS 可以双击 [MADP.command](scripts/MADP.command)，或使用 `make macos-app` 生成 `dist/MADP.app`。应用是指向当前仓库的启动器，移动仓库后需要重新生成。
+
+### 使用自己的模型
+
+1. 从右上角进入模型设置，填写 OpenAI 兼容的接口地址、模型名和密钥。切换地址时需要重新填写密钥。「测试连接」会发送一次真实模型请求。
+2. 保存后配置写入仓库根目录的 `.env`，供后续运行使用。也可参考 [.env.example](.env.example) 手动配置并重启。请勿提交密钥。
+3. 点击「新建项目」，输入需求或使用模板。可选内置技能和自定义技能，角色匹配时才会加入提示词。
+4. 点击「运行 Agent」。模型会接收需求、技能和相关源码。**只处理允许发送给所选供应商的内容**，并根据下文选择测试环境。
+
+### 无密钥离线演示
 
 ```bash
+./scripts/run-offline-demo.command --prepare
 make demo
-# 或 macOS 直接双击 scripts/run-offline-demo.command
 ```
 
-### 方式三：Docker Compose 部署
+首次准备会安装示例依赖并构建前端，需要 Python 3.12。之后可离线打开 [演示平台](http://127.0.0.1:8188) 和 [词汇应用](http://127.0.0.1:8189)。预置「六级单词学习助手」使用固定代码，实际执行文件写入、业务测试和本地 Git 提交。运行环境在 `.demo-runtime/`，数据在 `.demo-data/`，与正式项目分开。
+
+## 运行和交付
+
+| 操作 | 行为 |
+| --- | --- |
+| 项目列表 | 可按状态筛选项目。新建表单在本标签页暂存名称、需求和技能选择，刷新后可继续编辑。创建成功或手动清除后删除草稿。常见凭据会触发停存，但识别有限，请勿填写密钥。 |
+| 任务协作 | 查看依赖、任务产出与实时事件，按角色、事件名或错误内容搜索。WebSocket 断开后按游标重连，并通过 HTTP 轮询补充事件。 |
+| 自动修复 | 失败用例可触发 Debug，再执行真实 pytest。默认最多 3 轮，`DEBUG_MAX_ROUNDS=0` 可关闭。环境和安装错误不会触发模型改码，自动修复限制在后端实现与依赖清单。 |
+| 预算 | 默认每次运行 600,000 Token，设为 0 关闭。自动修复计入同一次预算。达到上限后停止新模型请求。并行中已发出的请求仍可能产生费用，服务商只返回总量时，按总量计入预算和运行历史。当服务未提供有效总量和分项时，按文本在本地估算并计入预算，工作台单独标注估算部分。运行历史中的服务商统计不计入估算。 |
+| 重新运行 | 保留已成功的步骤，重试未完成的任务。后端意外退出后，重启会将中断的运行标为失败。 |
+| 继续迭代 | 保留已成功的需求分析与架构设计，传入最新需求及各自目录下有长度限制的源码，重新编码、测试、审查、提交。已有试跑会停止。 |
+| 运行历史和交付记录 | 前者按 Agent 查看耗时、调用量和错误。后者按项目运行保留测试统计、审查结论、修复次数以及本地提交和变更文件。成功交付后可浏览该版文件，与更早的交付或当前工作区对比，按路径和变更类型筛选。需保留本地 Git 提交。 |
+| 从旧版继续开发 | 在「交付记录」选择「从此版本新建项目」，输入名称和新需求。新项目只复制该版可下载的文件，保留来源链接。打开副本检查后，点击「运行 Agent」启动独立开发。 |
+| 成果文件 | 查看当前磁盘内容。工作区和历史版本都支持路径筛选、文本预览、单文件 HTML 沙箱预览、单文件下载和 ZIP 下载。详细限制见[成果接口说明](docs/project-artifacts.md)。 |
+| GitHub 发布 | 已交付后可通过已登录的 `gh` 创建新仓库，默认私有。使用与 ZIP 相同的过滤规则，从最近成功交付的提交生成一个独立提交（无交付数据的旧项目使用当前工作区），不携带工作区 Git 历史。发布前请检查源码和 ZIP 中是否有凭据或个人数据。 |
+
+### 编辑期间的冲突保护
+
+前端、后端和自动修复 Agent 在模型返回后，会先检查整批目标文件。生成期间被改动、删除、新建的同名文件，以及因大小、类型等限制未发送给模型的现有文件，都会阻止覆盖。已有源码的重跑也会携带对应目录的源码上下文，请避免把密钥写进源码。
+
+遇到冲突或写入错误时，任务会停止自动重试。每个文件先在同目录写好，再核对并替换目标。写到一半失败时，平台按相反顺序尝试恢复这次 Agent 回复中已修改的文件，移除本批次新增的文件。如果文件又被编辑、删除、替换，或系统无法恢复，任务会列出未回滚的路径。回滚范围仅限这次回复，进程被强制结束或断电时无法保证恢复。
+
+要找回某个文件，打开「交付记录 → 对比工作区」，按路径筛选并展开差异，即可下载交付时的文件。没有变更的文件也可在「浏览文件」中查找。历史下载文件名以 `run-运行序号-` 开头，下载不会改动项目。核对内容后再决定是否替换工作区里的文件并重新运行。
+
+### 测试环境与试跑
+
+- **本地测试**是默认选项。uv 在临时虚拟环境安装 pytest 及生成项目的依赖。生成代码仍有当前用户的本机权限，限可信项目。
+- **Docker 测试**要求运行平台的机器能直接使用 Docker，并提前执行 `make sandbox-image`。选择 Docker 后，运行前检查镜像，缺失时停止。测试容器禁用外网，源码只读挂载，在临时副本中执行，限 512 MiB、1 CPU 和 128 个进程。镜像预装常用 FastAPI 依赖，不在线安装生成的 requirements.txt。其他依赖需审核并加入 [test.Dockerfile](docker/test.Dockerfile) 后重建。
+- **本地试跑**独立于测试设置。纯前端模式提供静态文件。后端和全栈模式在本机创建临时 Python 环境，安装依赖并执行生成的 ASGI 应用，仅用于可信代码。全栈模式在同一端口处理网页和 `/api/*`、`/docs`、`/redoc`、`/openapi.json`、WebSocket。要求 `src/frontend/index.html` 和后端入口 `app/main.py`、`main.py` 或 `app.py`，实例名称为 `app`。后台服务监听本机随机端口，可以手动停止。
+- **部署边界**。工作台按单用户、单后端进程运行。默认 SQLite 数据库在 `backend/data/`，工作区在 `workspace/`。已有 `.env` 中的相对工作区按后端启动目录解析。服务没有多用户认证，勿直接暴露到公网。
+
+### Docker Compose
+
+先从 `.env.example` 创建 `.env` 并配置模型，再运行 `make compose-up`，打开 [localhost](http://localhost/)。Compose 启动 Nginx、FastAPI、PostgreSQL 和 Redis。使用 `make down` 停止。Compose 默认未挂载主机 Docker 套接字或 GitHub CLI，容器中的回环试跑端口也未映射到主机。需要这些功能时推荐本机启动。
+
+## 开发与验收
 
 ```bash
-cp .env.example .env
-make compose-up
+make install
+make dev
+make test-backend
+make build
+(cd frontend && npx playwright install chromium --only-shell)
+make test-frontend
 ```
 
----
+- `make test-backend` 使用临时数据库和模拟模型。真实模型测试默认关闭，显式设置 `MADP_REAL_MODEL_SMOKE=1` 和三项 `MADP_SMOKE_*` 参数才会请求模型。真实容器验收需先构建镜像并设置 `MADP_DOCKER_TEST=1`。
+- `make test-frontend` 启动 Chromium，验证完整交付、断线恢复、迭代、历史文件预览、版本对比、单文件与 ZIP 下载、草稿恢复、技能和设置。设置 `MADP_E2E_EVIDENCE_DIR` 可保存截图及后端日志。
+- `make clean` 清理依赖和构建目录，保留项目数据库与工作区。
 
-## 常用开发与验证命令
+### 真实模型和容器验收
 
-```bash
-make start          # 一键启动本地工作台并自动打开浏览器
-make test-backend   # 运行后端完整 pytest 测试套件
-make test-frontend  # 运行 Playwright Chromium 端到端交付验收测试
-make build          # 前端 TypeScript + Vite 生产构建
-make demo           # 启动离线固定示例工作台
-```
+- `make test-model` 读取当前终端的 `MADP_SMOKE_BASE_URL`、`MADP_SMOKE_MODEL`、`MADP_SMOKE_API_KEY`。请使用与地址配套的临时密钥，不要写入仓库。测试会发出真实请求，验证可见算术答案、结构化 JSON 和 Token 统计，可能产生费用。显式启用后若配置不全会直接失败。
+- 默认要求服务商提供有效 Token 用量。对省略 `usage` 的纯文本桥接，可显式使用 `MADP_SMOKE_ALLOW_ESTIMATE=1 make test-model`。本地估算用于限制预算，不能用于核对费用。
+- `make test-docker` 需要 Docker 守护进程和构建插件。构建镜像时需要网络，执行测试时容器只有回环接口。验收覆盖只读源码、临时数据库、环境变量隔离、真实断言失败和缺少业务测试的处理。
+- GitHub Actions 的 `docker-sandbox` 作业在 PR 和主分支推送时执行真实容器验收。模型密钥无需上传到 CI。
 
----
-
-## 项目结构
-
-```text
-multi-agent-dev-platform/
-├── backend/                # FastAPI 后端、异步编排引擎、8 个 Agent、Agent Skills、pytest 测试
-├── frontend/               # React 19 + Vite 6 液态毛玻璃工作台 & Playwright Chromium E2E 测试
-├── scripts/                # start.sh / MADP.command 一键启动器与离线演示脚本
-├── examples/dailywords/    # 离线演示完整交付样例（每日词汇练习全栈应用）
-├── docker/                 # Dockerfiles 与 Nginx 反向代理配置
-└── docs/                   # 架构设计、成果交付与可靠性修复文档
-```
-
-## License
-
-MIT
+更多资料见[系统架构](docs/architecture.md)、[可靠性与学习路线](docs/reliability-repairs.md)和[许可证](LICENSE)。

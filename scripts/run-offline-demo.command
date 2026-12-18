@@ -37,9 +37,14 @@ if [[ ! -x "$platform_python" || ! -x "$words_python" || ! -f "$runtime/ready" ]
   uv pip install --python "$words_python" -r "$words_backend/requirements.txt"
   touch "$runtime/ready"
 fi
-if [[ ! -f "$root/frontend/dist/index.html" ]]; then
+if [[ ! -f "$root/frontend/dist/index.html" || "$root/frontend/package-lock.json" -nt "$root/frontend/dist/index.html" ]] ||
+    [[ -n "$(find "$root/frontend/src" -type f -newer "$root/frontend/dist/index.html" -print -quit)" ]]; then
   command -v npm >/dev/null || { echo '首次构建需要 Node.js 和 npm。'; exit 1; }
-  (cd "$root/frontend" && npm ci && npm run build)
+  (
+    cd "$root/frontend"
+    if [[ ! -x node_modules/.bin/vite || package-lock.json -nt node_modules/.package-lock.json ]]; then npm ci; fi
+    npm run build
+  )
 fi
 [[ "${1:-}" != "--prepare" ]] || exit 0
 

@@ -41,7 +41,8 @@ async def setup_db(tmp_path, monkeypatch):
     )
     event_bus = EventBus()
     memory = MemoryService(ws_root)
-    return {"settings": settings, "event_bus": event_bus, "memory": memory, "ws_root": ws_root, "tmp_path": tmp_path}
+    yield {"settings": settings, "event_bus": event_bus, "memory": memory, "ws_root": ws_root, "tmp_path": tmp_path}
+    await new_engine.dispose()
 
 
 async def _create_project_with_tasks(tmp_path: Path, tasks_def: list[dict], ws_root: str) -> str:
@@ -334,3 +335,108 @@ async def test_budget_blocks_next_model_request_without_task_retries(setup_db):
         assert (run.prompt_tokens, run.completion_tokens, run.model) == (50, 30, "fake-model")
         task = await db.get(Task, "ui")
         assert task.retry_count == 0 and "80/80" in task.error
+
+
+async def _repair_fixture(ctx, debugger, *, budget=80, rounds=3):
+    from app.agents import AgentResult, BaseAgent
+
+    pid = await _create_project_with_tasks(ctx["tmp_path"], [
+        {"id": "qa", "role": "test", "title": "测试"},
+        {"id": "cr", "role": "review", "title": "审查", "deps": ["qa"]},
+    ], ctx["ws_root"])
+    settings = ctx["settings"]
+    settings.project_token_budget = budget
+    settings.debug_max_rounds = rounds
+
+    class FailingTests(BaseAgent):
+        role = AgentRole.TEST
+
+        async def run(self, context):
+            async with db_mod.async_session_factory() as db:
+                assert (await db.get(Project, pid)).status == ProjectStatus.TESTING
+            return AgentResult(TaskStatus.FAILED, error="broken output", output_data={"output": "failed"})
+
+    registry = AgentRegistry()
+    registry.register(FailingTests())
+    registry.register(debugger)
+    return Orchestrator(pid, registry, ctx["event_bus"], ctx["memory"], settings)
+
+
+async def test_repair_budget_stops_next_request_and_exposes_reason(setup_db):
+    from app.agents.debug import DebugAgent
+    from app.llm.fake import FakeProvider
+    from app.models import AgentRun
+    from sqlalchemy import select
+
+    fake = FakeProvider({"text": '{"root_cause":"bug","fixes":[{"path":"app.py","content":"new"}]}'})
+    orch = await _repair_fixture(setup_db, DebugAgent(fake))
+    assert await orch.run() == ProjectStatus.FAILED
+    assert fake.call_count == 1
+    async with db_mod.async_session_factory() as db:
+        task = await db.get(Task, "qa")
+        assert "80/80" in task.error
+        assert (await db.get(Task, "cr")).status == TaskStatus.BLOCKED
+        runs = list(await db.scalars(select(AgentRun).where(AgentRun.agent_role == AgentRole.DEBUG)))
+        assert sum(run.prompt_tokens + run.completion_tokens for run in runs) == 80
+
+
+async def test_repair_exhaustion_does_not_repeat_unchanged_tests(setup_db):
+    from sqlalchemy import select
+    from app.models import AgentRun
+
+    orch = await _repair_fixture(setup_db, ScriptedAgent(AgentRole.DEBUG), rounds=1)
+    assert await orch.run() == ProjectStatus.FAILED
+    async with db_mod.async_session_factory() as db:
+        assert list(await db.scalars(select(AgentRun.agent_role).order_by(AgentRun.started_at))) == [
+            AgentRole.TEST, AgentRole.DEBUG, AgentRole.TEST,
+        ]
+
+
+async def test_cancel_interrupts_inflight_repair(setup_db):
+    from app.agents import BaseAgent
+    from app.models import AgentRun, RunStatus
+    from sqlalchemy import select
+
+    started = asyncio.Event()
+    stopped = asyncio.Event()
+
+    class WaitingDebug(BaseAgent):
+        role = AgentRole.DEBUG
+
+        async def run(self, context):
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                stopped.set()
+
+    orch = await _repair_fixture(setup_db, WaitingDebug())
+    async with asyncio.timeout(3):
+        running = asyncio.create_task(orch.run())
+        await started.wait()
+        await orch.cancel()
+        assert await running == ProjectStatus.CANCELLED
+    assert stopped.is_set()
+    async with db_mod.async_session_factory() as db:
+        assert (await db.get(Task, "qa")).status == TaskStatus.CANCELLED
+        assert await db.scalar(select(AgentRun.status).where(AgentRun.agent_role == AgentRole.DEBUG)) == RunStatus.CANCELLED
+
+
+async def test_docker_preflight_fails_before_model_call(setup_db, monkeypatch):
+    import app.agents.test_agent as runner
+
+    monkeypatch.setattr(runner, "which", lambda name: None)
+    ctx = setup_db
+    pid = await _create_project_with_tasks(ctx["tmp_path"], [
+        {"id": "pm", "role": "pm", "title": "需求分析"},
+    ], ctx["ws_root"])
+    pm = ScriptedAgent(AgentRole.PM)
+    registry = AgentRegistry()
+    registry.register(pm)
+    registry.register(runner.TestAgent(sandbox_backend="docker"))
+    orch = Orchestrator(pid, registry, ctx["event_bus"], ctx["memory"], ctx["settings"])
+    assert await orch.run() == ProjectStatus.FAILED
+    assert pm.run_count == 0
+    terminal = ctx["event_bus"].get_project_events(pid)[-1]
+    assert "Docker" in terminal.payload["reason"]
+    assert terminal.payload["run_tokens"] == 0

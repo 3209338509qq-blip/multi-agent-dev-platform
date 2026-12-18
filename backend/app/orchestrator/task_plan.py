@@ -23,6 +23,8 @@ def validate_task_plan(tasks: list[dict], *, legacy: bool = False) -> list[dict]
         role = task.get("role")
         if not isinstance(role, str) or role not in {*REQUIRED_DEPENDENCIES, "debug"}:
             raise ValueError(f"未知任务角色：{role}")
+        if role == "debug" and not legacy:
+            raise ValueError("debug 由测试失败自动触发，不允许作为独立任务")
         if role in graph:
             raise ValueError(f"任务角色重复：{role}；当前每个角色只支持一个任务")
         deps = task.get("depends_on", [])

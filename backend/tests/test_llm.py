@@ -192,24 +192,36 @@ async def test_mimo_smoke():
     api_key = os.environ.get("MADP_SMOKE_API_KEY")
     model = os.environ.get("MADP_SMOKE_MODEL")
     if not all([base_url, api_key, model]):
-        pytest.skip("缺少显式传入的临时模型配置")
+        pytest.fail("已启用真实测试，请设置 MADP_SMOKE_BASE_URL、MADP_SMOKE_API_KEY 和 MADP_SMOKE_MODEL")
 
-    provider = OpenAICompatProvider(base_url=base_url, api_key=api_key, model=model, timeout=30.0)
+    from app.llm.usage import RunBudget, track_usage
+    provider = OpenAICompatProvider(base_url=base_url, api_key=api_key, model=model, timeout=120.0, max_retries=0)
     try:
-        resp = await provider.generate(
-            messages=[ChatMessage(role="user", content="请用一句话回答：1+1等于几？")],
-            max_tokens=200,
-        )
-        # MiMo 是推理模型：thinking 在 reasoning_content，answer 在 content
-        # 若 content 为空，检查 reasoning_content 是否有值
-        has_content = bool(resp.text)
-        has_reasoning = bool((resp.raw or {}).get("choices", [{}])[0].get("message", {}).get("reasoning_content"))
-        assert has_content or has_reasoning, "LLM 响应不能为空（content 或 reasoning_content 至少一个有值）"
-        assert resp.model, "model 字段不能为空"
-        assert resp.prompt_tokens > 0 or resp.completion_tokens > 0, "token 统计应有数据"
-        # 验证 count_tokens 不崩溃
-        tokens = provider.count_tokens(resp.text)
-        assert tokens >= 0
+        with track_usage(RunBudget(0)) as meter:
+            resp = await provider.generate(
+                messages=[ChatMessage(role="user", content="请计算 1+1，只回复结果对应的阿拉伯数字。")],
+                max_tokens=512,
+            )
+            assert resp.text.strip().rstrip("。.") == "2", "模型必须返回正确的可见答案"
+            assert resp.model and provider.count_tokens(resp.text) > 0
+            assert meter.calls == 1
+            if "usage" in (resp.raw or {}) or os.getenv("MADP_SMOKE_ALLOW_ESTIMATE") != "1":
+                assert resp.total_tokens > 0, "未获得有效服务商用量，纯文本桥接可显式启用估算验收"
+                assert meter.budget.used == resp.total_tokens == meter.total_tokens
+                assert not meter.budget.estimated
+            else:
+                assert meter.total_tokens == 0 and meter.budget.used == meter.budget.estimated > 0
+            reported_before_json = meter.total_tokens
+            result = await provider.generate_json(
+                [ChatMessage(role="user", content='仅返回 JSON 对象，answer 字段是 17 加 25 的整数结果。')],
+                schema={"type": "object", "required": ["answer"], "properties": {"answer": {"type": "integer"}}},
+                max_tokens=1024,
+            )
+            assert type(result["answer"]) is int and result["answer"] == 42
+            assert meter.calls == 2 and meter.budget.used == meter.total_tokens + meter.budget.estimated
+            if os.getenv("MADP_SMOKE_ALLOW_ESTIMATE") != "1":
+                assert meter.total_tokens > reported_before_json and meter.budget.estimated == 0
+            print(f"model={resp.model} calls={meter.calls} reported={meter.total_tokens} estimated={meter.budget.estimated}")
     finally:
         await provider.close()
 
@@ -248,4 +260,6 @@ async def test_usage_counts_truncated_response_and_accepts_null_usage():
         provider._client = client
         with track_usage(RunBudget(100)) as usage:
             assert await provider.generate_json([], {}) == {}
-    assert usage.calls == 2 and usage.total_tokens == usage.budget.used == 16
+    assert usage.calls == 2 and usage.total_tokens == 16
+    assert usage.budget.estimated > 0
+    assert usage.budget.used == 16 + usage.budget.estimated

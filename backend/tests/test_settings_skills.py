@@ -1,0 +1,173 @@
+"""Exercise the settings and skills routers without real credentials or model calls."""
+import asyncio
+import os
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from fastapi import FastAPI
+
+from app import config
+from app.skills import MAX_INSTRUCTION_BYTES, custom_skills_dir, get_skill
+
+URL = "https://original.invalid/v1"
+KEY = "example-key-for-tests"
+CONFIG = {"llm_base_url": URL, "llm_model": "test-model"}
+SKILL = {
+    "name": "api-example", "title": "示例", "description": "说明",
+    "roles": ["backend"], "instructions": "规则",
+}
+
+
+@pytest.fixture
+async def client(monkeypatch, tmp_path):
+    env = tmp_path / ".env"
+    env.write_text(
+        f"# keep\nLLM_BASE_URL={URL}\nLLM_API_KEY={KEY}\n"
+        "export llm_model=old\nSANDBOX_BACKEND=docker\nMAX_PARALLEL_TASKS=4\n"
+        'CUSTOM="line 1\nLLM_MODEL=not-a-setting\nline 3"', encoding="utf-8",
+    )
+    monkeypatch.setattr(os, "environ", {"WORKSPACE_ROOT": str(tmp_path)})
+    monkeypatch.setattr(config, "ENV_FILE", env)
+    config.get_settings.cache_clear()
+    from app.api import skills, system
+
+    monkeypatch.setattr(system.registry_module, "_registry", None)
+    monkeypatch.setattr(system, "OpenAICompatProvider", lambda **kwargs: pytest.fail("unexpected provider"))
+    app = FastAPI()
+    app.include_router(system.router)
+    app.include_router(skills.router)
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as session:
+            yield session
+    finally:
+        config.get_settings.cache_clear()
+
+
+async def test_config_preserves_omitted_options_and_dotenv_literals(client):
+    model = 'model #1 "quoted" \\t'
+    changed = await client.put("/api/system/config", json={**CONFIG, "llm_model": model})
+    assert changed.status_code == 200
+    assert KEY not in changed.text
+    assert changed.json()["llm_model"] == model
+    assert changed.json()["sandbox_backend"] == "docker"
+    assert changed.json()["max_parallel_tasks"] == 4
+    config.get_settings.cache_clear()
+    assert config.get_settings().llm_model == model
+    assert config.get_settings().llm_api_key == KEY
+    text = config.ENV_FILE.read_text()
+    assert '# keep' in text and 'CUSTOM="line 1\nLLM_MODEL=not-a-setting\nline 3"' in text
+    assert config.ENV_FILE.stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize("payload", [
+    {"llm_base_url": "https://other.invalid/v1"},
+    {"llm_base_url": URL + "/another"},
+    {"llm_base_url": "http://original.invalid/v1"},
+    {"llm_model": "${LLM_API_KEY}"},
+    {"llm_model": "name\nDEBUG_MAX_ROUNDS=0"},
+    {"llm_api_key": KEY * 40},
+    {"llm_api_key": KEY + "\r\n"},
+    {"llm_api_key": {"value": KEY}},
+])
+async def test_invalid_or_changed_endpoint_leaves_settings_intact(client, payload):
+    before = config.ENV_FILE.read_bytes()
+    for method, endpoint in [("PUT", "config"), ("POST", "test-llm")]:
+        response = await client.request(method, "/api/system/" + endpoint, json={**CONFIG, **payload})
+        assert response.status_code == 422
+        assert KEY not in response.text
+    assert config.ENV_FILE.read_bytes() == before
+
+
+async def test_missing_required_fields_do_not_echo_the_key(client):
+    result = await client.put("/api/system/config", json={"llm_api_key": KEY})
+    assert result.status_code == 422
+    assert KEY not in result.text
+    assert "llm_base_url" in result.text
+
+
+async def test_failed_atomic_replace_preserves_previous_config(client, monkeypatch):
+    previous = config.get_settings()
+    before = config.ENV_FILE.read_bytes()
+
+    def deny_replace(src, dest):
+        raise PermissionError("write denied")
+
+    monkeypatch.setattr(os, "replace", deny_replace)
+    result = await client.put("/api/system/config", json={**CONFIG, "llm_api_key": "replacement-key"})
+    assert result.status_code == 500
+    assert config.get_settings() is previous
+    assert config.ENV_FILE.read_bytes() == before
+    assert not list(config.ENV_FILE.parent.glob(".env-*.tmp"))
+
+
+async def test_provider_uses_only_the_expected_credential_and_redacts_output(client, monkeypatch):
+    from app.api import system
+
+    calls = []
+
+    class Provider:
+        def __init__(self, **kwargs):
+            self.key = kwargs["api_key"]
+            calls.append((kwargs["base_url"], self.key))
+
+        async def generate(self, *args, **kwargs):
+            if self.key == KEY:
+                return SimpleNamespace(model="echo", text="Echo " + KEY)
+            raise RuntimeError("provider echoed " + self.key)
+
+        async def close(self):
+            calls.append("closed")
+
+    monkeypatch.setattr(system, "OpenAICompatProvider", Provider)
+    result = await client.post("/api/system/test-llm", json={"llm_base_url": URL + "/"})
+    assert result.json()["ok"] and KEY not in result.text
+    new = {**CONFIG, "llm_base_url": "https://new.invalid/v1", "llm_api_key": "new-example-key"}
+    result = await client.post("/api/system/test-llm", json=new)
+    assert not result.json()["ok"] and new["llm_api_key"] not in result.text
+    assert calls == [(URL + "/", KEY), "closed", (new["llm_base_url"], new["llm_api_key"]), "closed"]
+    assert config.get_settings().llm_api_key == KEY
+    result = await client.put("/api/system/config", json=new)
+    assert result.status_code == 200 and new["llm_api_key"] not in result.text
+    assert config.get_settings().llm_api_key == new["llm_api_key"]
+
+
+async def test_skill_exact_byte_limit_and_snapshot(client):
+    body = "字" * (MAX_INSTRUCTION_BYTES // 3) + "a"
+    rejected = await client.post("/api/skills", json={**SKILL, "instructions": body + "a"})
+    assert rejected.status_code == 422
+    created = await client.post("/api/skills", json={**SKILL, "instructions": body})
+    assert created.status_code == 201
+    assert created.json()["instructions"] == body
+    detail = await client.get("/api/skills/api-example")
+    assert detail.json() == created.json()
+    selected = get_skill(SKILL["name"])
+    assert (await client.delete("/api/skills/api-example")).status_code == 200
+    assert selected.instructions == body
+    assert get_skill(SKILL["name"]) is None
+
+
+async def test_simultaneous_creates_have_one_winner(client):
+    results = await asyncio.gather(*[
+        client.post("/api/skills", json={**SKILL, "instructions": str(i)}) for i in range(8)
+    ])
+    assert sorted(res.status_code for res in results) == [201] + [422] * 7
+    winner = next(res.json() for res in results if res.status_code == 201)
+    assert (await client.get("/api/skills/api-example")).json() == winner
+    assert [p.name for p in custom_skills_dir().iterdir()] == [SKILL["name"]]
+
+
+async def test_skills_avoid_symlinks_and_unrelated_data(client, tmp_path):
+    root = custom_skills_dir()
+    other = tmp_path / "other"
+    other.mkdir()
+    root.symlink_to(other, target_is_directory=True)
+    assert (await client.post("/api/skills", json=SKILL)).status_code == 422
+    assert not list(other.iterdir())
+    root.unlink()
+    assert (await client.post("/api/skills", json=SKILL)).status_code == 201
+    extra = root / SKILL["name"] / "notes.txt"
+    extra.write_text("keep")
+    assert (await client.delete("/api/skills/api-example")).status_code == 403
+    assert extra.read_text() == "keep"
+    assert get_skill(SKILL["name"]) is not None

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   listSkills, getSkillDetail, createSkill, deleteSkill,
   type AgentSkill, type AgentSkillDetail,
@@ -20,6 +20,9 @@ export default function SkillsModal({ onClose }: { onClose: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const detailRequest = useRef(0);
+  const listRequest = useRef(0);
+  const [inspecting, setInspecting] = useState(false);
 
   // 新建表单状态
   const [name, setName] = useState("");
@@ -27,32 +30,44 @@ export default function SkillsModal({ onClose }: { onClose: () => void }) {
   const [description, setDescription] = useState("");
   const [roles, setRoles] = useState<string[]>(["backend", "frontend"]);
   const [instructions, setInstructions] = useState("");
+  const instructionBytes = new TextEncoder().encode(instructions.trim()).length;
 
   const load = useCallback(async () => {
+    const request = ++listRequest.current;
     setLoading(true);
     try {
-      setSkills(await listSkills());
+      const data = await listSkills();
+      if (request === listRequest.current) setSkills(data);
     } catch (err) {
-      setError(String(err));
+      if (request === listRequest.current) setError(String(err));
     } finally {
-      setLoading(false);
+      if (request === listRequest.current) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     void load();
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    return () => { ++listRequest.current; ++detailRequest.current; };
+  }, [load]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && !busy) onClose(); };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [load, onClose]);
+  }, [busy, onClose]);
 
   async function inspect(skillName: string) {
+    const request = ++detailRequest.current;
     setError("");
+    setSelected(null);
+    setInspecting(true);
     try {
-      setSelected(await getSkillDetail(skillName));
-      setShowCreate(false);
+      const data = await getSkillDetail(skillName);
+      if (request === detailRequest.current) setSelected(data);
     } catch (err) {
-      setError(String(err));
+      if (request === detailRequest.current) setError(String(err));
+    } finally {
+      if (request === detailRequest.current) setInspecting(false);
     }
   }
 
@@ -72,6 +87,7 @@ export default function SkillsModal({ onClose }: { onClose: () => void }) {
       setName(""); setTitle(""); setDescription(""); setInstructions("");
       setShowCreate(false);
       setSelected(created);
+      window.dispatchEvent(new Event("madp:skills-changed"));
       setNotice(`自定义技能「${created.title}」已创建，新建项目时可直接勾选使用`);
       await load();
     } catch (err) {
@@ -82,11 +98,15 @@ export default function SkillsModal({ onClose }: { onClose: () => void }) {
   }
 
   async function handleDelete(skillName: string) {
+    if (!window.confirm(`确定删除技能「${skillName}」？后续运行将跳过这项技能。`)) return;
+    ++detailRequest.current;
+    setInspecting(false);
     setBusy(true);
     setError("");
     setNotice("");
     try {
       await deleteSkill(skillName);
+      window.dispatchEvent(new Event("madp:skills-changed"));
       if (selected?.name === skillName) setSelected(null);
       setNotice(`已删除自定义技能 ${skillName}`);
       await load();
@@ -102,15 +122,21 @@ export default function SkillsModal({ onClose }: { onClose: () => void }) {
   }
 
   return (
-    <div className="modal-backdrop" role="presentation" onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
+    <div className="modal-backdrop" role="presentation" onClick={e => { if (e.target === e.currentTarget && !busy) onClose(); }}>
       <div className="panel modal-card modal-wide" role="dialog" aria-modal="true" aria-label="Agent 技能管理">
         <div className="section-head">
           <h2>Agent 技能管理 ({skills.length})</h2>
           <div className="actions">
-            <button type="button" onClick={() => { setShowCreate(v => !v); setError(""); }} className="button compact primary">
+            <button type="button" disabled={busy || loading} onClick={() => {
+              ++detailRequest.current;
+              setInspecting(false);
+              setShowCreate(v => !v);
+              setError("");
+              setNotice("");
+            }} className="button compact primary">
               {showCreate ? "返回列表" : "＋ 新建技能"}
             </button>
-            <button type="button" onClick={onClose} className="button compact ghost" aria-label="关闭技能管理">✕</button>
+            <button type="button" disabled={busy} onClick={onClose} className="button compact ghost" aria-label="关闭技能管理">✕</button>
           </div>
         </div>
 
@@ -123,17 +149,17 @@ export default function SkillsModal({ onClose }: { onClose: () => void }) {
               <div className="modal-grid-2">
                 <div>
                   <label htmlFor="sk-name">技能标识（Slug，如 api-envelope）</label>
-                  <input id="sk-name" value={name} onChange={e => setName(e.target.value)} pattern="[a-z0-9][a-z0-9-]{1,48}" placeholder="api-envelope" required />
+                  <input id="sk-name" disabled={busy} maxLength={49} value={name} onChange={e => setName(e.target.value.toLowerCase())} pattern="[a-z0-9][a-z0-9\-]{1,48}" placeholder="api-envelope" required />
                 </div>
                 <div>
                   <label htmlFor="sk-title">显示名称</label>
-                  <input id="sk-title" value={title} onChange={e => setTitle(e.target.value)} placeholder="统一 API 响应规范" required />
+                  <input id="sk-title" disabled={busy} maxLength={80} value={title} onChange={e => setTitle(e.target.value)} placeholder="统一 API 响应规范" required />
                 </div>
               </div>
               <label htmlFor="sk-desc">简短说明</label>
-              <input id="sk-desc" value={description} onChange={e => setDescription(e.target.value)} placeholder="要求后端接口返回统一信封结构并附带错误码说明" required />
+              <input id="sk-desc" disabled={busy} maxLength={1024} value={description} onChange={e => setDescription(e.target.value)} placeholder="要求后端接口返回统一信封结构并附带错误码说明" required />
 
-              <fieldset className="skill-picker">
+              <fieldset className="skill-picker" disabled={busy}>
                 <legend>注入到哪些 Agent 角色</legend>
                 <div className="preset-row">
                   {ROLE_OPTIONS.map(r => (
@@ -148,17 +174,22 @@ export default function SkillsModal({ onClose }: { onClose: () => void }) {
               <label htmlFor="sk-body">技能提示词指令（Markdown）</label>
               <textarea
                 id="sk-body"
+                disabled={busy}
+                aria-describedby="sk-size"
                 rows={5}
                 value={instructions}
                 onChange={e => setInstructions(e.target.value)}
                 placeholder="1. 所有接口返回 { code, message, data } 结构&#10;2. 异常统一通过全局异常处理器返回可读中文错误..."
                 required
               />
+              <small id="sk-size" className={instructionBytes > 16384 ? "error-note" : "subtle"}>
+                {instructionBytes} / 16384 字节（UTF-8）{instructionBytes > 16384 && "，请缩短指令"}
+              </small>
               <div className="actions">
-                <button type="submit" disabled={busy || roles.length === 0} className="button primary">
+                <button type="submit" disabled={busy || roles.length === 0 || !instructionBytes || instructionBytes > 16384} className="button primary">
                   {busy ? "创建中..." : "保存自定义技能"}
                 </button>
-                <button type="button" onClick={() => setShowCreate(false)} className="button">取消</button>
+                <button type="button" disabled={busy} onClick={() => setShowCreate(false)} className="button">取消</button>
               </div>
             </form>
           ) : loading ? (
@@ -168,7 +199,7 @@ export default function SkillsModal({ onClose }: { onClose: () => void }) {
               <div className="skills-list">
                 {skills.map(s => (
                   <div key={s.name} className="skill-item" data-selected={selected?.name === s.name}>
-                    <button type="button" className="skill-item-btn" onClick={() => inspect(s.name)}>
+                    <button type="button" disabled={busy} className="skill-item-btn" onClick={() => inspect(s.name)}>
                       <strong>{s.title}</strong>
                       <small>{s.name} · {s.roles.join(", ")}</small>
                       <span className="subtle">{s.description}</span>
@@ -195,7 +226,7 @@ export default function SkillsModal({ onClose }: { onClose: () => void }) {
                     <pre>{selected.instructions}</pre>
                   </>
                 ) : (
-                  <p className="empty">点击左侧技能查看详细提示词指令</p>
+                  <p className="empty">{inspecting ? "正在加载技能详情…" : "选择技能查看详细提示词指令"}</p>
                 )}
               </div>
             </div>

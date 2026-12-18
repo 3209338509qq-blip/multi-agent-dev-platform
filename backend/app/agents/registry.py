@@ -20,9 +20,9 @@ def _validate_model_settings(settings) -> None:
     if settings.llm_provider.strip() != "openai_compatible":
         raise ModelConfigurationError("当前仅支持 OpenAI 兼容模型。请设置 LLM_PROVIDER=openai_compatible。")
     if not settings.llm_api_key.strip():
-        raise ModelConfigurationError("未配置模型密钥。请在 .env 中填写 LLM_API_KEY，然后重启后端。")
+        raise ModelConfigurationError("未配置模型密钥。请在工作台右上角设置密钥，或填写 .env 中的 LLM_API_KEY 后重启后端。")
     if not settings.llm_model.strip():
-        raise ModelConfigurationError("未配置模型名称。请在 .env 中填写 LLM_MODEL，然后重启后端。")
+        raise ModelConfigurationError("未配置模型名称。请在工作台右上角设置模型，或填写 .env 中的 LLM_MODEL 后重启后端。")
 
     try:
         url = httpx.URL(settings.llm_base_url.strip())
@@ -76,7 +76,7 @@ def create_default_registry() -> AgentRegistry:
     registry.register(ArchitectAgent(llm))
     registry.register(BackendAgent(llm))
     registry.register(FrontendAgent(llm))
-    registry.register(TestAgent(python=settings.test_python))
+    registry.register(TestAgent(python=settings.test_python, sandbox_backend=settings.sandbox_backend))
     registry.register(ReviewAgent(llm))
     registry.register(DebugAgent(llm))
     registry.register(GitAgent())

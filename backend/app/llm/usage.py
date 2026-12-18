@@ -16,6 +16,7 @@ from app.llm import LLMResponse
 class RunBudget:
     limit: int
     used: int = 0
+    estimated: int = 0
 
 
 @dataclass
@@ -27,9 +28,12 @@ class UsageMeter:
     calls: int = 0
     model: str | None = None
 
+    # Providers may report a total without a breakdown. Never guess the split.
+    unsplit_tokens: int = 0
+
     @property
     def total_tokens(self) -> int:
-        return self.prompt_tokens + self.completion_tokens
+        return self.prompt_tokens + self.completion_tokens + self.unsplit_tokens
 
 
 _current: ContextVar[UsageMeter | None] = ContextVar("madp_llm_usage", default=None)
@@ -54,9 +58,19 @@ def record_usage(response: LLMResponse) -> None:
     completion = max(0, int(response.completion_tokens or 0))
     meter.prompt_tokens += prompt
     meter.completion_tokens += completion
-    meter.budget.used += max(int(response.total_tokens or 0), prompt + completion)
+    total = max(int(response.total_tokens or 0), prompt + completion)
+    meter.unsplit_tokens += total - prompt - completion
+    meter.budget.used += total
     meter.calls += 1
     meter.model = response.model or meter.model
+
+
+def charge_estimate(tokens: int) -> None:
+    """Apply a local estimate only to the budget, never to billed usage."""
+    meter = _current.get()
+    if meter is not None:
+        meter.budget.used += tokens
+        meter.budget.estimated += tokens
 
 
 def check_budget() -> None:

@@ -16,34 +16,42 @@ export default function SettingsModal({ onClose, onSaved }: {
   onClose: () => void;
   onSaved: () => void;
 }) {
-  const [baseUrl, setBaseUrl] = useState("https://api.deepseek.com/v1");
-  const [model, setModel] = useState("deepseek-chat");
+  const [baseUrl, setBaseUrl] = useState("");
+  const [savedUrl, setSavedUrl] = useState<string | null>(null);
+  const [model, setModel] = useState("");
   const [apiKey, setApiKey] = useState("");
   const [hasKey, setHasKey] = useState(false);
   const [sandbox, setSandbox] = useState("local");
-  const [debugRounds, setDebugRounds] = useState(3);
-  const [tokenBudget, setTokenBudget] = useState(600000);
-  const [maxParallel, setMaxParallel] = useState(2);
+  const [debugRounds, setDebugRounds] = useState("");
+  const [tokenBudget, setTokenBudget] = useState("");
+  const [maxParallel, setMaxParallel] = useState("");
 
+  const [attempt, setAttempt] = useState(0);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [error, setError] = useState("");
   const [testResult, setTestResult] = useState<LLMTestResult | null>(null);
   const [savedMsg, setSavedMsg] = useState("");
+  const busy = saving || testing;
+  const endpointChanged = savedUrl !== null && savedUrl.replace(/\/+$/, "") !== baseUrl.trim().replace(/\/+$/, "");
+  const reuseKey = hasKey && !endpointChanged;
 
   useEffect(() => {
     let active = true;
+    setLoading(true);
+    setError("");
     getSystemConfig().then(
       cfg => {
         if (!active) return;
         setBaseUrl(cfg.llm_base_url);
+        setSavedUrl(cfg.llm_base_url);
         setModel(cfg.llm_model);
         setHasKey(cfg.has_api_key);
         setSandbox(cfg.sandbox_backend || "local");
-        setDebugRounds(cfg.debug_max_rounds);
-        setTokenBudget(cfg.project_token_budget);
-        setMaxParallel(cfg.max_parallel_tasks);
+        setDebugRounds(String(cfg.debug_max_rounds));
+        setTokenBudget(String(cfg.project_token_budget));
+        setMaxParallel(String(cfg.max_parallel_tasks));
         setLoading(false);
       },
       err => {
@@ -52,12 +60,37 @@ export default function SettingsModal({ onClose, onSaved }: {
         setLoading(false);
       },
     );
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    return () => { active = false; };
+  }, [attempt]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && !saving) onClose(); };
     window.addEventListener("keydown", onKey);
-    return () => { active = false; window.removeEventListener("keydown", onKey); };
-  }, [onClose]);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose, saving]);
+
+  function clearFeedback() {
+    setSavedMsg("");
+    setError("");
+    setTestResult(null);
+  }
+
+  function changeEndpoint(next: string) {
+    clearFeedback();
+    if (next !== baseUrl) setApiKey("");
+    setBaseUrl(next);
+  }
+
+  function validModel() {
+    if (!baseUrl.trim() || !model.trim() || (!reuseKey && !apiKey.trim())) {
+      setError("请填写接口地址、模型名称和对应的 API Key");
+      return false;
+    }
+    return true;
+  }
 
   async function handleTest() {
+    if (busy || !validModel()) return;
     setTesting(true);
     setError("");
     setTestResult(null);
@@ -77,6 +110,7 @@ export default function SettingsModal({ onClose, onSaved }: {
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
+    if (busy || !validModel()) return;
     setSaving(true);
     setError("");
     setSavedMsg("");
@@ -86,13 +120,14 @@ export default function SettingsModal({ onClose, onSaved }: {
         llm_model: model.trim(),
         ...(apiKey.trim() ? { llm_api_key: apiKey.trim() } : {}),
         sandbox_backend: sandbox,
-        debug_max_rounds: debugRounds,
-        project_token_budget: tokenBudget,
-        max_parallel_tasks: maxParallel,
+        debug_max_rounds: Number(debugRounds),
+        project_token_budget: Number(tokenBudget),
+        max_parallel_tasks: Number(maxParallel),
       });
       setHasKey(updated.has_api_key);
+      setSavedUrl(updated.llm_base_url);
       setApiKey("");
-      setSavedMsg("配置已写入 .env 并即时生效（无需重启后端）");
+      setSavedMsg("已保存到 .env，下次运行将使用新设置。");
       onSaved();
     } catch (err) {
       setError(String(err));
@@ -102,24 +137,30 @@ export default function SettingsModal({ onClose, onSaved }: {
   }
 
   return (
-    <div className="modal-backdrop" role="presentation" onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
+    <div className="modal-backdrop" role="presentation" onClick={e => { if (e.target === e.currentTarget && !saving) onClose(); }}>
       <div className="panel modal-card" role="dialog" aria-modal="true" aria-label="模型与运行设置">
         <div className="section-head">
           <h2>模型与运行设置</h2>
-          <button type="button" onClick={onClose} className="button compact ghost" aria-label="关闭设置">✕</button>
+          <button type="button" disabled={saving} onClick={onClose} className="button compact ghost" aria-label="关闭设置">✕</button>
         </div>
 
         {loading ? (
           <p className="empty">正在读取配置…</p>
+        ) : savedUrl === null ? (
+          <div className="form-panel">
+            <p role="alert" className="error-note">无法读取配置 · {error}</p>
+            <button type="button" className="button" onClick={() => setAttempt(n => n + 1)}>重新读取</button>
+          </div>
         ) : (
-          <form className="form-panel" onSubmit={handleSave}>
+          <form className="form-panel" onChange={clearFeedback} onSubmit={handleSave}>
             <div className="preset-row" aria-label="模型服务预设">
               {PROVIDER_PRESETS.map(p => (
                 <button
                   key={p.label}
                   type="button"
                   className="preset-chip"
-                  onClick={() => { setBaseUrl(p.url); setModel(p.model); setTestResult(null); }}
+                  disabled={busy}
+                  onClick={() => { changeEndpoint(p.url); setModel(p.model); }}
                 >
                   {p.label}
                 </button>
@@ -127,39 +168,46 @@ export default function SettingsModal({ onClose, onSaved }: {
             </div>
 
             <label htmlFor="cfg-base-url">模型接口地址（OpenAI 兼容 Base URL）</label>
-            <input id="cfg-base-url" value={baseUrl} onChange={e => setBaseUrl(e.target.value)} required />
+            <input id="cfg-base-url" disabled={busy} maxLength={500} type="url" value={baseUrl} onChange={e => changeEndpoint(e.target.value)} required />
 
             <label htmlFor="cfg-model">模型名称（Model ID）</label>
-            <input id="cfg-model" value={model} onChange={e => setModel(e.target.value)} required />
+            <input id="cfg-model" disabled={busy} maxLength={200} value={model} onChange={e => setModel(e.target.value)} required />
 
-            <label htmlFor="cfg-api-key">API Key {hasKey ? "（已配置，留空保持不变）" : "（必填）"}</label>
+            <label htmlFor="cfg-api-key">API Key {reuseKey ? "（已配置，留空保持不变）" : "（必填）"}</label>
             <input
               id="cfg-api-key"
               type="password"
+              disabled={busy}
+              maxLength={500}
+              required={!reuseKey}
               autoComplete="off"
               value={apiKey}
               onChange={e => setApiKey(e.target.value)}
-              placeholder={hasKey ? "••••••••••••••••（已配置）" : "sk-..."}
+              placeholder={reuseKey ? "••••••••••••••••（已配置）" : "sk-..."}
             />
+            {hasKey && endpointChanged && <small className="subtle">地址已更改，请填写新地址的密钥。原密钥不会发送至新地址。</small>}
 
             <label htmlFor="cfg-sandbox">测试执行沙箱</label>
-            <select id="cfg-sandbox" value={sandbox} onChange={e => setSandbox(e.target.value)}>
-              <option value="local">本地隔离 venv（推荐，免装 Docker）</option>
+            <select id="cfg-sandbox" disabled={busy} value={sandbox} onChange={e => setSandbox(e.target.value)}>
+              <option value="local">本地 Python 虚拟环境</option>
               <option value="docker">Docker 容器沙箱（无外网、只读源码）</option>
             </select>
+            <small className="subtle">{sandbox === "docker"
+              ? "需要运行中的 Docker 和已预装测试依赖的 madp-test:local 镜像。条件不满足时测试会停止，不会切换到本地执行。"
+              : "虚拟环境仅隔离 Python 依赖。生成的代码仍可访问本机文件和网络，请仅运行可信代码。"}</small>
 
             <div className="modal-grid">
               <div>
                 <label htmlFor="cfg-debug">自动 Debug 最大轮次</label>
-                <input id="cfg-debug" type="number" min={0} max={10} value={debugRounds} onChange={e => setDebugRounds(Number(e.target.value))} />
+                <input id="cfg-debug" disabled={busy} required type="number" min={0} max={10} value={debugRounds} onChange={e => setDebugRounds(e.target.value)} />
               </div>
               <div>
                 <label htmlFor="cfg-parallel">并行 Worker 数</label>
-                <input id="cfg-parallel" type="number" min={1} max={8} value={maxParallel} onChange={e => setMaxParallel(Number(e.target.value))} />
+                <input id="cfg-parallel" disabled={busy} required type="number" min={1} max={8} value={maxParallel} onChange={e => setMaxParallel(e.target.value)} />
               </div>
               <div>
                 <label htmlFor="cfg-budget">单次 Token 预算（0 不限）</label>
-                <input id="cfg-budget" type="number" min={0} step={50000} value={tokenBudget} onChange={e => setTokenBudget(Number(e.target.value))} />
+                <input id="cfg-budget" disabled={busy} required type="number" min={0} max={50000000} value={tokenBudget} onChange={e => setTokenBudget(e.target.value)} />
               </div>
             </div>
 
@@ -180,7 +228,7 @@ export default function SettingsModal({ onClose, onSaved }: {
               <button type="button" onClick={handleTest} disabled={saving || testing} className="button">
                 {testing ? "测试中..." : "测试连通性"}
               </button>
-              <button type="button" onClick={onClose} className="button ghost">关闭</button>
+              <button type="button" disabled={saving} onClick={onClose} className="button ghost">关闭</button>
             </div>
           </form>
         )}

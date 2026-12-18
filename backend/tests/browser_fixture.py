@@ -12,6 +12,7 @@ from app.agents import registry as registry_module
 from app.agents.backend import BackendAgent
 from app.agents.frontend import FrontendAgent
 from app.agents.pm import PMAgent
+from app.agents.git import GitAgent
 from app.agents.test_agent import TestAgent
 from app.llm.fake import FakeProvider
 from app.main import app
@@ -71,6 +72,8 @@ class CheckedBackend(BackendAgent):
         result = await super().run(ctx)
         if result.status == TaskStatus.SUCCESS:
             source = Path(ctx.workspace_path) / "src/backend"
+            if not ctx.config.get("iterations"):
+                (source / ".fixture-secret").write_text("hidden fixture")
             (source / "raw.bin").write_bytes(b"\x00\xff\x10")
             if "断言失败" in ctx.input_data["requirement"]:
                 (source / "tests/test_demo.py").write_text(
@@ -83,7 +86,12 @@ class CheckedBackend(BackendAgent):
 class CheckedFrontend(FrontendAgent):
     async def run(self, ctx):
         check_handoff(ctx, "architect", architecture)
-        return await super().run(ctx)
+        result = await super().run(ctx)
+        if ctx.config.get("iterations") and result.status == TaskStatus.SUCCESS:
+            (Path(ctx.workspace_path) / "src/frontend/index.html").write_text(
+                "<p>验收前端 · 新增筛选</p>\n", encoding="utf-8"
+            )
+        return result
 
 
 registry = AgentRegistry()
@@ -93,14 +101,13 @@ registry.register(CheckedBackend(response({"files": [
     {"path": "说明.txt", "content": "成果验收：你好，世界！\n"},
     {"path": "tests/test_demo.py", "content": "def test_delivery():\n    assert 2 + 2 == 4\n"},
     {"path": "requirements.txt", "content": "# No additional packages for this fixture\n"},
-    {"path": ".fixture-secret", "content": "hidden fixture"},
 ]})))
 registry.register(CheckedFrontend(response({"files": [
     {"path": "index.html", "content": "<p>验收前端</p>\n"},
 ]})))
 registry.register(TestAgent())
 registry.register(ScriptedAgent(AgentRole.REVIEW))
-registry.register(ScriptedAgent(AgentRole.GIT))
+registry.register(GitAgent())
 registry_module._registry = registry
 
 

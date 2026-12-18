@@ -1,0 +1,26 @@
+.project-draft, .project-matches {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.project-draft > span { flex: 1 1 180px; }
+.project-overview .filter-tabs {
+  max-width: 100%;
+  flex-wrap: wrap;
+  border-radius: var(--radius-lg);
+}
+.project-overview .project-row { min-width: 0; }
+@media (max-width: 520px) {
+  .project-overview .filter-tabs {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    width: 100%;
+    border-radius: var(--radius-md);
+  }
+  .project-overview .search-input { min-width: 0; flex: 1 1 100%; }
+  .project-overview .filter-tab { padding: 8px 4px; }
+}

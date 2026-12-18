@@ -5,7 +5,10 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT_DIR="${1:-$ROOT/dist}"
 APP_DIR="$OUT_DIR/MADP.app"
 
-rm -rf "$APP_DIR"
+if [[ -L "$APP_DIR" || -L "$APP_DIR/Contents" || -L "$APP_DIR/Contents/MacOS" ]]; then
+  echo "输出目录不能是符号链接"
+  exit 1
+fi
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 
 cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
@@ -28,20 +31,20 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>1.2.0</string>
+  <string>1.3.0</string>
   <key>CFBundleVersion</key>
-  <string>120</string>
+  <string>130</string>
   <key>LSMinimumSystemVersion</key>
   <string>13.0</string>
 </dict>
 </plist>
 PLIST
 
-cat > "$APP_DIR/Contents/MacOS/MADP" <<LAUNCHER
-#!/usr/bin/env bash
-set -euo pipefail
-osascript -e 'tell application "Terminal" to do script "cd \"$ROOT\" && ./scripts/start.sh"' -e 'tell application "Terminal" to activate'
-LAUNCHER
+{
+  printf '%s\n' '#!/bin/bash' 'set -euo pipefail'
+  printf 'launcher=%q\n' "$ROOT/scripts/MADP.command"
+  echo 'exec /usr/bin/open -a Terminal "$launcher"'
+} > "$APP_DIR/Contents/MacOS/MADP"
 
 chmod +x "$APP_DIR/Contents/MacOS/MADP"
 echo "已生成 macOS 桌面应用：$APP_DIR"

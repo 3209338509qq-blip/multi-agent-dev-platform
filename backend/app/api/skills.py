@@ -60,6 +60,8 @@ def create_skill(body: SkillCreateRequest):
         )
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
+    except OSError:
+        raise HTTPException(500, "无法写入技能，请检查工作区权限和磁盘空间") from None
     return {
         "name": skill.name,
         "title": skill.title,
@@ -79,4 +81,6 @@ def remove_skill(name: str):
         raise HTTPException(403, str(exc)) from exc
     except FileNotFoundError as exc:
         raise HTTPException(404, str(exc)) from exc
+    except OSError:
+        raise HTTPException(500, "无法删除技能，请检查工作区权限") from None
     return {"status": "deleted", "name": name}

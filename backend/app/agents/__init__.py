@@ -42,6 +42,7 @@ class AgentResult:
     duration_ms: int = 0
     model: str | None = None
     retryable: bool = True
+    total_tokens: int = 0
 
 
 class BaseAgent(abc.ABC):
@@ -53,6 +54,9 @@ class BaseAgent(abc.ABC):
     def system_message(ctx: AgentContext, prompt: str) -> ChatMessage:
         sections = [f"## 技能 {skill.name}\n{skill.instructions}" for skill in ctx.skills]
         return ChatMessage(role="system", content="\n\n".join([prompt, *sections]))
+
+    async def preflight(self) -> None:
+        """Check prerequisites without making model calls before starting the plan."""
 
     @abc.abstractmethod
     async def run(self, ctx: AgentContext) -> AgentResult:

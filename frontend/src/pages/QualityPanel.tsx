@@ -14,6 +14,8 @@ function TestResult({ data }: { data: Record<string, unknown> }) {
   const hasCounts = counts.every(n => typeof n === "number" && Number.isInteger(n) && n >= 0);
   const output = asText(data.output);
   return <>
+    {(data.sandbox === "docker" || data.sandbox === "local") &&
+      <small>执行环境 · {data.sandbox === "docker" ? "Docker 容器" : "本地 Python 虚拟环境"}</small>}
     {phase === "environment" || phase === "install" ? (
       <p>{phase === "environment" ? "环境创建失败" : "依赖安装失败"}，未执行测试。</p>
     ) : <>

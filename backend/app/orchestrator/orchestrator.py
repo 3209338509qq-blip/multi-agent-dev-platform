@@ -88,6 +88,7 @@ class Orchestrator:
         self._task_queue: asyncio.Queue[str] = asyncio.Queue()
         self._pending_results: dict[str, asyncio.Future[AgentResult]] = {}
         self._debug_rounds: dict[str, int] = {}
+        self._debug_task: asyncio.Task[AgentResult] | None = None
 
     async def run(self) -> ProjectStatus:
         """运行任务图，并在写入项目终态前等待 Worker 退出。"""
@@ -114,8 +115,12 @@ class Orchestrator:
                 self._memory.set_project_memory(self._project_id, "status", "running")
                 await self._event_bus.emit(BusEvent(
                     type=PROJECT_STARTED, project_id=self._project_id,
-                    payload={"task_count": len(tasks)},
+                    payload={"task_count": len(tasks), "run_tokens": 0, "token_budget": self._budget.limit},
                 ))
+                tester = self._registry.get(AgentRole.TEST)
+                if tester and any(t.agent_role in (AgentRole.PM, AgentRole.TEST) and t.status == TaskStatus.PENDING
+                                  for t in tasks):
+                    await tester.preflight()
                 workers = [
                     asyncio.create_task(self._worker(i), name=f"worker-{i}")
                     for i in range(self._settings.max_parallel_tasks)
@@ -158,6 +163,8 @@ class Orchestrator:
     async def cancel(self) -> None:
         """通知调度循环停止，并由 run() 收回 Worker 和持久化终态。"""
         self._cancel_event.set()
+        if self._debug_task is not None:
+            self._debug_task.cancel()
 
     def _enqueue_ready_tasks(self) -> None:
         for task_id in self._scheduler.ready_tasks():
@@ -237,6 +244,15 @@ class Orchestrator:
                 skills=skills,
             )
 
+            stage = {
+                AgentRole.BACKEND: ProjectStatus.CODING,
+                AgentRole.FRONTEND: ProjectStatus.CODING,
+                AgentRole.TEST: ProjectStatus.TESTING,
+                AgentRole.REVIEW: ProjectStatus.REVIEWING,
+                AgentRole.GIT: ProjectStatus.REVIEWING,
+            }.get(role, ProjectStatus.ARCHITECTING)
+            if project.status in ACTIVE_PROJECT_STATUSES:
+                project.status = stage
             task.status = TaskStatus.RUNNING
             task.started_at = datetime.now(timezone.utc)
             task.finished_at = None
@@ -263,32 +279,7 @@ class Orchestrator:
             payload={"role": role.value, "skill_ids": [skill.name for skill in ctx.skills]},
         ))
 
-        run_status = RunStatus.FAILED
-        try:
-            with track_usage(self._budget) as usage:
-                result = await asyncio.wait_for(
-                    agent.run(ctx), timeout=self._settings.agent_timeout_seconds
-                )
-            if result.status == TaskStatus.SUCCESS:
-                if role == AgentRole.PM and result.output_data and "tasks" in result.output_data:
-                    result.output_data = {
-                        **result.output_data,
-                        "tasks": validate_task_plan(result.output_data["tasks"]),
-                    }
-                run_status = RunStatus.SUCCESS
-        except asyncio.TimeoutError:
-            run_status = RunStatus.TIMEOUT
-            result = AgentResult(status=TaskStatus.FAILED, error="agent timeout")
-        except Exception as exc:
-            logger.exception("Agent %s crashed on task %s", role.value, task_id)
-            result = AgentResult(status=TaskStatus.FAILED, error=str(exc))
-
-        if usage.calls:
-            result.prompt_tokens = usage.prompt_tokens
-            result.completion_tokens = usage.completion_tokens
-            result.model = usage.model
-        if usage.permanent_failure:
-            result.retryable = False
+        result, run_status = await self._invoke_agent(agent, ctx)
         duration_ms = int((time.monotonic() - t0) * 1000)
         result.duration_ms = duration_ms
 
@@ -320,12 +311,48 @@ class Orchestrator:
         await self._event_bus.emit(BusEvent(
             type=AGENT_COMPLETED if result.status == TaskStatus.SUCCESS else AGENT_FAILED,
             project_id=self._project_id, task_id=task_id, run_id=run_id,
-            payload={"status": result.status.value, "duration_ms": duration_ms,
+            payload={"role": role.value, "status": result.status.value, "duration_ms": duration_ms,
+                     "total_tokens": result.total_tokens,
                      "prompt_tokens": result.prompt_tokens, "completion_tokens": result.completion_tokens,
-                     "run_tokens": self._budget.used, "token_budget": self._budget.limit},
+                     "run_tokens": self._budget.used, "estimated_tokens": self._budget.estimated, "token_budget": self._budget.limit},
         ))
 
         return result
+
+    async def _invoke_agent(self, agent: BaseAgent, ctx: AgentContext) -> tuple[AgentResult, RunStatus]:
+        """常规执行和自动修复共享同一个运行预算、计时和错误分类。"""
+        run_status = RunStatus.FAILED
+        try:
+            with track_usage(self._budget) as usage:
+                result = await asyncio.wait_for(
+                    agent.run(ctx), timeout=self._settings.agent_timeout_seconds
+                )
+            if result.status == TaskStatus.SUCCESS:
+                if ctx.agent_role == AgentRole.PM and result.output_data and "tasks" in result.output_data:
+                    result.output_data = {
+                        **result.output_data,
+                        "tasks": validate_task_plan(result.output_data["tasks"]),
+                    }
+                run_status = RunStatus.SUCCESS
+        except asyncio.TimeoutError:
+            run_status = RunStatus.TIMEOUT
+            result = AgentResult(status=TaskStatus.FAILED, error="agent timeout")
+        except Exception as exc:
+            logger.exception("Agent %s crashed on task %s", ctx.agent_role.value, ctx.task_id)
+            result = AgentResult(status=TaskStatus.FAILED, error=str(exc))
+
+        if usage.calls:
+            result.prompt_tokens = usage.prompt_tokens
+            result.completion_tokens = usage.completion_tokens
+            result.model = usage.model
+            result.total_tokens = usage.total_tokens
+        else:
+            # Custom providers may return usage directly without calling record_usage.
+            result.total_tokens = max(result.total_tokens, max(0, result.prompt_tokens) + max(0, result.completion_tokens))
+            self._budget.used += result.total_tokens
+        if usage.permanent_failure:
+            result.retryable = False
+        return result, run_status
 
     async def _process_result(self, task_id: str, result: AgentResult) -> None:
         """提交任务结果后再广播，避免在 SQLite 写事务内等待另一条写连接。"""
@@ -369,12 +396,16 @@ class Orchestrator:
             task.output_data = result.output_data
             can_debug = (
                 task.agent_role == AgentRole.TEST
+                and result.retryable
+                and (result.output_data or {}).get("phase") not in {"environment", "install"}
                 and debug_agent is not None
                 and debug_max_rounds > 0
                 and self._debug_rounds.get(task_id, 0) < debug_max_rounds
                 and not self._cancel_event.is_set()
             )
-            retry = not can_debug and result.retryable and task.retry_count < task.max_retries
+            # 已完成最后一次复测后，不在同一份代码上继续消耗通用重试次数。
+            retry = (not can_debug and task_id not in self._debug_rounds
+                     and result.retryable and task.retry_count < task.max_retries)
             if can_debug or retry:
                 TaskStateMachine.transition(TaskStatus.FAILED, TaskStatus.RETRYING, task_id)
                 self._scheduler.mark_retrying(task_id)
@@ -401,19 +432,26 @@ class Orchestrator:
                 type=TASK_RETRYING, project_id=self._project_id, task_id=task_id,
                 payload={"debug_round": debug_round, "error": result.error},
             ))
-            fixed = await self._run_debug_round(task_id, debug_agent, result, debug_round)
-            if fixed and not self._cancel_event.is_set():
+            if self._cancel_event.is_set():
+                return
+            self._debug_task = asyncio.create_task(self._run_debug_round(task_id, debug_agent, result, debug_round))
+            try:
+                repair = await self._debug_task
+            finally:
+                self._debug_task = None
+            if repair.status == TaskStatus.SUCCESS and not self._cancel_event.is_set():
                 self._enqueue_task(task_id)
                 return
             if self._cancel_event.is_set():
                 return
-            # Debug 未能修复，转为终态 FAILED 并级联阻塞下游
+            result.error = f"{result.error or '测试未通过'}。自动修复失败：{repair.error or '未生成可用补丁'}"
             now = datetime.now(timezone.utc)
             TaskStateMachine.transition(TaskStatus.RETRYING, TaskStatus.FAILED, task_id)
             blocked = self._scheduler.mark_failed(task_id)
             async with _db_module.async_session_factory() as db:
                 task = await db.get(Task, task_id)
                 task.status = TaskStatus.FAILED
+                task.error = result.error
                 task.finished_at = now
                 if blocked:
                     await db.execute(
@@ -454,7 +492,7 @@ class Orchestrator:
 
     async def _run_debug_round(
         self, task_id: str, debug_agent: BaseAgent, failed_result: AgentResult, debug_round: int,
-    ) -> bool:
+    ) -> AgentResult:
         """在 TestAgent 失败后运行一轮 DebugAgent 自动修复并记录运行与事件。"""
         t0 = time.monotonic()
         async with _db_module.async_session_factory() as db:
@@ -496,20 +534,7 @@ class Orchestrator:
             config=(project.config or {}) if project else {},
         )
 
-        run_status = RunStatus.FAILED
-        try:
-            debug_result = await asyncio.wait_for(
-                debug_agent.run(debug_ctx), timeout=self._settings.agent_timeout_seconds,
-            )
-            if debug_result.status == TaskStatus.SUCCESS:
-                run_status = RunStatus.SUCCESS
-        except asyncio.TimeoutError:
-            run_status = RunStatus.TIMEOUT
-            debug_result = AgentResult(status=TaskStatus.FAILED, error="debug agent timeout")
-        except Exception as exc:
-            logger.exception("DebugAgent crashed on task %s round %d", task_id, debug_round)
-            debug_result = AgentResult(status=TaskStatus.FAILED, error=str(exc))
-
+        debug_result, run_status = await self._invoke_agent(debug_agent, debug_ctx)
         duration_ms = int((time.monotonic() - t0) * 1000)
         async with _db_module.async_session_factory() as db:
             await db.execute(
@@ -536,9 +561,15 @@ class Orchestrator:
         await self._event_bus.emit(BusEvent(
             type=AGENT_COMPLETED if debug_result.status == TaskStatus.SUCCESS else AGENT_FAILED,
             project_id=self._project_id, task_id=task_id, run_id=run_id,
-            payload={"role": AgentRole.DEBUG.value, "debug_round": debug_round, "duration_ms": duration_ms},
+            payload={
+                "role": AgentRole.DEBUG.value, "debug_round": debug_round, "duration_ms": duration_ms,
+                "prompt_tokens": debug_result.prompt_tokens, "completion_tokens": debug_result.completion_tokens,
+                "run_tokens": self._budget.used, "estimated_tokens": self._budget.estimated, "token_budget": self._budget.limit,
+                "error": debug_result.error, "total_tokens": debug_result.total_tokens,
+                "fixes_applied": (debug_result.output_data or {}).get("fixes_applied", []),
+            },
         ))
-        return debug_result.status == TaskStatus.SUCCESS
+        return debug_result
 
     async def _finalize(self, failure: str | None) -> ProjectStatus:
         cancelled = self._cancel_event.is_set()
@@ -590,7 +621,12 @@ class Orchestrator:
                 type=TASK_CANCELLED if cancelled else TASK_BLOCKED, ts=now,
                 project_id=self._project_id, task_id=task_id,
             ) for task_id in unfinished_ids)
-            payload = {"final_status": status.value}
+            payload = {
+                "final_status": status.value,
+                "run_tokens": self._budget.used, "estimated_tokens": self._budget.estimated,
+                "token_budget": self._budget.limit,
+                "delivery": await self._delivery_summary(db),
+            }
             if failure is not None:
                 payload["reason"] = failure
             events.append(BusEvent(
@@ -601,6 +637,35 @@ class Orchestrator:
         except OSError:
             logger.exception("Could not write final status to workspace for %s", self._project_id)
         return status
+
+    async def _delivery_summary(self, db: AsyncSession) -> dict[str, Any]:
+        """Freeze the evidence at termination before a later iteration resets task outputs."""
+        config = await db.scalar(select(Project.config).where(Project.id == self._project_id))
+        iterations = (config or {}).get("iterations")
+        summary = {
+            "iteration": len(iterations) if isinstance(iterations, list) else 0,
+            "repairs": sum(self._debug_rounds.values()),
+        }
+        results = await db.execute(
+            select(Task.agent_role, Task.status, Task.output_data, Task.error).where(
+                Task.project_id == self._project_id,
+            ).order_by(Task.created_at)
+        )
+        for role, status, output, error in results:
+            if status == TaskStatus.FAILED and error:
+                summary.setdefault("failure", error[:500])
+            if not isinstance(output, dict):
+                continue
+            if role == AgentRole.TEST:
+                summary["tests"] = {key: output[key] for key in
+                                    ("passed", "failed", "total", "skipped", "smoke_only", "sandbox", "report_valid")
+                                    if key in output}
+            elif role == AgentRole.REVIEW:
+                summary["verdict"] = output.get("verdict")
+            elif role == AgentRole.GIT and status == TaskStatus.SUCCESS:
+                summary["commit"] = output.get("hash") or output.get("head")
+                summary["files"] = output.get("changed_files")
+        return summary
 
     async def _create_downstream_tasks(self, pm_task_id: str, pm_output: dict) -> None:
         # 旧版 PM 提示词使用了 *_task_id_placeholder。仅在恢复已有计划时接受。

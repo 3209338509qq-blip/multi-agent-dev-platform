@@ -8,15 +8,13 @@ import logging
 from pathlib import Path
 
 from app.agents import AgentContext, AgentResult, BaseAgent
-from app.agents.generated_files import write_generated_files
+from app.agents.generated_files import SourceConflict, write_generated_files
 from app.llm import ChatMessage, LLMProvider
 from app.models import AgentRole, TaskStatus
+from app.services.workspace_files import read_sources
 
 logger = logging.getLogger("madp.agents.debug")
 SOURCE_LIMIT = 60_000
-SOURCE_SUFFIXES = {".py", ".txt", ".toml", ".cfg", ".ini", ".json", ".yaml", ".yml"}
-SKIP_DIRS = {".git", ".agent", ".venv", "venv", "__pycache__", "node_modules", "dist", "build"}
-
 DEBUG_SYSTEM_PROMPT = """你是一个资深调试工程师（Debug Agent）。根据测试失败信息，分析根因并修复代码。
 
 输出格式要求（严格 JSON，不要输出其他内容）：
@@ -30,36 +28,30 @@ DEBUG_SYSTEM_PROMPT = """你是一个资深调试工程师（Debug Agent）。�
 
 注意：
 - 分析测试错误和 stack trace
-- 只输出相对于 src/backend 的安全相对路径（如 app/main.py、tests/test_api.py、requirements.txt）
+- 只输出相对于 src/backend 的安全相对路径（如 app/main.py、requirements.txt），禁止修改测试、测试配置或跳过断言
 - 输出修复后的完整文件内容（不是 diff）
 - 如果是依赖缺失，在 requirements.txt 中补充
 """
 
 
-def _collect_backend_sources(workspace_path: Path) -> dict[str, str]:
-    backend_dir = workspace_path / "src" / "backend"
-    if not backend_dir.is_dir():
-        return {}
-    sources: dict[str, str] = {}
-    remaining = SOURCE_LIMIT
-    for path in sorted(backend_dir.rglob("*")):
-        rel = path.relative_to(backend_dir)
-        if (
-            path.is_symlink()
-            or not path.is_file()
-            or path.suffix.lower() not in SOURCE_SUFFIXES
-            or any(part.startswith(".") or part in SKIP_DIRS for part in rel.parts)
-        ):
-            continue
-        try:
-            content = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeError):
-            continue
-        if len(content) > remaining:
-            continue
-        sources[rel.as_posix()] = content
-        remaining -= len(content)
-    return sources
+def _validate_fixes(fixes: object, sources: dict[str, str]) -> None:
+    if not isinstance(fixes, list) or not fixes:
+        raise ValueError("没有返回修复内容")
+    changed = False
+    for fix in fixes:
+        if not isinstance(fix, dict) or not isinstance(fix.get("path"), str):
+            raise ValueError("无效的修复条目")
+        name = fix["path"]
+        path = Path(name.casefold())
+        if (any(p.startswith(".") or p in {"tests", "test"} for p in path.parts)
+                or path.name.startswith("test_") or path.name.endswith("_test.py")
+                or path.name in {"conftest.py", "pytest.py", "sitecustomize.py", "usercustomize.py"}
+                or (path.suffix != ".py" and name != "requirements.txt")):
+            raise ValueError("自动修复仅允许修改实现代码和依赖清单，不能修改测试")
+        if fix.get("content") != sources.get(name):
+            changed = True
+    if not changed:
+        raise ValueError("修复未改变源码")
 
 
 class DebugAgent(BaseAgent):
@@ -74,11 +66,13 @@ class DebugAgent(BaseAgent):
             error_output = str(input_data.get("error_output", ""))
             source_files = input_data.get("source_files")
             if not isinstance(source_files, dict) or not source_files:
-                source_files = _collect_backend_sources(Path(ctx.workspace_path))
+                source_files, _ = read_sources(Path(ctx.workspace_path), "backend", SOURCE_LIMIT)
 
+            if len(source_files) > 300 or sum(len(text) for text in source_files.values()) > SOURCE_LIMIT:
+                return AgentResult(status=TaskStatus.FAILED, error="修复源码超过上下文上限", retryable=False)
             source_context = ""
             for path, content in source_files.items():
-                source_context += f"\n=== {path} ===\n{str(content)[:6000]}\n"
+                source_context += f"\n=== {path} ===\n{content}\n"
 
             messages = [
                 ChatMessage(role="system", content=DEBUG_SYSTEM_PROMPT),
@@ -92,7 +86,8 @@ class DebugAgent(BaseAgent):
             schema = {"type": "object", "required": ["root_cause", "fixes"]}
             result = await self._llm.generate_json(messages, schema=schema, max_tokens=16000)
 
-            fixes_applied = write_generated_files(ctx, result.get("fixes"), subdir="backend")
+            _validate_fixes(result.get("fixes"), source_files)
+            fixes_applied = write_generated_files(ctx, result.get("fixes"), subdir="backend", sources=source_files)
             for rel_path in fixes_applied:
                 logger.info("Applied fix to src/backend/%s", rel_path)
 
@@ -105,6 +100,8 @@ class DebugAgent(BaseAgent):
                 },
             )
 
+        except SourceConflict as exc:
+            return AgentResult(status=TaskStatus.FAILED, error=str(exc), retryable=False)
         except Exception as e:
             logger.exception("Debug Agent failed")
             return AgentResult(status=TaskStatus.FAILED, error=str(e))
