@@ -1,5 +1,5 @@
 SHELL := /bin/bash
-.PHONY: help install backend-install frontend-install dev test test-backend test-frontend build compose-config compose-up down demo clean start macos-app sandbox-image test-model test-docker
+.PHONY: help install backend-install frontend-install dev test test-backend test-frontend build compose-config compose-up down demo clean start macos-app sandbox-image test-model test-docker test-live
 
 help: ## 列出所有命令
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -23,8 +23,12 @@ test-backend: ## 后端 pytest
 test-model: ## 用当前终端显式提供的临时配置测试真实模型
 	cd backend && MADP_REAL_MODEL_SMOKE=1 uv run --frozen python -m pytest -q -s tests/test_llm.py::test_mimo_smoke
 
+test-live: ## 真实模型 + 本机 Docker 全流程验收（会调用模型）
+	cd backend && uv run --frozen python ../scripts/live_delivery.py
+
 test-docker: sandbox-image ## 构建镜像并运行真实 Docker 验收
-	cd backend && MADP_DOCKER_TEST=1 uv run --frozen python -m pytest -q tests/test_sandbox.py
+	mkdir -p dist/live
+	cd backend && TMPDIR="$(CURDIR)/dist/live" MADP_DOCKER_TEST=1 uv run --frozen python -m pytest -q tests/test_sandbox.py
 
 test-frontend: ## 运行 Chromium 端到端测试（需先安装浏览器）
 	cd frontend && npm run test:e2e

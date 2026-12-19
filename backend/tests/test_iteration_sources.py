@@ -15,6 +15,8 @@ from app.models import AgentRole, TaskStatus
 async def test_iteration_passes_only_current_role_source_to_model(tmp_path, agent):
     base = tmp_path / "src" / agent.role.value
     base.mkdir(parents=True)
+    if agent is FrontendAgent:
+        (base / "index.html").write_text("<p>保留页面</p>")
     (base / "kept.py").write_text("previous_version = 1")
     (base / ".private.py").write_text("sensitive")
     (base / "build").mkdir()
@@ -52,6 +54,8 @@ async def test_model_response_respects_local_changes(tmp_path, agent, change):
     role = "backend" if agent is DebugAgent else agent.role.value
     base = tmp_path / "src" / role
     base.mkdir(parents=True)
+    if agent is FrontendAgent:
+        (base / "index.html").write_text("<p>原始页面</p>")
     target = base / "app.py"
     if change != "create":
         target.write_bytes(b"x" * 60001 if change == "omitted" else b"old\r\n")
@@ -117,6 +121,8 @@ async def test_failed_batch_reverts_only_its_own_writes(tmp_path, monkeypatch, a
 
     base = tmp_path / "src" / ("backend" if agent is DebugAgent else agent.role.value)
     base.mkdir(parents=True)
+    if agent is FrontendAgent:
+        (base / "index.html").write_text("<p>原始页面</p>")
     original, added, local, last = [base / name for name in ("a.py", "b.py", "c.py", "d.py")]
     original.write_bytes(b"before\r\n")
     original.chmod(0o750)
@@ -224,3 +230,46 @@ async def test_private_file_excluded_from_context_cannot_be_replaced(tmp_path):
     assert result.status == TaskStatus.FAILED and not result.retryable
     assert "private value" not in llm.last_messages[-1].content
     assert private.read_text() == "private value"
+
+
+async def test_debug_receives_business_rules_alongside_failing_test(tmp_path):
+    base = tmp_path / "src/backend"
+    base.mkdir(parents=True)
+    (base / "calc.py").write_text("value = 0")
+    llm = FakeProvider({"text": json.dumps({
+        "root_cause": "rounding", "fixes": [{"path": "calc.py", "content": "value = 1"}],
+    })})
+    ctx = AgentContext("t", "p", AgentRole.DEBUG, "修复", "", workspace_path=tmp_path,
+                       input_data={"requirement": "实付额半分进位", "error_output": "assert 0 == 1"})
+    result = await DebugAgent(llm).run(ctx)
+    assert result.status == TaskStatus.SUCCESS
+    prompt = llm.last_messages[-1].content
+    assert "实付额半分进位" in prompt and "assert 0 == 1" in prompt and "value = 0" in prompt
+
+
+@pytest.mark.parametrize("entry", [
+    {"path": "README.md", "content": "已实现页面"},
+    {"path": "index.html", "content": "  "},
+    {"path": "static/index.html", "content": "<p>wrong root</p>"},
+])
+async def test_frontend_needs_a_runnable_entry_before_first_write(tmp_path, entry):
+    llm = FakeProvider({"text": json.dumps({"files": [entry]})})
+    ctx = AgentContext("t", "p", AgentRole.FRONTEND, "页面", "", workspace_path=tmp_path)
+    result = await FrontendAgent(llm).run(ctx)
+    assert result.status == TaskStatus.FAILED and result.retryable
+    assert "index.html" in result.error
+    assert not (tmp_path / "src").exists()
+
+
+async def test_frontend_blocks_docs_only_retry_but_accepts_large_existing_page(tmp_path):
+    base = tmp_path / "src/frontend"
+    base.mkdir(parents=True)
+    (base / "README.md").write_text("旧说明")
+    ctx = AgentContext("t", "p", AgentRole.FRONTEND, "重试", "", workspace_path=tmp_path)
+    llm = FakeProvider({"text": json.dumps({"files": [{"path": "style.css", "content": "p {color:red}"}]})})
+    failed = await FrontendAgent(llm).run(ctx)
+    assert failed.status == TaskStatus.FAILED and "index.html" in failed.error
+    assert not (base / "style.css").exists()
+    (base / "index.html").write_text("<p>" + "x" * 65000 + "</p>")
+    assert (await FrontendAgent(llm).run(ctx)).status == TaskStatus.SUCCESS
+    assert (base / "style.css").exists()

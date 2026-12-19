@@ -4,7 +4,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
-from app.models import AgentRun, Project, Task
+from app.models import Project, Task
+from app.schemas import AgentRunOut
 
 STATUS_LABELS = {
     "planning": "待启动",
@@ -52,16 +53,13 @@ def _iso_utc(dt: datetime | None) -> str:
     return aware.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
 
-def build_project_report(project: Project, tasks: list[Task], runs: list[AgentRun]) -> str:
+def build_project_report(project: Project, tasks: list[Task], runs: list[AgentRunOut], *, estimated: int = 0) -> str:
     status_val = project.status.value if hasattr(project.status, "value") else str(project.status)
     status_label = STATUS_LABELS.get(status_val, status_val)
 
     total_prompt = sum(r.prompt_tokens or 0 for r in runs)
     total_completion = sum(r.completion_tokens or 0 for r in runs)
-    total_tokens = sum(
-        (getattr(r, "total_tokens", None) if getattr(r, "total_tokens", None) is not None else (r.prompt_tokens or 0) + (r.completion_tokens or 0))
-        for r in runs
-    )
+    total_tokens = sum(r.total_tokens for r in runs)
     total_duration_ms = sum(r.duration_ms or 0 for r in runs)
 
     cfg: dict[str, Any] = project.config or {}
@@ -92,7 +90,8 @@ def build_project_report(project: Project, tasks: list[Task], runs: list[AgentRu
         "| :--- | :--- |",
         f"| 执行轮次 | {len(runs)} |",
         f"| 累计耗时 | {_format_duration(total_duration_ms)} |",
-        f"| Token 用量（输入 / 输出 / 合计） | {total_prompt:,} / {total_completion:,} / {total_tokens:,} |",
+        f"| 服务商上报 Token（输入 / 输出 / 合计） | {total_prompt:,} / {total_completion:,} / {total_tokens:,} |",
+        *([f"| 已结束运行中未上报部分（本地估算，仅用于预算） | {estimated:,} Token |"] if estimated else []),
         "",
         "## 三、任务流水线明细",
         "",
@@ -154,7 +153,8 @@ def build_project_report(project: Project, tasks: list[Task], runs: list[AgentRu
     # Git 交付记录
     git_tasks = [t for t in tasks if (t.agent_role.value if hasattr(t.agent_role, "value") else str(t.agent_role)) == "git"]
     commit_hash = next(
-        ((t.output_data or {}).get("hash") for t in git_tasks if isinstance((t.output_data or {}).get("hash"), str)),
+        (value for t in git_tasks for key in ("hash", "head")
+         if isinstance(value := (t.output_data or {}).get(key), str) and value),
         None,
     )
     if commit_hash:

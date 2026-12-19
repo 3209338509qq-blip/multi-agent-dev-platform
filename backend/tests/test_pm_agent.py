@@ -257,6 +257,9 @@ async def test_real_agents_receive_upstream_json(setup_env):
         registry.register(ScriptedAgent(role))
     orch = Orchestrator(project_id, registry, EventBus(), MemoryService(ctx["ws_root"]), ctx["settings"])
     assert await orch.run() == ProjectStatus.COMPLETED
+    for llm in (arch_llm, backend_llm, frontend_llm):
+        assert "src/frontend/index.html" in llm.last_messages[0].content
+        assert "src/backend" in llm.last_messages[0].content
     assert "FR-1" in arch_llm.last_messages[-1].content
     assert "/api/members" in backend_llm.last_messages[-1].content
     assert '"table": "members"' in backend_llm.last_messages[-1].content

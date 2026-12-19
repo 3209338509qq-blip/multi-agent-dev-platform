@@ -11,6 +11,7 @@ from typing import Any
 
 from app.services.workspace_files import write_text
 from app.agents import AgentContext, AgentResult, BaseAgent
+from app.agents.generated_files import WORKSPACE_GUIDE
 from app.llm import ChatMessage, LLMProvider
 from app.models import AgentRole, TaskStatus
 
@@ -50,7 +51,7 @@ ARCHITECT_SYSTEM_PROMPT = """你是一个资深架构师（Architect Agent）。
 # 后端技术栈约束（引导 LLM 输出符合项目规范的技术选型）
 BACKEND_TECH_GUIDE = """
 技术栈约束：
-- 后端必须使用 Python 3.12 + FastAPI + SQLAlchemy 2.0（与平台一致）
+- 后端使用 Python 3.12 + FastAPI，需要持久化时使用 SQLAlchemy 2.0
 - 数据库使用 SQLite（本地开发）/ PostgreSQL（生产）
 - 前端优先使用单文件 HTML（嵌入式 JS/CSS），复杂项目可用 React+Vite
 - 测试使用 pytest
@@ -72,7 +73,7 @@ class ArchitectAgent(BaseAgent):
             project_name = pm_output.get("project_name", "unknown")
 
             messages = [
-                self.system_message(ctx, ARCHITECT_SYSTEM_PROMPT + "\n" + BACKEND_TECH_GUIDE),
+                self.system_message(ctx, ARCHITECT_SYSTEM_PROMPT + WORKSPACE_GUIDE + "\n" + BACKEND_TECH_GUIDE),
                 ChatMessage(role="user", content=(
                     f"项目名称：{project_name}\n"
                     f"需求分析结果：\n{json.dumps(pm_output, ensure_ascii=False, indent=2)}\n\n"

@@ -8,7 +8,7 @@ import json
 import logging
 
 from app.agents import AgentContext, AgentResult, BaseAgent
-from app.agents.generated_files import SourceConflict, iteration_context, write_generated_files
+from app.agents.generated_files import WORKSPACE_GUIDE, SourceConflict, iteration_context, write_generated_files
 from app.llm import ChatMessage, LLMProvider
 from app.models import AgentRole, TaskStatus
 
@@ -19,14 +19,13 @@ FRONTEND_SYSTEM_PROMPT = """你是一个资深前端工程师（Frontend Agent�
 输出格式要求（严格 JSON，不要输出其他内容）：
 {
   "files": [
-    {"path": "index.html", "content": "完整的 HTML（含嵌入式 CSS 和 JS）"},
-    {"path": "README.md", "content": "前端说明"}
+    {"path": "index.html", "content": "完整的 HTML（含嵌入式 CSS 和 JS）"}
   ],
   "summary": "实现概述"
 }
 
 技术约束：
-- 优先使用单文件 HTML（index.html 含嵌入式 CSS/JS），适合简单项目
+- 单文件 HTML 的路径必须是 index.html（含嵌入式 CSS/JS），不可放入 static/ 子目录
 - CSS 使用内联样式或 <style> 标签
 - JS 使用原生 fetch 调用后端 API（/api/xxx）
 - 响应式设计（支持手机和电脑）
@@ -47,16 +46,19 @@ class FrontendAgent(BaseAgent):
         try:
             arch_data = ctx.input_data or {}
             context, sources = iteration_context(ctx)
+            instruction = (
+                "请返回需要修改的完整文件。" if sources.get("index.html", "").strip() else
+                "确保根目录有非空的 index.html。若入口已被省略，请保留原文件。单页项目无需生成 README。"
+            )
             messages = [
-                self.system_message(ctx, FRONTEND_SYSTEM_PROMPT),
+                self.system_message(ctx, FRONTEND_SYSTEM_PROMPT + WORKSPACE_GUIDE),
                 ChatMessage(role="user", content=(
                     f"项目名称：{arch_data.get('project_name', 'unknown')}\n"
                     f"用户需求：{arch_data.get('requirement', '')}\n"
                     f"任务说明：{ctx.description}\n"
                     f"API 设计：{json.dumps(arch_data.get('api_design', []), ensure_ascii=False)}\n"
                     f"数据库模型：{json.dumps(arch_data.get('database_schema', []), ensure_ascii=False)[:2000]}\n\n"
-                    f"{context}"
-                    f"请生成前端代码。"
+                    f"{context}{instruction}"
                 )),
             ]
 

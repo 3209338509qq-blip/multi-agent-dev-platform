@@ -264,6 +264,8 @@ async def list_events(project_id: str, after_seq: int = 0, db: AsyncSession = De
 async def export_project_report(project_id: str, format: str = "markdown", db: AsyncSession = Depends(get_db)):
     from fastapi.responses import Response
     from app.services.report import build_project_report
+    from app.models import Event
+    from app.services.event_types import PROJECT_COMPLETED
 
     if format != "markdown":
         raise HTTPException(422, "目前仅支持 format=markdown")
@@ -271,9 +273,13 @@ async def export_project_report(project_id: str, format: str = "markdown", db: A
     if not project:
         raise HTTPException(404, "Project not found")
     tasks = list(await db.scalars(select(Task).where(Task.project_id == project_id).order_by(Task.created_at)))
-    raw_runs = list(await db.scalars(select(AgentRun).where(AgentRun.project_id == project_id).order_by(AgentRun.started_at)))
-    runs = await _with_usage(db, project_id, raw_runs)
-    content = build_project_report(project, tasks, runs)
+    runs = list(await db.scalars(select(AgentRun).where(AgentRun.project_id == project_id).order_by(AgentRun.started_at)))
+    # Estimates are cumulative per project run. Count only terminal snapshots.
+    estimates = await db.scalars(select(Event.payload["estimated_tokens"].as_integer()).where(
+        Event.project_id == project_id, Event.type.in_((PROJECT_COMPLETED, PROJECT_FAILED, PROJECT_CANCELLED)),
+    ))
+    estimated = sum(n for n in estimates if type(n) is int and n > 0)
+    content = build_project_report(project, tasks, await _with_usage(db, project_id, runs), estimated=estimated)
     return Response(
         content.encode("utf-8"),
         media_type="text/markdown; charset=utf-8",

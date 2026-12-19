@@ -54,6 +54,8 @@ async def test_registry_uses_configured_sandbox(ctx, monkeypatch):
     async def command(args, cwd, **kwargs):
         calls.append(args)
         report = next(v.removesuffix(":/out:rw") for v in args if v.endswith(":/out:rw"))
+        assert Path(report).parent == ctx.workspace_path.resolve()
+        assert Path(report).name.startswith(".madp-pytest-")
         (Path(report) / "report.xml").write_text("<testsuite><testcase/></testsuite>")
         return 0, "one pass"
 
@@ -82,6 +84,7 @@ async def test_timeout_cleans_only_own_container(ctx, monkeypatch):
     assert not result.retryable and result.status == TaskStatus.FAILED
     run, cleanup = calls
     assert cleanup == ["docker", "rm", "-f", run[run.index("--name") + 1]]
+    assert not list(ctx.workspace_path.glob(".madp-pytest-*"))
 
 
 @pytest.mark.skipif(os.getenv("MADP_DOCKER_TEST") != "1", reason="需 Docker 和 madp-test:local 镜像")
