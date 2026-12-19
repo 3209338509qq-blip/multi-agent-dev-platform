@@ -440,3 +440,34 @@ async def test_docker_preflight_fails_before_model_call(setup_db, monkeypatch):
     terminal = ctx["event_bus"].get_project_events(pid)[-1]
     assert "Docker" in terminal.payload["reason"]
     assert terminal.payload["run_tokens"] == 0
+
+
+@pytest.mark.parametrize("edited_during", [AgentRole.TEST, AgentRole.REVIEW])
+async def test_concurrent_source_edit_stops_delivery_before_git(setup_db, edited_during):
+    ctx = setup_db
+    phases = [
+        {"id": "test", "role": "test", "title": "测试"},
+        {"id": "review", "role": "review", "title": "审查", "deps": ["test"]},
+        {"id": "git", "role": "git", "title": "提交", "deps": ["review"]},
+    ]
+    pid = await _create_project_with_tasks(ctx["tmp_path"], phases, ctx["ws_root"])
+    source = Path(ctx["ws_root"]) / "projects" / pid / "src" / "app.py"
+    source.parent.mkdir()
+    source.write_text("initial")
+
+    class EditingAgent(ScriptedAgent):
+        async def run(self, context):
+            source.write_text("external change")
+            return await super().run(context)
+
+    registry = AgentRegistry()
+    for role in (AgentRole.TEST, AgentRole.REVIEW, AgentRole.GIT, AgentRole.DEBUG):
+        registry.register(EditingAgent(role) if role == edited_during else ScriptedAgent(role))
+    orch = Orchestrator(pid, registry, ctx["event_bus"], ctx["memory"], ctx["settings"])
+    assert await orch.run() == ProjectStatus.FAILED
+    assert registry.get(edited_during).run_count == 1
+    assert registry.get(AgentRole.GIT).run_count == registry.get(AgentRole.DEBUG).run_count == 0
+    assert source.read_text() == "external change"
+    async with db_mod.async_session_factory() as db:
+        task = await db.get(Task, edited_during.value)
+        assert "源码已变化" in task.error

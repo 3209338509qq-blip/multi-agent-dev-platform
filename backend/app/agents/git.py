@@ -10,7 +10,8 @@ from pathlib import Path
 from app.agents import AgentContext, AgentResult, BaseAgent
 from app.models import AgentRole, TaskStatus
 from app.services.workspace_files import write_text
-from app.services.artifacts import allowed
+from app.services.artifacts import allowed, source_revision
+from app.services import deliveries
 
 logger = logging.getLogger("madp.agents.git")
 GIT_TIMEOUT_SECONDS = 30
@@ -56,6 +57,22 @@ class GitAgent(BaseAgent):
     role = AgentRole.GIT
 
     async def run(self, ctx: AgentContext) -> AgentResult:
+        result = await self._commit(ctx)
+        if result.status == TaskStatus.SUCCESS and ctx.tested_revision:
+            # Verify the immutable Git tree, including the no-changes path. Git filters,
+            # ignore rules or a simultaneous local edit may change the staged bytes.
+            output = result.output_data or {}
+            commit = output.get("hash") or output.get("head")
+            try:
+                files = await deliveries.snapshot(Path(ctx.workspace_path), commit)
+                if await asyncio.to_thread(source_revision, files) != ctx.tested_revision:
+                    return AgentResult(TaskStatus.FAILED, retryable=False,
+                                       error="Git 提交中的源码与测试版本不一致，请检查忽略规则或本地修改后重新运行。")
+            except Exception as exc:
+                return AgentResult(TaskStatus.FAILED, retryable=False, error=f"无法核对 Git 交付版本：{exc}")
+        return result
+
+    async def _commit(self, ctx: AgentContext) -> AgentResult:
         try:
             repo_path = Path(ctx.workspace_path)
             src_path = repo_path / "src"

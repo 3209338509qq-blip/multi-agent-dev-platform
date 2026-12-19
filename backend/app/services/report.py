@@ -85,6 +85,10 @@ def _history_row(row: Any) -> str:
     delivery = row.delivery if isinstance(row.delivery, dict) else {}
     status = STATUS_LABELS.get(row.type.removeprefix("project_"), "未知")
     test = _test_summary(delivery.get("tests"))
+    if delivery.get("retest_reason") == "source_changed":
+        test = "源码已变化 · " + test
+    elif delivery.get("retest_reason") == "missing_revision":
+        test = "缺少源码版本 · " + test
     verdict = {"APPROVE": "通过", "REQUEST_CHANGES": "要求修改"}.get(str(delivery.get("verdict")), "—")
     if delivery.get("review_reused") and verdict != "—":
         verdict = "沿用上次结果 · " + verdict
