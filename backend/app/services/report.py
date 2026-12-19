@@ -43,7 +43,8 @@ def _format_duration(ms: int) -> str:
     sec = ms / 1000
     if sec < 60:
         return f"{sec:.1f}s"
-    return f"{int(sec // 60)}m{round(sec % 60)}s"
+    minutes, seconds = divmod(round(sec), 60)
+    return f"{minutes}m{seconds}s"
 
 
 def _iso_utc(dt: datetime | None) -> str:
@@ -53,7 +54,10 @@ def _iso_utc(dt: datetime | None) -> str:
     return aware.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
 
-def build_project_report(project: Project, tasks: list[Task], runs: list[AgentRunOut], *, estimated: int = 0) -> str:
+def build_project_report(
+    project: Project, tasks: list[Task], runs: list[AgentRunOut], *,
+    estimated: int, starts: int, loaded_skills: set[str] | None,
+) -> str:
     status_val = project.status.value if hasattr(project.status, "value") else str(project.status)
     status_label = STATUS_LABELS.get(status_val, status_val)
 
@@ -66,6 +70,7 @@ def build_project_report(project: Project, tasks: list[Task], runs: list[AgentRu
     github_url = cfg.get("github_url") if isinstance(cfg.get("github_url"), str) else ""
     skill_ids = cfg.get("skill_ids") if isinstance(cfg.get("skill_ids"), list) else []
 
+    latest_skills = "暂无记录" if loaded_skills is None else "、".join(sorted(loaded_skills)) or "无"
     lines = [
         f"# {project.name} · 交付报告",
         "",
@@ -73,7 +78,8 @@ def build_project_report(project: Project, tasks: list[Task], runs: list[AgentRu
         f"- **当前状态**：{status_label} (`{status_val}`)",
         f"- **创建时间**：{_iso_utc(project.created_at)}",
         f"- **更新时间**：{_iso_utc(project.updated_at)}",
-        f"- **启用技能**：{', '.join(str(s) for s in skill_ids) if skill_ids else '无'}",
+        f"- **当前配置的技能**：{', '.join(str(s) for s in skill_ids) if skill_ids else '无'}",
+        f"- **最近一次运行加载的技能**：{latest_skills}",
     ]
     if github_url:
         lines.append(f"- **GitHub 仓库**：{github_url}")
@@ -88,8 +94,9 @@ def build_project_report(project: Project, tasks: list[Task], runs: list[AgentRu
         "",
         "| 指标 | 数值 |",
         "| :--- | :--- |",
-        f"| 执行轮次 | {len(runs)} |",
-        f"| 累计耗时 | {_format_duration(total_duration_ms)} |",
+        f"| 项目启动次数 | {starts} |",
+        f"| Agent 执行次数（含重试） | {len(runs)} |",
+        f"| Agent 累计耗时（含并行任务） | {_format_duration(total_duration_ms)} |",
         f"| 服务商上报 Token（输入 / 输出 / 合计） | {total_prompt:,} / {total_completion:,} / {total_tokens:,} |",
         *([f"| 已结束运行中未上报部分（本地估算，仅用于预算） | {estimated:,} Token |"] if estimated else []),
         "",

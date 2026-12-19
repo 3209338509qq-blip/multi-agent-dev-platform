@@ -67,7 +67,7 @@ export function listProjects(): Promise<Project[]> {
 }
 
 export function getProject(id: string): Promise<Project & { tasks: Task[] }> {
-  return request("/projects/" + encodeURIComponent(id));
+  return request("/projects/" + encodeURIComponent(id), { cache: "no-store" });
 }
 
 export function createProject(data: { name: string; requirement: string; description?: string; config?: { skill_ids: string[] } }): Promise<Project> {
@@ -81,8 +81,13 @@ export function forkDelivery(id: string, seq: number, name: string, requirement:
   });
 }
 
-export function runProject(id: string): Promise<{ status: string }> {
-  return request("/projects/" + encodeURIComponent(id) + "/run", { method: "POST" });
+// Keep the original precision and timezone. JavaScript Date would drop microseconds.
+function projectAction(id: string, action: string, updatedAt: string) {
+  return "/projects/" + encodeURIComponent(id) + action + "?expected_updated_at=" + encodeURIComponent(updatedAt);
+}
+
+export function runProject(id: string, updatedAt: string): Promise<{ status: string }> {
+  return request(projectAction(id, "/run", updatedAt), { method: "POST" });
 }
 
 export function cancelProject(id: string): Promise<{ status: string }> {
@@ -215,12 +220,12 @@ export function getProjectMetrics(id: string): Promise<ProjectMetrics> {
   return request("/projects/" + encodeURIComponent(id) + "/metrics");
 }
 
-export function deleteProject(id: string): Promise<{ status: string; project_id: string }> {
-  return request("/projects/" + encodeURIComponent(id), { method: "DELETE" });
+export function deleteProject(id: string, updatedAt: string): Promise<{ status: string; project_id: string }> {
+  return request(projectAction(id, "", updatedAt), { method: "DELETE" });
 }
 
-export function iterateProject(id: string, feedback: string): Promise<{ status: string; project_id: string; iteration: number }> {
-  return request("/projects/" + encodeURIComponent(id) + "/iterate", {
+export function iterateProject(id: string, feedback: string, updatedAt: string): Promise<{ status: string; project_id: string; iteration: number }> {
+  return request(projectAction(id, "/iterate", updatedAt), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ feedback }),
@@ -228,10 +233,10 @@ export function iterateProject(id: string, feedback: string): Promise<{ status: 
 }
 
 export function publishToGitHub(
-  id: string,
+  id: string, updatedAt: string,
   data: { repo_name: string; private: boolean; description?: string },
 ): Promise<{ repo_url: string; repo_name: string; private: boolean }> {
-  return request("/projects/" + encodeURIComponent(id) + "/publish-github", {
+  return request(projectAction(id, "/publish-github", updatedAt), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(data),
@@ -239,10 +244,10 @@ export function publishToGitHub(
 }
 
 export function updateProject(
-  id: string,
+  id: string, updatedAt: string,
   data: { name?: string; description?: string; requirement?: string; skill_ids?: string[] },
 ): Promise<Project> {
-  return request("/projects/" + encodeURIComponent(id), {
+  return request(projectAction(id, "", updatedAt), {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(data),
