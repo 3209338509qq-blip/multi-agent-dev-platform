@@ -33,6 +33,7 @@ type Change = {
   path: string;
   status: "added" | "deleted" | "modified";
   patch: string | null;
+  workspace_revision?: string;
   binary: boolean;
   truncated: boolean;
 };
@@ -52,22 +53,21 @@ function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : "请检查网络后重试。";
 }
 
-function FileChange({ file, projectId, before, after, onRestored }: Sides & { file: Change; onRestored?: () => void }) {
+function FileChange({ file, projectId, before, after, onRestored }: Sides & { file: Change; onRestored?: (path: string) => void }) {
   const [open, setOpen] = useState(false);
   const [restoring, setRestoring] = useState(false);
-  const [restoreMsg, setRestoreMsg] = useState("");
+  const [confirming, setConfirming] = useState(false);
   const [restoreErr, setRestoreErr] = useState("");
-  const canRestore = Boolean(before && !after && file.status !== "added");
+  const canRestore = Boolean(before && !after && file.status !== "added" && file.workspace_revision);
 
   async function handleRestore() {
-    if (!before || restoring) return;
+    if (!before || restoring || !file.workspace_revision) return;
     setRestoring(true);
-    setRestoreMsg("");
+    setConfirming(false);
     setRestoreErr("");
     try {
-      await restoreDeliveryFile(projectId, before.seq, file.path);
-      setRestoreMsg("已恢复到工作区");
-      onRestored?.();
+      await restoreDeliveryFile(projectId, before.seq, file.path, file.workspace_revision);
+      onRestored?.(file.path);
     } catch (err) {
       setRestoreErr(errorMessage(err));
     } finally {
@@ -75,21 +75,26 @@ function FileChange({ file, projectId, before, after, onRestored }: Sides & { fi
     }
   }
 
-  return <details onToggle={e => setOpen(e.currentTarget.open)}>
+  return <details onToggle={e => { setOpen(e.currentTarget.open); setConfirming(false); }}>
     <summary><b data-kind={file.status}>{changes[file.status]}</b><code>{file.path}</code></summary>
     {open && <>
       <div className="delivery-file-actions">
         {before && file.status !== "added" &&
           <FileDownload projectId={projectId} path={file.path} version={before} label={`下载第 ${before.run} 次文件`} />}
-        {canRestore && (
-          <button type="button" className="button compact" disabled={restoring} onClick={handleRestore}>
+        {canRestore && !confirming && (
+          <button type="button" className="button compact" disabled={restoring}
+            onClick={() => { setRestoreErr(""); setConfirming(true); }}>
             {restoring ? "恢复中…" : "恢复到工作区"}
           </button>
         )}
         {file.status !== "deleted" &&
           <FileDownload projectId={projectId} path={file.path} version={after}
             label={after ? `下载第 ${after.run} 次文件` : "下载工作区文件"} />}
-        {restoreMsg && <span className="subtle" role="status">{restoreMsg}</span>}
+        {confirming && <>
+          <span>{file.status === "deleted" ? "将重新创建已删除的文件。" : "将覆盖工作区中的文件，请先下载需要保留的修改。"}</span>
+          <button type="button" className="button compact primary" onClick={handleRestore}>确认恢复</button>
+          <button type="button" className="button compact" onClick={() => setConfirming(false)}>取消恢复</button>
+        </>}
         {restoreErr && <span className="task-error" role="alert">恢复失败。{restoreErr}</span>}
       </div>
       {file.binary ? <p>二进制文件，请下载后查看。</p> :
@@ -103,7 +108,7 @@ function FileChange({ file, projectId, before, after, onRestored }: Sides & { fi
   </details>;
 }
 
-function Comparison({ url, onRestored, ...sides }: Sides & { url: string; onRestored?: () => void }) {
+function Comparison({ url, onRestored, ...sides }: Sides & { url: string; onRestored?: (path: string) => void }) {
   const [files, setFiles] = useState<Change[]>();
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
@@ -189,7 +194,9 @@ function ForkForm({ project, version }: { project: Project; version: Version }) 
   </form>;
 }
 
-function VersionTools({ project, version, previous }: {
+type WorkspaceSync = { workspaceRevision: number; onRestore: () => void };
+
+function VersionTools({ project, version, previous, workspaceRevision, onRestore }: WorkspaceSync & {
   project: Project; version: Version; previous: Version[];
 }) {
   const projectId = project.id;
@@ -197,6 +204,7 @@ function VersionTools({ project, version, previous }: {
   const [base, setBase] = useState<string>();
   const [mode, setMode] = useState<"history" | "workspace" | "files" | "fork" | null>(null);
   const [refresh, setRefresh] = useState(0);
+  const [restored, setRestored] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const root = `/api/projects/${encodeURIComponent(projectId)}/deliveries/${version.seq}`;
@@ -237,10 +245,11 @@ function VersionTools({ project, version, previous }: {
     {mode === "workspace" && <div className="delivery-compare">
       <div className="delivery-bases">
         <span>第 {version.run} 次运行 → 当前工作区</span>
-        <button type="button" className="button compact" onClick={() => setRefresh(n => n + 1)}>刷新差异</button>
+        <button type="button" className="button compact" onClick={() => { setRestored(""); setRefresh(n => n + 1); }}>刷新差异</button>
       </div>
-      <Comparison key={refresh} url={root + "/workspace-diff"} projectId={projectId} before={version}
-        onRestored={() => setRefresh(n => n + 1)} />
+      {restored && <span className="subtle" role="status">已恢复到工作区 · {restored}</span>}
+      <Comparison key={workspaceRevision + ":" + refresh} url={root + "/workspace-diff"} projectId={projectId} before={version}
+        onRestored={path => { setRestored(path); onRestore(); }} />
     </div>}
     {mode === "history" && <div className="delivery-compare">
       <label className="delivery-bases">对比基准
@@ -258,7 +267,7 @@ function VersionTools({ project, version, previous }: {
   </div>;
 }
 
-export default function DeliveryHistory({ events, project }: { events: Event[]; project: Project }) {
+export default function DeliveryHistory({ events, project, ...sync }: WorkspaceSync & { events: Event[]; project: Project }) {
   const rows = records(events);
   const versions = rows.flatMap(({ end }, i) => {
     const commit = (end?.payload?.delivery as Evidence | undefined)?.commit;
@@ -301,7 +310,7 @@ export default function DeliveryHistory({ events, project }: { events: Event[]; 
           {summary?.verdict === "REQUEST_CHANGES" && <span>审查要求修改</span>}
           {version && <code title={version.commit}>Git {version.commit.slice(0, 10)}</code>}
         </div>
-        {version && <VersionTools project={project} version={version}
+        {version && <VersionTools {...sync} project={project} version={version}
           previous={versions.filter(v => v.seq < version.seq)} />}
         {paths.length > 0 && <details className="task-diagnostic">
           <summary>查看变更文件（{paths.length}）</summary><pre>{paths.join("\n")}</pre>

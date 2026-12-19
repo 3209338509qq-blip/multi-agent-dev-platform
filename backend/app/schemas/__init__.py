@@ -158,7 +158,9 @@ class ProjectUpdate(BaseModel):
 class ArtifactUpdateRequest(BaseModel):
     path: str = Field(..., min_length=1, max_length=512)
     content: str = Field(..., max_length=262144)
+    expected_revision: str | None = Field(None, pattern=r"^[0-9a-f]{64}$")
 
 
 class RestoreFileRequest(BaseModel):
+    expected_revision: str | None = Field(None, pattern=r"^(missing|[0-9a-f]{64})$")
     path: str = Field(..., min_length=1, max_length=512)

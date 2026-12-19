@@ -163,24 +163,37 @@ export function FileDownload({ projectId, path, version, label = "下载文件" 
   </>;
 }
 
+type Draft = { base: ArtifactPreview; text: string; saving?: boolean; error?: string };
+
+function downloadDraft(path: string, text: string) {
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([text], { type: "text/plain;charset=utf-8" }));
+  link.download = "draft-" + path.split("/").pop() + ".txt";
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
 function FilePreview({
-  projectId, path, version, canEdit, onSaved,
-}: Props & { path: string; canEdit?: boolean; onSaved?: (updated: ArtifactPreview) => void }) {
+  projectId, path, version, canEdit, onSaved, draft, updateDraft,
+}: Props & {
+  path: string; canEdit: boolean; onSaved: (updated: ArtifactPreview) => void;
+  draft?: Draft; updateDraft: (draft?: Draft) => void;
+}) {
   const [preview, setPreview] = useState<ArtifactPreview>();
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
   const [copyState, setCopyState] = useState<"idle" | "pending" | "copied" | "failed">("idle");
   const [live, setLive] = useState(false);
   const [wrap, setWrap] = useState(true);
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState("");
-  const [saving, setSaving] = useState(false);
+  const conflict = draft && preview && draft.base.revision !== preview.revision;
+  const bytes = draft ? new TextEncoder().encode(draft.text).byteLength : 0;
+  const tooLarge = bytes > 256 * 1024;
   const [saveState, setSaveState] = useState<"idle" | "saved">("idle");
 
   useEffect(() => {
     let active = true;
     setError("");
-    setEditing(false);
+    setPreview(undefined);
     setSaveState("idle");
     previewArtifact(projectId, path, version).then(
       result => { if (active) setPreview(result); },
@@ -214,20 +227,23 @@ function FilePreview({
   }
 
   async function save() {
-    if (!preview || saving) return;
-    setSaving(true);
-    setError("");
+    if (!canEdit || !draft || draft.saving || !preview?.revision || conflict || tooLarge) return;
+    updateDraft({ ...draft, saving: true, error: "" });
     try {
-      const updated = await saveArtifactFile(projectId, path, draft);
+      const updated = await saveArtifactFile(projectId, path, draft.text, preview.revision);
       setPreview(updated);
-      setEditing(false);
+      updateDraft();
       setSaveState("saved");
-      onSaved?.(updated);
+      onSaved(updated);
     } catch (e) {
-      setError("保存失败。" + message(e));
-    } finally {
-      setSaving(false);
+      updateDraft({ ...draft, error: "保存失败。" + message(e) });
+      setAttempt(n => n + 1);
     }
+  }
+
+  function discard() {
+    if (draft && draft.text !== draft.base.content && !window.confirm("放弃这个文件未保存的修改？")) return;
+    updateDraft();
   }
 
   return (
@@ -236,16 +252,19 @@ function FilePreview({
         <p className="preview-path" title={path}>{path}</p>
         <div className="actions">
           {saveState === "saved" && <span className="subtle" role="status">已保存修改</span>}
-          {!editing && <FileDownload projectId={projectId} path={path} version={version} />}
-          {preview && !editing && <>
+          {!draft && <FileDownload projectId={projectId} path={path} version={version} />}
+          {preview && !draft && <>
             {/\.html?$/i.test(path) && (
               <div className="filter-tabs preview-mode-toggle" role="group" aria-label="预览模式">
                 <button type="button" className="filter-tab" aria-pressed={!live} onClick={() => setLive(false)}>源码</button>
                 <button type="button" className="filter-tab" aria-pressed={live} onClick={() => setLive(true)}>沙箱预览</button>
               </div>
             )}
-            {!live && canEdit && (
-              <button type="button" className="button compact" onClick={() => { setDraft(preview.content); setEditing(true); setError(""); }}>
+            {!live && canEdit && preview.revision && (
+              <button type="button" className="button compact" onClick={() => {
+                setSaveState("idle");
+                updateDraft({ base: preview, text: preview.content });
+              }}>
                 编辑文件
               </button>
             )}
@@ -258,12 +277,14 @@ function FilePreview({
               {copyState === "copied" ? "已复制" : "复制代码"}
             </button>
           </>}
-          {preview && editing && <>
-            <button type="button" className="button primary compact" disabled={saving} onClick={save}>
-              {saving ? "保存中…" : "保存文件"}
+          {draft && <>
+            <button type="button" className="button compact" onClick={() => downloadDraft(path, draft.text)}>下载草稿</button>
+            <button type="button" className="button primary compact" onClick={save}
+              disabled={draft.saving || !canEdit || !preview?.revision || conflict || tooLarge}>
+              {draft.saving ? "保存中…" : "保存文件"}
             </button>
-            <button type="button" className="button compact" disabled={saving} onClick={() => { setEditing(false); setError(""); }}>
-              取消
+            <button type="button" className="button compact" disabled={draft.saving} onClick={discard}>
+              {draft.text === draft.base.content ? "取消" : "放弃草稿"}
             </button>
           </>}
         </div>
@@ -271,26 +292,46 @@ function FilePreview({
       {copyState === "failed" && <p role="alert" className="error-note">无法写入剪贴板，请手动选中源码复制。</p>}
       {error && (
         <div role="alert" className="error-note">
-          {editing ? error : <>无法预览此文件。{error} <button type="button" className="button compact" onClick={() => setAttempt(n => n + 1)}>重新读取</button></>}
+          无法预览此文件。{error} <button type="button" className="button compact" onClick={() => setAttempt(n => n + 1)}>重新读取</button>
         </div>
       )}
       {!preview && !error && <p className="empty" role="status">读取中…</p>}
-      {preview && editing && (
+      {draft && <>
+        {draft.error && !conflict && <p className="error-note" role="alert">{draft.error}</p>}
+        {conflict && preview && <div className="artifact-conflict">
+          <strong role="alert">工作区文件已变化，草稿仍保留。</strong>
+          <p>请将需要保留的内容合并到下方草稿。确认后仍需点击「保存文件」才会写入。</p>
+          <details><summary>查看编辑前的内容</summary><pre data-wrap="true">{draft.base.content || "（空文件）"}</pre></details>
+          <strong>工作区最新内容</strong>
+          <pre data-wrap="true" tabIndex={0}>{preview.content || "（空文件）"}</pre>
+          <button type="button" className="button compact" onClick={() => updateDraft({ base: preview, text: draft.text })}>
+            已核对，继续编辑草稿
+          </button>
+        </div>}
+        {!canEdit && <p className="subtle" role="status">项目运行中，结束后才能保存草稿。</p>}
+        <p className={tooLarge ? "error-note" : "subtle"} role="status">
+          我的草稿 · {formatSize(bytes)} / 256 KiB{tooLarge && " · 内容过大，请缩减后再保存"}
+        </p>
         <textarea
           className="artifact-editor"
           aria-label="编辑文件内容"
-          value={draft}
-          onChange={event => setDraft(event.target.value)}
+          value={draft.text.replace(/\r\n/g, "\n")}
+          onChange={event => {
+            const text = event.target.value;
+            // Textareas normalize newlines to LF. Keep CRLF for Windows sources.
+            const crlf = draft.base.content.includes("\r\n") && !/(^|[^\r])\n/.test(draft.base.content);
+            updateDraft({ base: draft.base, text: crlf ? text.replace(/\n/g, "\r\n") : text });
+          }}
           spellCheck={false}
-          disabled={saving}
+          disabled={draft.saving}
         />
-      )}
-      {preview && !editing && !live && (
+      </>}
+      {preview && !draft && !live && (
         preview.content.length
           ? <pre tabIndex={0} data-wrap={wrap}><code>{preview.content}</code></pre>
           : <p className="empty" role="status">空文件</p>
       )}
-      {preview && !editing && live && (
+      {preview && !draft && live && (
         <>
           <p className="subtle">{version ? "仅渲染此版本的单文件 HTML。本地试跑使用当前工作区。"
             : "仅渲染单文件 HTML。需要其他文件或 API 时，请使用本地试跑。"}</p>
@@ -302,7 +343,14 @@ function FilePreview({
   );
 }
 
-export default function ProjectArtifacts({ projectId, projectStatus, version }: Props) {
+export default function ProjectArtifacts({ projectId, projectStatus, version, restored, onSave, onDirtyChange }: Props & {
+  restored?: number; onSave?: () => void; onDirtyChange?: (dirty: boolean) => void;
+}) {
+  // Keep source code in this project's component only, never in browser storage.
+  const [drafts, setDrafts] = useState(() => new Map<string, Draft>());
+  const dirty = Array.from(drafts.values()).some(d => d.text !== d.base.content || d.saving);
+  useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
+
   const [files, setFiles] = useState<Artifact[]>([]);
   const [selected, setSelected] = useState("");
   const [fileQuery, setFileQuery] = useState("");
@@ -320,7 +368,6 @@ export default function ProjectArtifacts({ projectId, projectStatus, version }: 
       ({ files }) => {
         if (!active) return;
         setFiles(files);
-        setSelected(path => files.some(file => file.path === path) ? path : "");
         setLoading(false);
       },
       e => {
@@ -331,7 +378,7 @@ export default function ProjectArtifacts({ projectId, projectStatus, version }: 
       },
     );
     return () => { active = false; };
-  }, [projectId, projectStatus, revision, version?.seq]);
+  }, [projectId, projectStatus, revision, version?.seq, restored]);
 
   async function download() {
     setDownloading(true);
@@ -344,6 +391,7 @@ export default function ProjectArtifacts({ projectId, projectStatus, version }: 
   const query = fileQuery.trim().toLowerCase();
   const visibleFiles = query ? files.filter(f => f.path.toLowerCase().includes(query)) : files;
   const total = files.reduce((sum, file) => sum + file.size, 0);
+  const activePath = drafts.has(selected) || files.some(f => f.path === selected) ? selected : "";
   const title = version ? `第 ${version.run} 次运行的文件` : "成果文件";
 
   return (
@@ -362,8 +410,15 @@ export default function ProjectArtifacts({ projectId, projectStatus, version }: 
       {!version && <LocalPreview projectId={projectId} projectStatus={projectStatus} revision={revision} />}
       {downloadError && <p role="alert" className="error-note artifact-note">{downloadError}</p>}
       {error && <p role="alert" className="error-note artifact-note">文件列表加载失败，请刷新文件。{error}</p>}
+      {drafts.size > 0 && <div className="artifact-drafts" role="group" aria-label="编辑中的文件">
+        <span>编辑中 · 仅当前页面保留</span>
+        {Array.from(drafts, ([path, draft]) => (
+          <button type="button" className="button compact" key={path} aria-pressed={selected === path}
+            onClick={() => setSelected(path)}>{draft.text !== draft.base.content && "● "}{path}</button>
+        ))}
+      </div>}
       {loading && <p className="empty" role="status">正在读取成果文件…</p>}
-      {!loading && !error && (files.length === 0 ? (
+      {!loading && (!error || drafts.size > 0) && (files.length === 0 && !drafts.size ? (
         <p className="empty">暂无可用成果文件</p>
       ) : (
         <div className="artifact-grid">
@@ -378,14 +433,24 @@ export default function ProjectArtifacts({ projectId, projectStatus, version }: 
             )}
             <FileList key={query} files={visibleFiles} selected={selected} onSelect={setSelected} />
           </div>
-          {selected ? (
+          {activePath ? (
             <FilePreview
               key={selected}
               projectId={projectId}
               path={selected}
               version={version}
               canEdit={!version && !["architecting", "coding", "testing", "reviewing"].includes(projectStatus ?? "")}
-              onSaved={updated => setFiles(prev => prev.map(f => f.path === updated.path ? { ...f, size: updated.size } : f))}
+              draft={drafts.get(selected)}
+              updateDraft={draft => setDrafts(prev => {
+                const next = new Map(prev);
+                if (draft) next.set(selected, draft);
+                else next.delete(selected);
+                return next;
+              })}
+              onSaved={updated => {
+                setFiles(prev => prev.map(f => f.path === updated.path ? { ...f, size: updated.size } : f));
+                onSave?.();
+              }}
             />
           ) : (
             <div className="empty artifact-placeholder">

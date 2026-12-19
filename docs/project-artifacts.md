@@ -1,4 +1,4 @@
-# 成果文件列表、文本预览与 ZIP 下载
+# 成果文件预览、编辑、恢复与下载
 
 ## 数据来源与接口
 
@@ -9,11 +9,18 @@
 | GET 接口 | 返回 |
 | --- | --- |
 | `/api/projects/{id}/artifacts` | `{files: [{path, size}]}`，相对路径、字节数 |
-| `/api/projects/{id}/artifacts/file?path=src/backend/app.py` | `{path, size, content}`，UTF-8 文本 |
+| `/api/projects/{id}/artifacts/file?path=src/backend/app.py` | `{path, size, content, revision}`，UTF-8 文本和当前版本 |
 | `/api/projects/{id}/artifacts/download?path=src/backend/app.py` | 当前磁盘上的单文件附件，保留原始字节 |
 | `/api/projects/{id}/artifacts/download` | `application/zip` 附件，保留相对目录 |
 
 前端详情页增加成果面板：进入时加载列表，手动刷新、选择文件、显示代码或错误、下载 ZIP。快速切换文件会丢弃过时的预览响应。默认以转义文本显示源码。HTML 可显式切换到独立沙箱预览，外部资源受限。全栈试跑会在本机执行生成后端，仅限可信项目。Vite 开发代理保留 `/api`，与 FastAPI 路由一致。
+
+## 在线编辑和恢复文件
+
+- 编辑时，从工作区预览响应读取 `revision`。向 `PUT /api/projects/{id}/artifacts/file` 发送 `path`、`content` 和 `expected_revision`，最后一项填写刚才读取的版本。成功响应包含更新后的 `revision`，下一次保存使用新值。只能编辑已有、可预览的 UTF-8 文件。
+- 恢复时，先从 `GET /api/projects/{id}/deliveries/{seq}/workspace-diff` 读取目标行的 `workspace_revision`。向 `POST /api/projects/{id}/deliveries/{seq}/restore-file` 发送 `path` 和 `expected_revision`，后者填写该行的值。只能恢复历史版本中存在的文件，可恢复二进制文件。
+- 文件版本是原始字节的 SHA-256 小写十六进制摘要，换行符也参与计算。已删除文件用 `missing` 表示，区别于空文件。工作台始终提交版本。为兼容已有 API 客户端，仍接受省略版本的请求，这类请求无法检测查看后到发起请求前的变化。
+- 冲突返回 HTTP 409，请保留草稿并重新读取文件或刷新差异。不要自动用新版本重试。运行中或项目正忙也可能返回 409，请查看响应的 `detail`。写入仅更新工作区，不修改历史 Git 提交。其他工具不受工作台的写入锁约束，请避免在同一时刻写入同一文件。
 
 ## 边界与限制
 
@@ -32,7 +39,7 @@
 「成果文件」读取当前工作区。「交付记录」按本地 Git 提交读取文件。即使下一轮迭代失败，也可以下载之前成功交付的版本。下载和对比都不会切换分支或覆盖当前文件。
 
 - `GET /api/projects/{id}/deliveries/{seq}/artifacts` 列出指定交付的路径和字节数。只读取 Git 文件清单。
-- `GET /api/projects/{id}/deliveries/{seq}/artifacts/file?path=src/frontend/index.html` 预览指定文件，结构与限制同工作区。历史 HTML 可在浏览器沙箱预览，本地试跑始终使用当前工作区。
+- `GET /api/projects/{id}/deliveries/{seq}/artifacts/file?path=src/frontend/index.html` 预览指定文件，大小和格式限制同工作区。历史文件只读，不返回工作区版本。历史 HTML 可在浏览器沙箱预览，本地试跑始终使用当前工作区。
 - `GET /api/projects/{id}/deliveries/{seq}/download` 下载指定交付的 ZIP。传入 `?path=src/frontend/index.html` 时只下载该文件。路径必须与交付文件清单中的一项完全匹配，缺失时返回 404，不会改读工作区。
 - `GET /api/projects/{id}/deliveries/{seq}/diff?base_seq={earlier}` 返回新增、删除和修改的文件。省略基准时视为空目录。
 - `GET /api/projects/{id}/deliveries/{seq}/workspace-diff` 将指定交付与当前工作区对比。选择「对比工作区」后，绿色新增行来自当前磁盘，红色删除行来自该次交付。再次编辑后点击「刷新差异」。工作区按成果下载规则过滤，运行期间文件可能继续变化。

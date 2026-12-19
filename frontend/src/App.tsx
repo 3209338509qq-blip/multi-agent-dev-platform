@@ -9,26 +9,40 @@ import "./index.css";
 
 type Page = { type: "home" } | { type: "project"; id: string };
 
-function useHashRoute(): [Page, (page: Page) => void] {
+function useHashRoute() {
   const parse = (): Page => {
     const hash = window.location.hash.replace(/^#\/?/, "");
     const match = hash.match(/^projects\/([^/]+)$/);
     return match ? { type: "project", id: match[1] } : { type: "home" };
   };
   const [page, setPage] = useState<Page>(parse);
+  const [dirty, setDirty] = useState(false);
   useEffect(() => {
-    const handler = () => setPage(parse());
+    if (!dirty) return;
+    const unload = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = true; };
+    window.addEventListener("beforeunload", unload);
+    return () => window.removeEventListener("beforeunload", unload);
+  }, [dirty]);
+  useEffect(() => {
+    const handler = (event: HashChangeEvent) => {
+      if (dirty && !window.confirm("离开项目将丢失未保存的文件草稿，确定离开？")) {
+        window.history.replaceState(null, "", event.oldURL);
+        return;
+      }
+      setDirty(false);
+      setPage(parse());
+    };
     window.addEventListener("hashchange", handler);
     return () => window.removeEventListener("hashchange", handler);
-  }, []);
+  }, [dirty]);
   const navigate = useCallback((p: Page) => {
     window.location.hash = p.type === "home" ? "/" : "/projects/" + p.id;
   }, []);
-  return [page, navigate];
+  return { page, navigate, dirty, setDirty };
 }
 
 export default function App() {
-  const [page, navigate] = useHashRoute();
+  const { page, navigate, dirty, setDirty } = useHashRoute();
   const demo = document.querySelector('meta[name="madp-mode"][content="offline-demo"]') !== null;
   const [sysStatus, setSysStatus] = useState<SystemStatus | null>(null);
   const [showSettings, setShowSettings] = useState(false);
@@ -119,7 +133,8 @@ export default function App() {
       </header>
       <main className="workspace">
         {page.type === "home" && <ProjectList supportsSkills={!demo} onOpen={(id) => navigate({ type: "project", id })} />}
-        {page.type === "project" && <ProjectDetail key={page.id} projectId={page.id} onBack={() => navigate({ type: "home" })} />}
+        {page.type === "project" && <ProjectDetail key={page.id} projectId={page.id}
+          dirty={dirty} onDirtyChange={setDirty} onBack={() => navigate({ type: "home" })} />}
       </main>
       {showSettings && (
         <SettingsModal

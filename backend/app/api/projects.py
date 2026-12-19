@@ -4,6 +4,7 @@ Phase 2 提供核心路由；Phase 10 扩展 metrics/git/artifacts。
 """
 from __future__ import annotations
 import asyncio
+from hashlib import sha256
 import logging
 import shutil
 from datetime import datetime, timezone
@@ -415,7 +416,7 @@ async def delete_project(project_id: str, request: Request):
     return {"status": "deleted", "project_id": project_id}
 
 
-# ---------- 成果（只读）----------
+# ---------- 成果文件与历史版本 ----------
 
 @router.get("/{project_id}/artifacts")
 async def list_artifacts(project_id: str, db: AsyncSession = Depends(get_db)):
@@ -424,7 +425,8 @@ async def list_artifacts(project_id: str, db: AsyncSession = Depends(get_db)):
 
 @router.get("/{project_id}/artifacts/file")
 async def preview_artifact(project_id: str, path: str, db: AsyncSession = Depends(get_db)):
-    return await _artifacts(project_id, db, "preview", path)
+    data = await _artifacts(project_id, db, "preview", path)
+    return JSONResponse(data, headers={"Cache-Control": "no-store"})
 
 
 def _file_attachment(path: str, data: bytes) -> Response:
@@ -548,17 +550,26 @@ async def update_artifact(project_id: str, body: ArtifactUpdateRequest, request:
                 raise HTTPException(409, "项目正在运行中，请先停止后再编辑文件")
 
             workspace = _resolve_project_workspace(project)
-            # Validate existing regular UTF-8 artifact (rejects symlinks/dirs/missing/binary)
-            await run_in_threadpool(
-                artifacts.artifacts, _get_settings().workspace_root, project.id, project.workspace_path, "preview", path
-            )
             try:
-                await run_in_threadpool(workspace_files.write_bytes, workspace, Path(path), encoded, create=False)
+                preview = await run_in_threadpool(
+                    artifacts.artifacts, _get_settings().workspace_root, project.id, project.workspace_path, "preview", path
+                )
+            except HTTPException as exc:
+                if body.expected_revision is not None and exc.status_code in (404, 413, 415):
+                    raise HTTPException(409, "文件已删除或不再可编辑，请检查工作区。") from exc
+                raise
+            try:
+                await run_in_threadpool(
+                    workspace_files.write_bytes, workspace, Path(path), encoded, create=False,
+                    expected_revision=body.expected_revision or preview["revision"],
+                )
+            except workspace_files.FileChanged as exc:
+                raise HTTPException(409, "文件已变化，请核对最新内容后再保存。") from exc
             except FileNotFoundError as exc:
                 raise HTTPException(404, "Artifact file not found") from exc
             except OSError as exc:
                 raise HTTPException(403, "Artifact file is not writable") from exc
-            return {"path": path, "content": body.content, "size": len(encoded)}
+            return {"path": path, "content": body.content, "size": len(encoded), "revision": sha256(encoded).hexdigest()}
 
 
 @router.post("/{project_id}/deliveries/{seq}/restore-file", dependencies=[Depends(_exclusive_workspace)])
@@ -582,7 +593,12 @@ async def restore_delivery_file(project_id: str, seq: int, body: RestoreFileRequ
             files = await deliveries.snapshot(repo, commit, path=body.path)
             data = files[body.path]
             try:
-                await asyncio.to_thread(workspace_files.write_bytes, repo, Path(body.path), data, create=True)
+                await run_in_threadpool(
+                    workspace_files.write_bytes, repo, Path(body.path), data, create=True,
+                    expected_revision=body.expected_revision,
+                )
+            except workspace_files.FileChanged as exc:
+                raise HTTPException(409, "对比后工作区文件已变化，请刷新差异后重新确认。") from exc
             except OSError as exc:
                 raise HTTPException(403, "无法写入工作区文件") from exc
             return {"status": "restored", "path": body.path, "size": len(data), "seq": seq}
@@ -592,7 +608,7 @@ async def restore_delivery_file(project_id: str, seq: int, body: RestoreFileRequ
 async def diff_workspace(project_id: str, seq: int, db: AsyncSession = Depends(get_db)):
     before = await _delivery_files(db, project_id, seq)
     current = await _artifacts(project_id, db, "snapshot")
-    changes = await asyncio.to_thread(deliveries.compare, before, current)
+    changes = await asyncio.to_thread(deliveries.compare, before, current, workspace=True)
     return JSONResponse(changes, headers={"Cache-Control": "no-store"})
 
 

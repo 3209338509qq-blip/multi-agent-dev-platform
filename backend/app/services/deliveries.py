@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import difflib
+from hashlib import sha256
 import io
 import os
 from pathlib import Path
@@ -147,7 +148,7 @@ def archive(files: dict[str, bytes]) -> bytes:
     return output.getvalue()
 
 
-def compare(before: dict[str, bytes], after: dict[str, bytes]) -> dict:
+def compare(before: dict[str, bytes], after: dict[str, bytes], *, workspace: bool = False) -> dict:
     files = []
     remaining = PATCH_BUDGET
     for path in sorted(before.keys() | after.keys()):
@@ -155,6 +156,8 @@ def compare(before: dict[str, bytes], after: dict[str, bytes]) -> dict:
             continue
         status = "added" if path not in before else "deleted" if path not in after else "modified"
         row = dict(path=path, status=status, patch=None, binary=False, truncated=False)
+        if workspace:
+            row["workspace_revision"] = sha256(after[path]).hexdigest() if path in after else "missing"
         files.append(row)
         left, right = before.get(path, b""), after.get(path, b"")
         if b"\0" in left or b"\0" in right:
