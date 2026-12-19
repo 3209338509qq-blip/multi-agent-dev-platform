@@ -631,7 +631,9 @@ async def test_stale_iteration_and_publish_do_not_start_work(client, monkeypatch
     assert (await client.delete(path, params={"expected_updated_at": saved.json()["updated_at"]})).status_code == 200
 
 
-async def test_delivery_evidence_distinguishes_retry_from_retest(client, isolated_project_db):
+@pytest.mark.parametrize("change", ["unchanged", "edited", "deleted", "added", "legacy"])
+async def test_delivery_evidence_distinguishes_retry_from_retest(client, isolated_project_db, change):
+    from pathlib import Path
     registry = isolated_project_db
     roles = ["architect", "backend", "frontend", "test", "review", "git"]
     parents = [["pm"], ["architect"], ["architect"], ["backend", "frontend"], ["test"], ["review"]]
@@ -656,10 +658,36 @@ async def test_delivery_evidence_distinguishes_retry_from_retest(client, isolate
             await asyncio.wait_for(asyncio.shield(running[1]), timeout=3)
         return (await client.get(path + "/events")).json()[-1]["payload"]["delivery"]
 
+    project = (await client.get(path)).json()
+    src = Path(project["workspace_path"]) / "src"
+    src.mkdir()
+    target = src / "main.py"
+    target.write_text("before")
     first = await run("run", "failed")
     assert first["tests"]["status"] == "success" and not first["tests"]["reused"]
     registry.register(ScriptedAgent(AgentRole.GIT, {"output": {"head": "a" * 40}}))
+    if change == "edited":
+        target.write_text("edited")
+    elif change == "deleted":
+        target.unlink()
+    elif change == "added":
+        (src / "test_new.py").write_text("new")
+    elif change == "legacy":
+        async with database.async_session_factory() as db:
+            test = await db.scalar(select(Task).where(Task.agent_role == AgentRole.TEST))
+            test.output_data = {key: value for key, value in test.output_data.items() if key != "source_revision"}
+            await db.commit()
+    else:
+        (src / "app.db").write_bytes(b"runtime")
+        (src.parent / "notes.md").write_text("documentation")
     retry = await run("run", "completed")
+    if change != "unchanged":
+        assert tester.run_count == reviewer.run_count == 2
+        assert not retry["tests"]["reused"] and not retry["review_reused"]
+        assert retry["retest_reason"] == ("missing_revision" if change == "legacy" else "source_changed")
+        assert target.exists() == (change != "deleted")
+        assert registry.get(AgentRole.BACKEND).run_count == 1
+        return
     assert retry["tests"]["reused"] and retry["review_reused"]
     assert tester.run_count == reviewer.run_count == 1
     registry.register(ScriptedAgent(AgentRole.TEST, {"behavior": "fail"}))
