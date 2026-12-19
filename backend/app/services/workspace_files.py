@@ -1,5 +1,6 @@
 """File operations under a trusted root. Never truncate before validating the open file."""
 from contextlib import ExitStack, contextmanager, suppress
+import hashlib
 import os
 from pathlib import Path
 import secrets
@@ -71,7 +72,7 @@ def _verify(parent, name, expected: str, written: os.stat_result | None = None) 
     return info
 
 
-def _install(parent, name: Path, data: bytes, expected: str | None,
+def _install(parent, name: Path, data: bytes, expected: str | os.stat_result | None,
              written: os.stat_result | None = None) -> os.stat_result:
     # Finish writing before touching the destination, even on a short write or a full disk.
     temp = name.with_name(".madp-" + secrets.token_hex(16))
@@ -84,7 +85,7 @@ def _install(parent, name: Path, data: bytes, expected: str | None,
                 raise OSError("Incomplete write")
             stream.flush()
             if expected is not None:
-                original = _verify(parent, name, expected, written)
+                original = _verify(parent, name, expected, written) if isinstance(expected, str) else expected
                 if os.name == "posix":
                     os.fchmod(fd, original.st_mode & 0o777)
             info = os.fstat(fd)
@@ -109,35 +110,38 @@ def create_binary(root: Path, relative: Path, data: bytes) -> None:
         _install(parent, name, data, None)
 
 
-def write_bytes(root: Path, relative: Path, data: bytes, *, create: bool = True) -> None:
-    """Atomically write bytes to a regular single-link file under root without symlink traversal."""
-    with _parent(root, relative, create) as (parent, name):
-        mode = 0o644
-        try:
-            with _regular_at(parent, name, writable=False) as existing:
-                info = os.fstat(existing.fileno())
-                if os.name == "posix":
-                    mode = info.st_mode & 0o777
-        except FileNotFoundError:
-            if not create:
-                raise
-        temp = name.with_name(".madp-" + secrets.token_hex(16))
-        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode if os.name == "posix" else 0o600,
-                     dir_fd=parent)
-        moved = False
-        try:
-            with os.fdopen(fd, "wb") as stream:
-                if stream.write(data) != len(data):
-                    raise OSError("Incomplete write")
-                stream.flush()
-                if os.name == "posix":
-                    os.fchmod(fd, mode)
-            os.replace(temp, name, src_dir_fd=parent, dst_dir_fd=parent)
-            moved = True
-        finally:
-            if not moved:
-                with suppress(FileNotFoundError):
-                    os.unlink(temp, dir_fd=parent)
+class FileChanged(ValueError):
+    """The workspace no longer matches the file the user saw."""
+
+
+def write_bytes(root: Path, relative: Path, data: bytes, *, create: bool = True,
+                expected_revision: str | None = None) -> None:
+    """Check the viewed revision, then recheck file identity immediately before replacement."""
+    from app.services.artifacts import MAX_FILE_BYTES
+
+    try:
+        with _parent(root, relative, create and expected_revision in (None, "missing")) as (parent, name):
+            original = None
+            try:
+                with _regular_at(parent, name) as existing:
+                    original = os.fstat(existing.fileno())
+                    if expected_revision is not None:
+                        if expected_revision == "missing" or original.st_size > MAX_FILE_BYTES:
+                            raise FileChanged()
+                        if hashlib.file_digest(existing, "sha256").hexdigest() != expected_revision:
+                            raise FileChanged()
+            except FileNotFoundError:
+                if not create or expected_revision not in (None, "missing"):
+                    raise
+            # _install uses a no-clobber link for absent targets, including late creations.
+            try:
+                _install(parent, name, data, original)
+            except (ValueError, FileExistsError) as exc:
+                raise FileChanged() from exc
+    except FileNotFoundError as exc:
+        if expected_revision is not None:
+            raise FileChanged() from exc
+        raise
 
 
 def write_text(root: Path, relative: Path, text: str, *, create=True, expected: str | None = None, exclusive=False):

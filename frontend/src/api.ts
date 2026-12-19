@@ -249,11 +249,11 @@ export function updateProject(
   });
 }
 
-export function saveArtifactFile(id: string, path: string, content: string): Promise<ArtifactPreview> {
+export function saveArtifactFile(id: string, path: string, content: string, revision: string): Promise<ArtifactPreview> {
   return request("/projects/" + encodeURIComponent(id) + "/artifacts/file", {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ path, content }),
+    body: JSON.stringify({ path, content, expected_revision: revision }),
   });
 }
 
@@ -261,11 +261,12 @@ export function restoreDeliveryFile(
   id: string,
   seq: number,
   path: string,
+  revision: string,
 ): Promise<{ status: string; path: string; size: number; seq: number }> {
   return request(`/projects/${encodeURIComponent(id)}/deliveries/${seq}/restore-file`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ path }),
+    body: JSON.stringify({ path, expected_revision: revision }),
   });
 }
 
@@ -379,7 +380,7 @@ export function connectWS(
 }
 
 export interface Artifact { path: string; size: number }
-export interface ArtifactPreview extends Artifact { content: string }
+export interface ArtifactPreview extends Artifact { content: string; revision?: string }
 export interface DeliveryVersion { seq: number; run: number; commit: string }
 
 function artifactRoot(id: string, version?: DeliveryVersion) {

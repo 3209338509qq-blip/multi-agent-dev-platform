@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer as createTCPServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -147,6 +147,99 @@ test("v1.5.0 workbench: edit project, export report, inline edit artifact, comma
   await page.reload();
   await page.getByRole("button", { name: /说明\.txt/ }).click();
   await page.locator("pre code").getByText("在线编辑后保存的内容").waitFor();
+
+  // A second page can save, but the first page must keep its draft and show the new revision.
+  const workspace = page.getByRole("region", { name: "成果文件" });
+  const target = join(created.workspace_path, "src/backend/说明.txt");
+  const editor = workspace.getByLabel("编辑文件内容");
+  const save = workspace.getByRole("button", { name: "保存文件" });
+  await workspace.getByRole("button", { name: "编辑文件" }).click();
+  await editor.fill("窗口一的草稿");
+  await workspace.getByRole("button", { name: /index\.html/ }).click();
+  await workspace.getByRole("button", { name: "刷新文件" }).click();
+  await workspace.getByRole("group", { name: "编辑中的文件" }).getByRole("button").click();
+  assert.equal(await editor.inputValue(), "窗口一的草稿");
+  const editorURL = page.url();
+  const leave = page.waitForEvent("dialog");
+  const back = page.getByRole("button", { name: /返回列表/ }).click();
+  const warning = await leave;
+  assert.match(warning.message(), /未保存的文件草稿/);
+  await warning.dismiss();
+  await back;
+  await page.waitForURL(editorURL);
+  assert.equal(await editor.inputValue(), "窗口一的草稿");
+  const second = await context.newPage();
+  second.on("pageerror", err => pageErrors.push(err.message));
+  await second.goto(page.url());
+  await second.getByRole("button", { name: /说明\.txt/ }).click();
+  await second.getByRole("button", { name: "编辑文件" }).click();
+  await second.getByLabel("编辑文件内容").fill("窗口二的新内容");
+  await second.getByRole("button", { name: "保存文件" }).click();
+  await second.getByText("已保存修改").waitFor();
+  await second.close();
+
+  const conflict = page.waitForResponse(r => r.request().method() === "PUT" && r.url().endsWith("/artifacts/file"));
+  await save.click();
+  assert.equal((await conflict).status(), 409);
+  await workspace.getByText("窗口二的新内容", { exact: true }).waitFor();
+  assert.equal(await readFile(target, "utf8"), "窗口二的新内容");
+  assert.equal(await editor.inputValue(), "窗口一的草稿");
+  assert(await save.isDisabled());
+  const backup = page.waitForEvent("download");
+  await workspace.getByRole("button", { name: "下载草稿" }).click();
+  assert.equal(await readFile(await (await backup).path(), "utf8"), "窗口一的草稿");
+  await page.setViewportSize({ width: 375, height: 900 });
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  if (process.env.MADP_E2E_EVIDENCE_DIR) {
+    await mkdir(process.env.MADP_E2E_EVIDENCE_DIR, { recursive: true });
+    await workspace.locator(".file-preview").screenshot({
+      path: join(process.env.MADP_E2E_EVIDENCE_DIR, "editor-conflict.png"), animations: "disabled",
+    });
+  }
+  await workspace.getByRole("button", { name: "已核对，继续编辑草稿" }).click();
+  await editor.fill("窗口二的新内容 + 窗口一的草稿");
+  await save.click();
+  await workspace.getByText("已保存修改").waitFor();
+  assert.equal(await readFile(target, "utf8"), "窗口二的新内容 + 窗口一的草稿");
+  await page.setViewportSize({ width: 1280, height: 900 });
+
+  // A stale diff must not overwrite an external edit. A confirmed fresh restore updates both panels.
+  await page.getByRole("button", { name: "交付记录" }).click();
+  const history = page.getByRole("region", { name: "交付记录" });
+  await history.getByRole("button", { name: "对比工作区" }).click();
+  await history.locator(".delivery-changes summary").click();
+  await history.getByRole("button", { name: "恢复到工作区" }).click();
+  await writeFile(target, "外部编辑\r\n");
+  await history.getByRole("button", { name: "确认恢复" }).click();
+  await history.getByRole("alert").filter({ hasText: "刷新差异" }).waitFor();
+  assert.equal(await readFile(target, "utf8"), "外部编辑\r\n");
+  await history.getByRole("button", { name: "刷新差异" }).click();
+  await history.locator(".delivery-changes summary").click();
+  await history.getByRole("button", { name: "恢复到工作区" }).click();
+  await history.getByRole("button", { name: "确认恢复" }).click();
+  await history.getByText("两个版本的文件内容相同。").waitFor();
+  await workspace.getByText("成果验收：你好，世界！").waitFor();
+  assert.equal(await readFile(target, "utf8"), "成果验收：你好，世界！\n");
+
+  // Preserve a draft even when a confirmed restore replaces its source in the same tab.
+  await writeFile(target, "第一行\r\n第二行\r\n");
+  await workspace.getByRole("button", { name: "刷新文件" }).click();
+  await workspace.locator("pre code").getByText("第一行").waitFor();
+  await workspace.getByRole("button", { name: "编辑文件" }).click();
+  await editor.fill("改过的第一行\n第二行\n");
+  await save.click();
+  await history.locator(".delivery-changes summary").click();
+  assert.equal(await readFile(target, "utf8"), "改过的第一行\r\n第二行\r\n");
+  await workspace.getByRole("button", { name: "编辑文件" }).click();
+  await editor.fill("恢复前未保存的内容");
+  await history.getByRole("button", { name: "恢复到工作区" }).click();
+  await history.getByRole("button", { name: "确认恢复" }).click();
+  await workspace.getByText("工作区文件已变化，草稿仍保留。").waitFor();
+  assert.equal(await editor.inputValue(), "恢复前未保存的内容");
+  assert(await save.isDisabled());
+  page.once("dialog", dialog => dialog.accept());
+  await workspace.getByRole("button", { name: "放弃草稿" }).click();
+  await workspace.locator("pre code").getByText("成果验收：你好，世界！").waitFor();
 
   // 4. 测试 ⌘K 快捷命令面板跳转回项目列表
   await page.getByRole("button", { name: /快捷命令/ }).click();

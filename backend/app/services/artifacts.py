@@ -1,4 +1,5 @@
 """Read-only project deliverables. Never follow workspace symlinks."""
+from hashlib import sha256
 import io
 import os
 import re
@@ -136,7 +137,8 @@ def _read_file(root, path, limit):
 def artifacts(workspace_root, project_id, workspace_path, mode, path=""):
     with project_root(workspace_root, project_id, workspace_path) as root:
         if mode == "preview":
-            return preview(path, _read_file(root, path, MAX_PREVIEW_BYTES))
+            data = _read_file(root, path, MAX_PREVIEW_BYTES)
+            return {**preview(path, data), "revision": sha256(data).hexdigest()}
         if mode == "download":
             return _read_file(root, path, MAX_FILE_BYTES)
         files = inventory(root)

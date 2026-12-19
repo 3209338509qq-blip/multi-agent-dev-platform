@@ -99,3 +99,37 @@
   .artifact-browser .file-preview pre { max-height: 52vh; }
   .artifact-browser .preview-bar .actions { gap: 6px; }
 }
+.artifact-drafts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  padding: 10px 16px;
+  font-size: 12px;
+  color: var(--muted);
+  border-top: 1px solid var(--line);
+}
+.artifact-drafts .button {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+  max-width: 100%;
+}
+.artifact-drafts [aria-pressed="true"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.artifact-conflict {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding: 12px;
+  margin-top: 12px;
+  background: var(--glass-recessed);
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-md);
+  font: 13px/1.5 var(--font-body);
+}
+.artifact-conflict summary { cursor: pointer; color: var(--fg-secondary); }
+.artifact-conflict .button { justify-self: start; }
+.artifact-browser .artifact-conflict pre { max-height: 28vh; margin: 0; overflow-wrap: anywhere; }

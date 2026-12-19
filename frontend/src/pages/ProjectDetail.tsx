@@ -51,7 +51,9 @@ function suggestRepoName(name: string, id: string): string {
   return slug ? `${slug}-${id.slice(0, 6)}` : `madp-project-${id.slice(0, 6)}`;
 }
 
-export default function ProjectDetail({ projectId, onBack }: { projectId: string; onBack: () => void }) {
+export default function ProjectDetail({ projectId, onBack, dirty, onDirtyChange }: {
+  projectId: string; onBack: () => void; dirty: boolean; onDirtyChange: (dirty: boolean) => void;
+}) {
   const [project, setProject] = useState<(Project & { tasks: Task[] }) | null>(null);
   const [metrics, setMetrics] = useState<ProjectMetrics | null>(null);
   const [connection, setConnection] = useState<Connection>("connecting");
@@ -80,6 +82,8 @@ export default function ProjectDetail({ projectId, onBack }: { projectId: string
   const [repoDesc, setRepoDesc] = useState("");
 
   const [loadError, setLoadError] = useState("");
+  const [saved, setSaved] = useState(0);
+  const [restored, setRestored] = useState(0);
   const [view, setView] = useState("任务协作");
   const [selectedId, setSelectedId] = useState("");
   const [eventFilter, setEventFilter] = useState("");
@@ -146,6 +150,7 @@ export default function ProjectDetail({ projectId, onBack }: { projectId: string
     setError("");
     try {
       await deleteProject(projectId);
+      onDirtyChange(false);
       onBack();
     } catch (err) {
       setError(String(err));
@@ -294,7 +299,7 @@ export default function ProjectDetail({ projectId, onBack }: { projectId: string
           <div className="inline-confirm">
             {confirmDelete ? (
               <>
-                <span className="subtle">确认删除项目与本地工作区？</span>
+                <span className="subtle">确认删除项目与本地工作区？{dirty && "未保存的文件草稿也将丢失。"}</span>
                 <button type="button" onClick={handleDelete} disabled={pendingAction !== null} className="button compact danger">
                   {pendingAction === "delete" ? "删除中..." : "确认删除"}
                 </button>
@@ -495,7 +500,8 @@ export default function ProjectDetail({ projectId, onBack }: { projectId: string
       </nav>
       {view === "运行历史" && <RunHistory projectId={projectId} tasks={tasks}
         initialTask={selected?.id ?? ""} revision={events.length} />}
-      {view === "交付记录" && <DeliveryHistory events={events} project={project} />}
+      {view === "交付记录" && <DeliveryHistory events={events} project={project}
+        workspaceRevision={saved + restored} onRestore={() => setRestored(n => n + 1)} />}
       {view === "测试与审查" && <QualityPanel tasks={tasks} projectId={projectId} />}
       {view === "任务协作" && <div className="detail-grid">
         <section className="panel">
@@ -638,7 +644,8 @@ export default function ProjectDetail({ projectId, onBack }: { projectId: string
         </div>
       </div>}
 
-      <ProjectArtifacts key={projectId} projectId={projectId} projectStatus={project.status} />
+      <ProjectArtifacts key={projectId} projectId={projectId} projectStatus={project.status}
+        restored={restored} onDirtyChange={onDirtyChange} onSave={() => setSaved(n => n + 1)} />
     </div>
   );
 }

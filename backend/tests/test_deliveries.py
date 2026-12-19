@@ -1,5 +1,6 @@
 """Real Git objects under temporary workspaces, no external repositories."""
 import asyncio
+from hashlib import sha256
 import io
 import zipfile
 from urllib.parse import unquote
@@ -96,7 +97,10 @@ async def test_browse_and_download_individual_versions(history):
         download = (files if url == path else url) + "/download"
         for name, content in [("src/页面.html", text), ("src/empty.txt", "")]:
             preview = await client.get(files + "/file", params={"path": name})
-            assert preview.json() == {"path": name, "size": len(content.encode()), "content": content}
+            expected = {"path": name, "size": len(content.encode()), "content": content}
+            if url == path:
+                expected["revision"] = sha256(content.encode()).hexdigest()
+            assert preview.json() == expected
             response = await client.get(download, params={"path": name})
             assert response.status_code == 200 and response.content == content.encode()
             disposition = unquote(response.headers["content-disposition"])
@@ -256,3 +260,86 @@ async def test_concurrent_previews_only_open_stdin_for_batch_reads(history, monk
     assert all(r.status_code == 200 and r.json()["content"] == "old\n" for r in replies)
     assert inputs.count((True, asyncio.subprocess.DEVNULL)) == 6
     assert inputs.count((False, asyncio.subprocess.PIPE)) == 6
+
+
+async def test_edit_requires_matching_preview_when_revision_supplied(history):
+    client, path, ws, _ = history
+    endpoint = f"{path}/artifacts/file"
+    name = "src/页面.html"
+    target = ws / name
+    target.write_bytes("初稿\r\n".encode())
+    preview = await client.get(endpoint, params={"path": name})
+    revision = sha256(target.read_bytes()).hexdigest()
+    edit = {"path": name, "content": "我的修改", "expected_revision": revision}
+    target.write_text("另一个窗口")
+    stale = await client.put(endpoint, json=edit)
+    assert stale.status_code == 409
+    assert target.read_text() == "另一个窗口"
+    assert preview.json()["revision"] == revision
+    assert preview.headers["cache-control"] == "no-store"
+    assert (await client.put(endpoint, json={**edit, "expected_revision": ""})).status_code == 422
+
+    edit["expected_revision"] = (await client.get(endpoint, params={"path": name})).json()["revision"]
+    saved = await client.put(endpoint, json=edit)
+    assert saved.status_code == 200
+    assert saved.json()["revision"] == sha256(target.read_bytes()).hexdigest()
+    assert saved.json()["content"] == target.read_text() == "我的修改"
+    assert (await client.put(endpoint, json=edit)).status_code == 409
+    target.unlink()
+    assert (await client.put(endpoint, json=edit)).status_code == 409
+    assert not target.exists()
+
+
+async def test_restore_rechecks_workspace_diff_including_binary_and_missing(history):
+    client, path, ws, (_, last) = history
+    endpoint = f"{path}/deliveries/{last}"
+    binary = ws / "src/binary.bin"
+    deleted = ws / "src/added.txt"
+    binary.write_bytes(b"\0draft")
+    deleted.unlink()
+
+    async def revisions():
+        response = await client.get(endpoint + "/workspace-diff")
+        return {r["path"]: r["workspace_revision"] for r in response.json()["files"]}
+
+    async def restore(file, versions):
+        name = file.relative_to(ws).as_posix()
+        return await client.post(endpoint + "/restore-file", json={"path": name, "expected_revision": versions[name]})
+
+    stale = await revisions()
+    assert stale["src/binary.bin"] == sha256(binary.read_bytes()).hexdigest()
+    assert stale["src/added.txt"] == "missing"
+    binary.write_bytes(b"\0later")
+    deleted.touch()
+    for file in (binary, deleted):
+        assert (await restore(file, stale)).status_code == 409
+    assert binary.read_bytes() == b"\0later" and deleted.read_bytes() == b""
+    current = await revisions()
+    assert (await restore(binary, current)).status_code == 200
+    assert binary.read_bytes() == b"\x00\x01"
+    deleted.unlink()
+    assert (await restore(deleted, current)).status_code == 409
+    assert not deleted.exists()
+    assert (await restore(deleted, stale)).status_code == 200
+    assert deleted.read_bytes() == b"new"
+
+
+@pytest.mark.parametrize("exists", [True, False])
+def test_checked_write_preserves_late_external_changes(tmp_path, monkeypatch, exists):
+    from app.services import workspace_files
+
+    target = tmp_path / "page.html"
+    if exists:
+        target.write_bytes(b"before")
+    revision = sha256(b"before").hexdigest() if exists else "missing"
+    install = workspace_files._install
+
+    def change_after_check(*args, **kwargs):
+        target.write_bytes(b"late local edit")
+        return install(*args, **kwargs)
+
+    monkeypatch.setattr(workspace_files, "_install", change_after_check)
+    with pytest.raises(workspace_files.FileChanged):
+        workspace_files.write_bytes(tmp_path, target.relative_to(tmp_path), b"replacement", expected_revision=revision)
+    assert target.read_bytes() == b"late local edit"
+    assert list(tmp_path.iterdir()) == [target]
