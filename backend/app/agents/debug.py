@@ -77,6 +77,7 @@ class DebugAgent(BaseAgent):
             messages = [
                 ChatMessage(role="system", content=DEBUG_SYSTEM_PROMPT),
                 ChatMessage(role="user", content=(
+                    f"原始需求（修复必须保留其他行为）：{str(input_data.get('requirement') or '')[:6000]}\n"
                     f"测试失败信息：\n{error_output[:6000]}\n\n"
                     f"相关源码：\n{source_context}\n\n"
                     f"请分析根因并修复。"

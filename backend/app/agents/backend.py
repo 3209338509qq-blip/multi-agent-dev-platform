@@ -8,7 +8,7 @@ import json
 import logging
 
 from app.agents import AgentContext, AgentResult, BaseAgent
-from app.agents.generated_files import SourceConflict, iteration_context, write_generated_files
+from app.agents.generated_files import WORKSPACE_GUIDE, SourceConflict, iteration_context, write_generated_files
 from app.llm import ChatMessage, LLMProvider
 from app.models import AgentRole, TaskStatus
 
@@ -31,7 +31,8 @@ BACKEND_SYSTEM_PROMPT = """你是一个资深后端工程师（Backend Agent）�
 
 注意：
 - 所有代码必须可运行（import 正确、语法无误）
-- 使用 FastAPI + SQLAlchemy + Pydantic v2
+- 使用 FastAPI + Pydantic v2，需要持久化时使用 SQLAlchemy
+- 对金额、比例等明确舍入规则，使用整数或 Decimal 精确计算，用边界测试验证，避免默认 round 的半偶舍入与需求不符
 - 每个路由文件独立（不把所有路由塞进一个文件）
 - 按架构的 API 设计保留路径、请求方法与返回字段，便于已生成的前端直接调用
 - tests/ 中必须有真实可执行的 pytest 测试
@@ -58,7 +59,7 @@ class BackendAgent(BaseAgent):
             }
             context, sources = iteration_context(ctx)
             messages = [
-                self.system_message(ctx, BACKEND_SYSTEM_PROMPT),
+                self.system_message(ctx, BACKEND_SYSTEM_PROMPT + WORKSPACE_GUIDE),
                 ChatMessage(role="user", content=(
                     f"项目名称：{arch_data.get('project_name', 'unknown')}\n"
                     f"用户需求：{arch_data.get('requirement', '')}\n"

@@ -6,6 +6,15 @@ from app.services.workspace_files import regular_file, undo_write, write_text
 from app.agents import AgentContext
 
 
+WORKSPACE_GUIDE = """
+平台目录约定（优先于示例目录）：
+- 前后端分开交付。单页前端入口为 src/frontend/index.html，由工作台提供静态服务并将 /api 请求转发到后端。
+- 后端仅在 src/backend 内生成 API、依赖和 tests/。ASGI 入口为 app.py、main.py 或 app/main.py 的 app 实例。
+- 后端在独立目录中测试，不依赖前端文件或挂载 static 目录。无状态功能无需数据库或 ORM。
+- 生成文件时 path 相对于本角色目录，不能再带 src/backend/ 或 src/frontend/ 前缀。
+"""
+
+
 class SourceConflict(ValueError):
     def __init__(self, path: Path, *, reason="文件已变化或未包含在模型上下文中", rollback=""):
         super().__init__(f"已停止写入 {path.as_posix()}。{reason}。{rollback}请检查后重新运行。")
@@ -69,6 +78,27 @@ def write_generated_files(
             except OSError as exc:
                 raise SourceConflict(relative) from exc
         planned[relative] = (content, previous)
+
+    # Check conflicts first, so a missing entry never turns a local edit into a retry.
+    if target_dir == "frontend":
+        entry = manifest.get(root / "index.html")
+        if entry is None:
+            # A previous incomplete attempt may have left only a README. Check
+            # the actual entry even if it was too large for the model context.
+            index = (root / "index.html").relative_to(base)
+            try:
+                with regular_file(workspace, index) as stream:
+                    has_entry = any(chunk.strip() for chunk in iter(lambda: stream.read(8192), b""))
+            except FileNotFoundError as exc:
+                if "index.html" in (sources or {}):
+                    raise SourceConflict(index) from exc
+                has_entry = False
+            except OSError as exc:
+                raise SourceConflict(index) from exc
+        else:
+            has_entry = bool(entry.strip())
+        if not has_entry:
+            raise ValueError("前端缺少非空的 index.html 入口，无法试跑")
 
     written = {}
     try:

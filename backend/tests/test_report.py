@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 import app.database as db_mod
 from app.config import get_settings
 from app.main import app
-from app.models import AgentRole, AgentRun, Base, Project, ProjectStatus, RunStatus, Task, TaskStatus
+from app.models import AgentRole, AgentRun, Base, Event, Project, ProjectStatus, RunStatus, Task, TaskStatus
 
 
 @pytest.fixture(autouse=True)
@@ -67,6 +67,12 @@ async def test_export_project_report_markdown_and_errors():
             id="run-1", project_id="rep-1", task_id="t-test", agent_role=AgentRole.TEST,
             status=RunStatus.SUCCESS, prompt_tokens=120, completion_tokens=30, duration_ms=1500, started_at=now,
         ))
+        db.add_all([
+            Event(project_id="rep-1", type="agent_completed", run_id="run-1",
+                  payload={"total_tokens": 170, "estimated_tokens": 111}),
+            Event(project_id="rep-1", type="project_failed", payload={"estimated_tokens": 111}),
+            Event(project_id="rep-1", type="project_completed", payload={"estimated_tokens": 222}),
+        ])
         await db.commit()
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -80,6 +86,8 @@ async def test_export_project_report_markdown_and_errors():
         body = resp.text
         assert "# 个人记账本 · 交付报告" in body
         assert "支持收入支出记录与月度报表" in body
+        assert "120 / 30 / 170" in body
+        assert "333 Token" in body and "本地估算" in body
         assert "https://github.com/example/ledger" in body
         assert "通过 8 / 失败 0 / 跳过 0 / 共 8 项" in body
         assert "Docker 容器沙箱" in body

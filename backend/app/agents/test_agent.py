@@ -114,7 +114,10 @@ class TestAgent(BaseAgent):
                 for pattern in ("test_*.py", "*_test.py") for file in tests_dir.rglob(pattern)
             )
 
-            with tempfile.TemporaryDirectory(prefix="madp-pytest-") as temp_dir:
+            # Colima may share the workspace but not macOS's private TMPDIR.
+            # Keep the writable report mount separate from the read-only source tree.
+            report_parent = workspace if self._sandbox == "docker" else None
+            with tempfile.TemporaryDirectory(prefix=".madp-pytest-", dir=report_parent) as temp_dir:
                 report_path = Path(temp_dir) / "report.xml"
                 target = tests_dir
                 if smoke_only:

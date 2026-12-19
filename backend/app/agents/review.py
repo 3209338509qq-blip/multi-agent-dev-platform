@@ -9,6 +9,7 @@ from pathlib import Path
 
 from app.services.workspace_files import read_sources, write_text
 from app.agents import AgentContext, AgentResult, BaseAgent
+from app.agents.generated_files import WORKSPACE_GUIDE
 from app.llm import ChatMessage, LLMProvider
 from app.models import AgentRole, TaskStatus
 
@@ -66,7 +67,7 @@ class ReviewAgent(BaseAgent):
             evidence_text = json.dumps(evidence, ensure_ascii=False) if evidence else "缺少可核对的测试统计"
             scope = ", ".join(omitted) or "无"
             messages = [
-                self.system_message(ctx, REVIEW_SYSTEM_PROMPT),
+                self.system_message(ctx, REVIEW_SYSTEM_PROMPT + WORKSPACE_GUIDE),
                 ChatMessage(role="user", content=(
                     f"用户需求：{requirement}\n上游 pytest 执行证据：{evidence_text}\n"
                     f"未读取文件：{scope}\n"
