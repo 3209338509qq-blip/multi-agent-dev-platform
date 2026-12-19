@@ -5,8 +5,8 @@ import ProjectArtifacts from "./ProjectArtifacts";
 import { useEffect, useState, useCallback, useRef } from "react";
 import {
   getProject, runProject, cancelProject, connectWS, getProjectMetrics,
-  deleteProject, iterateProject, publishToGitHub,
-  type Connection, type Project, type Task, type Event, type ProjectMetrics,
+  deleteProject, iterateProject, publishToGitHub, updateProject, listSkills,
+  type AgentSkill, type Connection, type Project, type Task, type Event, type ProjectMetrics,
 } from "../api";
 import { projectStatus } from "../status";
 
@@ -56,11 +56,18 @@ export default function ProjectDetail({ projectId, onBack }: { projectId: string
   const [metrics, setMetrics] = useState<ProjectMetrics | null>(null);
   const [connection, setConnection] = useState<Connection>("connecting");
   const [events, setEvents] = useState<Event[]>([]);
-  const [pendingAction, setPendingAction] = useState<"run" | "cancel" | "delete" | "iterate" | "publish" | null>(null);
+  const [pendingAction, setPendingAction] = useState<"run" | "cancel" | "delete" | "iterate" | "publish" | "edit" | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [expandedTaskId, setExpandedTaskId] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+
+  // 编辑项目面板状态
+  const [showEdit, setShowEdit] = useState(false);
+  const [editName, setEditName] = useState("");
+  const [editReq, setEditReq] = useState("");
+  const [editSkillIds, setEditSkillIds] = useState<string[]>([]);
+  const [availableSkills, setAvailableSkills] = useState<AgentSkill[]>([]);
 
   // 多轮迭代面板状态
   const [showIterate, setShowIterate] = useState(false);
@@ -158,6 +165,52 @@ export default function ProjectDetail({ projectId, onBack }: { projectId: string
       setFeedback("");
       setShowIterate(false);
       setNotice(`已启动第 ${res.iteration} 轮增量迭代`);
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      await load();
+      setPendingAction(null);
+    }
+  };
+
+  const openEdit = () => {
+    if (!project) return;
+    if (showEdit) {
+      setShowEdit(false);
+      return;
+    }
+    setEditName(project.name);
+    setEditReq(project.requirement);
+    const currentSkills = Array.isArray(project.config?.skill_ids)
+      ? project.config.skill_ids.filter((id): id is string => typeof id === "string")
+      : [];
+    setEditSkillIds(currentSkills);
+    setShowIterate(false);
+    setShowPublish(false);
+    setShowEdit(true);
+    setError("");
+    listSkills().then(setAvailableSkills, () => setAvailableSkills([]));
+  };
+
+  const handleEdit = async () => {
+    if (!project || !editName.trim()) return;
+    if (project.status === "planning" && !editReq.trim()) return;
+    setPendingAction("edit");
+    setError("");
+    setNotice("");
+    try {
+      const payload: { name: string; requirement?: string; skill_ids?: string[] } = {
+        name: editName.trim(),
+      };
+      if (project.status === "planning") {
+        payload.requirement = editReq.trim();
+      }
+      if (availableSkills.length > 0) {
+        payload.skill_ids = editSkillIds;
+      }
+      await updateProject(projectId, payload);
+      setShowEdit(false);
+      setNotice("项目信息已更新");
     } catch (err) {
       setError(String(err));
     } finally {
@@ -290,13 +343,18 @@ export default function ProjectDetail({ projectId, onBack }: { projectId: string
               {pendingAction === "cancel" ? "取消中..." : "取消运行"}
             </button>
           )}
+          {!isActive && (
+            <button type="button" onClick={openEdit} disabled={pendingAction !== null} className="button">
+              {showEdit ? "收起编辑" : "编辑项目"}
+            </button>
+          )}
           {canIterate && (
-            <button type="button" onClick={() => { setShowIterate(v => !v); setShowPublish(false); }} className="button">
+            <button type="button" onClick={() => { setShowIterate(v => !v); setShowPublish(false); setShowEdit(false); }} className="button">
               {showIterate ? "收起迭代" : "继续迭代"}
             </button>
           )}
           {project.status === "completed" && (
-            <button type="button" onClick={() => { setShowPublish(v => !v); setShowIterate(false); }} className="button primary">
+            <button type="button" onClick={() => { setShowPublish(v => !v); setShowIterate(false); setShowEdit(false); }} className="button primary">
               {showPublish ? "收起推送" : "推送到 GitHub"}
             </button>
           )}
@@ -311,6 +369,58 @@ export default function ProjectDetail({ projectId, onBack }: { projectId: string
         项目状态刷新失败，当前信息可能已过期。{loadError}
         <button className="button compact" onClick={load}>重新加载</button>
       </div>}
+
+      {showEdit && (
+        <form className="panel form-panel" onSubmit={e => { e.preventDefault(); void handleEdit(); }}>
+          <div className="form-head">
+            <h2>编辑项目信息</h2>
+            <span className="subtle">
+              {project.status === "planning" ? "项目尚未启动，可修改名称、需求与技能配置" : "已运行过的项目请使用「继续迭代」追加需求"}
+            </span>
+          </div>
+          <label htmlFor="edit-project-name">项目名称</label>
+          <input
+            id="edit-project-name"
+            maxLength={255}
+            value={editName}
+            onChange={e => setEditName(e.target.value)}
+            required
+          />
+          <label htmlFor="edit-project-req">软件需求</label>
+          <textarea
+            id="edit-project-req"
+            rows={3}
+            value={editReq}
+            onChange={e => setEditReq(e.target.value)}
+            disabled={project.status !== "planning"}
+            required={project.status === "planning"}
+          />
+          {availableSkills.length > 0 && (
+            <fieldset className="skill-picker">
+              <legend>Agent 技能</legend>
+              {availableSkills.map(skill => (
+                <label key={skill.name} htmlFor={"edit-skill-" + skill.name}>
+                  <input
+                    type="checkbox"
+                    id={"edit-skill-" + skill.name}
+                    checked={editSkillIds.includes(skill.name)}
+                    onChange={event => setEditSkillIds(
+                      event.target.checked ? [...editSkillIds, skill.name] : editSkillIds.filter(id => id !== skill.name),
+                    )}
+                  />
+                  <span><strong>{skill.title}</strong><small>{skill.description}</small></span>
+                </label>
+              ))}
+            </fieldset>
+          )}
+          <div className="actions">
+            <button type="submit" disabled={pendingAction !== null} className="button primary">
+              {pendingAction === "edit" ? "保存中..." : "保存修改"}
+            </button>
+            <button type="button" onClick={() => setShowEdit(false)} className="button">取消</button>
+          </div>
+        </form>
+      )}
 
       {showIterate && (
         <form className="panel form-panel" onSubmit={e => { e.preventDefault(); void handleIterate(); }}>

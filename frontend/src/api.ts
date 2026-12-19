@@ -238,6 +238,37 @@ export function publishToGitHub(
   });
 }
 
+export function updateProject(
+  id: string,
+  data: { name?: string; description?: string; requirement?: string; skill_ids?: string[] },
+): Promise<Project> {
+  return request("/projects/" + encodeURIComponent(id), {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(data),
+  });
+}
+
+export function saveArtifactFile(id: string, path: string, content: string): Promise<ArtifactPreview> {
+  return request("/projects/" + encodeURIComponent(id) + "/artifacts/file", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ path, content }),
+  });
+}
+
+export function restoreDeliveryFile(
+  id: string,
+  seq: number,
+  path: string,
+): Promise<{ status: string; path: string; size: number; seq: number }> {
+  return request(`/projects/${encodeURIComponent(id)}/deliveries/${seq}/restore-file`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ path }),
+  });
+}
+
 export function getEvents(id: string, afterSeq = 0): Promise<Event[]> {
   return request("/projects/" + encodeURIComponent(id) + "/events?after_seq=" + afterSeq);
 }

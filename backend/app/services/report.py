@@ -58,7 +58,10 @@ def build_project_report(project: Project, tasks: list[Task], runs: list[AgentRu
 
     total_prompt = sum(r.prompt_tokens or 0 for r in runs)
     total_completion = sum(r.completion_tokens or 0 for r in runs)
-    total_tokens = total_prompt + total_completion
+    total_tokens = sum(
+        (getattr(r, "total_tokens", None) if getattr(r, "total_tokens", None) is not None else (r.prompt_tokens or 0) + (r.completion_tokens or 0))
+        for r in runs
+    )
     total_duration_ms = sum(r.duration_ms or 0 for r in runs)
 
     cfg: dict[str, Any] = project.config or {}

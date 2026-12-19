@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  listArtifacts, previewArtifact, downloadArtifacts,
+  listArtifacts, previewArtifact, downloadArtifacts, saveArtifactFile,
   getPreviewStatus, startPreview, stopPreview,
   type Artifact, type ArtifactPreview, type DeliveryVersion, type PreviewStatus,
 } from "../api";
@@ -163,17 +163,25 @@ export function FileDownload({ projectId, path, version, label = "下载文件" 
   </>;
 }
 
-function FilePreview({ projectId, path, version }: Props & { path: string }) {
+function FilePreview({
+  projectId, path, version, canEdit, onSaved,
+}: Props & { path: string; canEdit?: boolean; onSaved?: (updated: ArtifactPreview) => void }) {
   const [preview, setPreview] = useState<ArtifactPreview>();
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
   const [copyState, setCopyState] = useState<"idle" | "pending" | "copied" | "failed">("idle");
   const [live, setLive] = useState(false);
   const [wrap, setWrap] = useState(true);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [saveState, setSaveState] = useState<"idle" | "saved">("idle");
 
   useEffect(() => {
     let active = true;
     setError("");
+    setEditing(false);
+    setSaveState("idle");
     previewArtifact(projectId, path, version).then(
       result => { if (active) setPreview(result); },
       e => { if (active) setError(message(e)); },
@@ -187,6 +195,12 @@ function FilePreview({ projectId, path, version }: Props & { path: string }) {
     return () => window.clearTimeout(timer);
   }, [copyState]);
 
+  useEffect(() => {
+    if (saveState !== "saved") return;
+    const timer = window.setTimeout(() => setSaveState("idle"), 2500);
+    return () => window.clearTimeout(timer);
+  }, [saveState]);
+
   async function copy() {
     if (!preview) return;
     setCopyState("pending");
@@ -199,18 +213,41 @@ function FilePreview({ projectId, path, version }: Props & { path: string }) {
     }
   }
 
+  async function save() {
+    if (!preview || saving) return;
+    setSaving(true);
+    setError("");
+    try {
+      const updated = await saveArtifactFile(projectId, path, draft);
+      setPreview(updated);
+      setEditing(false);
+      setSaveState("saved");
+      onSaved?.(updated);
+    } catch (e) {
+      setError("保存失败。" + message(e));
+    } finally {
+      setSaving(false);
+    }
+  }
+
   return (
     <div className="file-preview">
       <div className="preview-bar">
         <p className="preview-path" title={path}>{path}</p>
         <div className="actions">
-          <FileDownload projectId={projectId} path={path} version={version} />
-          {preview && <>
+          {saveState === "saved" && <span className="subtle" role="status">已保存修改</span>}
+          {!editing && <FileDownload projectId={projectId} path={path} version={version} />}
+          {preview && !editing && <>
             {/\.html?$/i.test(path) && (
               <div className="filter-tabs preview-mode-toggle" role="group" aria-label="预览模式">
                 <button type="button" className="filter-tab" aria-pressed={!live} onClick={() => setLive(false)}>源码</button>
                 <button type="button" className="filter-tab" aria-pressed={live} onClick={() => setLive(true)}>沙箱预览</button>
               </div>
+            )}
+            {!live && canEdit && (
+              <button type="button" className="button compact" onClick={() => { setDraft(preview.content); setEditing(true); setError(""); }}>
+                编辑文件
+              </button>
             )}
             {!live && (
               <button type="button" className="button compact ghost" aria-pressed={wrap} onClick={() => setWrap(!wrap)}>
@@ -221,22 +258,39 @@ function FilePreview({ projectId, path, version }: Props & { path: string }) {
               {copyState === "copied" ? "已复制" : "复制代码"}
             </button>
           </>}
+          {preview && editing && <>
+            <button type="button" className="button primary compact" disabled={saving} onClick={save}>
+              {saving ? "保存中…" : "保存文件"}
+            </button>
+            <button type="button" className="button compact" disabled={saving} onClick={() => { setEditing(false); setError(""); }}>
+              取消
+            </button>
+          </>}
         </div>
       </div>
       {copyState === "failed" && <p role="alert" className="error-note">无法写入剪贴板，请手动选中源码复制。</p>}
       {error && (
         <div role="alert" className="error-note">
-          无法预览此文件。{error}
-          <button type="button" className="button compact" onClick={() => setAttempt(n => n + 1)}>重新读取</button>
+          {editing ? error : <>无法预览此文件。{error} <button type="button" className="button compact" onClick={() => setAttempt(n => n + 1)}>重新读取</button></>}
         </div>
       )}
       {!preview && !error && <p className="empty" role="status">读取中…</p>}
-      {preview && !live && (
+      {preview && editing && (
+        <textarea
+          className="artifact-editor"
+          aria-label="编辑文件内容"
+          value={draft}
+          onChange={event => setDraft(event.target.value)}
+          spellCheck={false}
+          disabled={saving}
+        />
+      )}
+      {preview && !editing && !live && (
         preview.content.length
           ? <pre tabIndex={0} data-wrap={wrap}><code>{preview.content}</code></pre>
           : <p className="empty" role="status">空文件</p>
       )}
-      {preview && live && (
+      {preview && !editing && live && (
         <>
           <p className="subtle">{version ? "仅渲染此版本的单文件 HTML。本地试跑使用当前工作区。"
             : "仅渲染单文件 HTML。需要其他文件或 API 时，请使用本地试跑。"}</p>
@@ -325,7 +379,14 @@ export default function ProjectArtifacts({ projectId, projectStatus, version }: 
             <FileList key={query} files={visibleFiles} selected={selected} onSelect={setSelected} />
           </div>
           {selected ? (
-            <FilePreview key={selected} projectId={projectId} path={selected} version={version} />
+            <FilePreview
+              key={selected}
+              projectId={projectId}
+              path={selected}
+              version={version}
+              canEdit={!version && !["architecting", "coding", "testing", "reviewing"].includes(projectStatus ?? "")}
+              onSaved={updated => setFiles(prev => prev.map(f => f.path === updated.path ? { ...f, size: updated.size } : f))}
+            />
           ) : (
             <div className="empty artifact-placeholder">
               <strong>选择文件查看源码</strong>

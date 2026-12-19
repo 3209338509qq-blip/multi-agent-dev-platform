@@ -146,3 +146,19 @@ class ProjectMetricsOut(BaseModel):
     total_tokens: int
     total_duration_ms: int
     runs: list[AgentRunOut] = Field(default_factory=list)
+
+
+class ProjectUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=255)
+    description: str | None = None
+    requirement: str | None = Field(default=None, min_length=1)
+    skill_ids: list[str] | None = None
+
+
+class ArtifactUpdateRequest(BaseModel):
+    path: str = Field(..., min_length=1, max_length=512)
+    content: str = Field(..., max_length=262144)
+
+
+class RestoreFileRequest(BaseModel):
+    path: str = Field(..., min_length=1, max_length=512)

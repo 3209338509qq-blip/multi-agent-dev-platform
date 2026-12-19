@@ -23,13 +23,14 @@ from app.models import (
     ACTIVE_PROJECT_STATUSES, AgentRole, AgentRun, Project, ProjectStatus, RunStatus, Task, TaskStatus,
 )
 from app.schemas import (
-    AgentRunOut, AgentRunPage, EventOut, GitHubPublishRequest, ProjectCreate, ProjectDetailOut, ProjectFork,
-    ProjectIterateRequest, ProjectMetricsOut, ProjectOut, TaskOut,
+    AgentRunOut, AgentRunPage, ArtifactUpdateRequest, EventOut, GitHubPublishRequest, ProjectCreate,
+    ProjectDetailOut, ProjectFork, ProjectIterateRequest, ProjectMetricsOut, ProjectOut, ProjectUpdate,
+    RestoreFileRequest, TaskOut,
 )
 from app.services.event_bus import EventBus, Event as BusEvent, EventCommitError, read_project_events
 from app.services.event_types import PROJECT_CANCELLED, PROJECT_CREATED, PROJECT_FAILED, TASK_CANCELLED
 from app.services.memory import MemoryService
-from app.services import artifacts, deliveries
+from app.services import artifacts, deliveries, workspace_files
 from app.orchestrator import Orchestrator
 from app.skills import validate_skill_ids
 
@@ -270,7 +271,8 @@ async def export_project_report(project_id: str, format: str = "markdown", db: A
     if not project:
         raise HTTPException(404, "Project not found")
     tasks = list(await db.scalars(select(Task).where(Task.project_id == project_id).order_by(Task.created_at)))
-    runs = list(await db.scalars(select(AgentRun).where(AgentRun.project_id == project_id).order_by(AgentRun.started_at)))
+    raw_runs = list(await db.scalars(select(AgentRun).where(AgentRun.project_id == project_id).order_by(AgentRun.started_at)))
+    runs = await _with_usage(db, project_id, raw_runs)
     content = build_project_report(project, tasks, runs)
     return Response(
         content.encode("utf-8"),
@@ -303,6 +305,67 @@ async def get_project_metrics(project_id: str, db: AsyncSession = Depends(get_db
         total_duration_ms=duration_ms,
         runs=runs,
     )
+
+
+@router.patch("/{project_id}", response_model=ProjectOut)
+async def update_project(project_id: str, body: ProjectUpdate, request: Request):
+    async with request.app.state.project_run_lock:
+        if project_id in request.app.state.project_runs:
+            raise HTTPException(409, "项目正在运行中，无法编辑")
+
+        async with database.async_session_factory() as db:
+            project = await db.get(Project, project_id)
+            if not project:
+                raise HTTPException(404, "Project not found")
+            if project.status in ACTIVE_PROJECT_STATUSES:
+                raise HTTPException(409, "项目正在运行中，无法编辑")
+
+            if body.skill_ids is not None:
+                try:
+                    validate_skill_ids(body.skill_ids)
+                except ValueError as exc:
+                    raise HTTPException(422, str(exc)) from exc
+
+            if body.name is not None:
+                clean_name = body.name.strip()
+                if not clean_name:
+                    raise HTTPException(422, "项目名称不能为空")
+                project.name = clean_name
+
+            if body.requirement is not None:
+                clean_req = body.requirement.strip()
+                if not clean_req:
+                    raise HTTPException(422, "项目需求不能为空")
+                if project.status != ProjectStatus.PLANNING and clean_req != project.requirement:
+                    raise HTTPException(409, "已运行过的项目请使用「继续迭代」修改需求")
+                project.requirement = clean_req
+
+            if body.description is not None:
+                project.description = body.description
+
+            if body.skill_ids is not None:
+                project.config = {**(project.config or {}), "skill_ids": body.skill_ids}
+
+            if project.status == ProjectStatus.PLANNING and (body.name is not None or body.requirement is not None):
+                pm_task = await db.scalar(
+                    select(Task).where(
+                        Task.project_id == project_id,
+                        Task.agent_role == AgentRole.PM,
+                        Task.status == TaskStatus.PENDING,
+                    ).order_by(Task.created_at)
+                )
+                if pm_task is not None:
+                    pm_task.description = f"分析需求：{project.requirement[:200]}"
+                    pm_task.input_data = {
+                        **(pm_task.input_data or {}),
+                        "project_name": project.name,
+                        "requirement": project.requirement,
+                    }
+
+            project.updated_at = datetime.now(timezone.utc)
+            await db.commit()
+            await db.refresh(project)
+            return project
 
 
 @router.delete("/{project_id}", dependencies=[Depends(_exclusive_workspace)])
@@ -452,6 +515,71 @@ async def download_delivery(
         "Content-Disposition": f'attachment; filename="project-{project_id}-delivery-{seq}.zip"',
         "Cache-Control": "no-store",
     })
+
+
+@router.put("/{project_id}/artifacts/file", dependencies=[Depends(_exclusive_workspace)])
+async def update_artifact(project_id: str, body: ArtifactUpdateRequest, request: Request):
+    path = body.path
+    parts = path.split("/")
+    if (not artifacts.allowed(parts) or any(p in {".", ".."} for p in parts)
+            or "\\" in path or "\x00" in path):
+        raise HTTPException(403, "Invalid or excluded artifact path")
+    if "\x00" in body.content:
+        raise HTTPException(415, "Only UTF-8 text can be edited")
+    encoded = body.content.encode("utf-8")
+    if len(encoded) > artifacts.MAX_PREVIEW_BYTES:
+        raise HTTPException(413, "File exceeds 256 KiB edit limit")
+
+    async with request.app.state.project_run_lock:
+        if project_id in request.app.state.project_runs:
+            raise HTTPException(409, "项目正在运行中，请先停止后再编辑文件")
+
+        async with database.async_session_factory() as db:
+            project = await db.get(Project, project_id)
+            if not project:
+                raise HTTPException(404, "Project not found")
+            if project.status in ACTIVE_PROJECT_STATUSES:
+                raise HTTPException(409, "项目正在运行中，请先停止后再编辑文件")
+
+            workspace = _resolve_project_workspace(project)
+            # Validate existing regular UTF-8 artifact (rejects symlinks/dirs/missing/binary)
+            await run_in_threadpool(
+                artifacts.artifacts, _get_settings().workspace_root, project.id, project.workspace_path, "preview", path
+            )
+            try:
+                await run_in_threadpool(workspace_files.write_bytes, workspace, Path(path), encoded, create=False)
+            except FileNotFoundError as exc:
+                raise HTTPException(404, "Artifact file not found") from exc
+            except OSError as exc:
+                raise HTTPException(403, "Artifact file is not writable") from exc
+            return {"path": path, "content": body.content, "size": len(encoded)}
+
+
+@router.post("/{project_id}/deliveries/{seq}/restore-file", dependencies=[Depends(_exclusive_workspace)])
+async def restore_delivery_file(project_id: str, seq: int, body: RestoreFileRequest, request: Request):
+    parts = body.path.split("/")
+    if (not artifacts.allowed(parts) or any(p in {".", ".."} for p in parts)
+            or "\\" in body.path or "\x00" in body.path):
+        raise HTTPException(403, "Invalid or excluded artifact path")
+    async with request.app.state.project_run_lock:
+        if project_id in request.app.state.project_runs:
+            raise HTTPException(409, "项目正在运行中，请先停止后再恢复文件")
+
+        async with database.async_session_factory() as db:
+            project = await db.get(Project, project_id)
+            if not project:
+                raise HTTPException(404, "Project not found")
+            if project.status in ACTIVE_PROJECT_STATUSES:
+                raise HTTPException(409, "项目正在运行中，请先停止后再恢复文件")
+
+            repo, commit = await _delivery_source(db, project_id, seq)
+            files = await deliveries.snapshot(repo, commit, path=body.path)
+            data = files[body.path]
+            try:
+                await asyncio.to_thread(workspace_files.write_bytes, repo, Path(body.path), data, create=True)
+            except OSError as exc:
+                raise HTTPException(403, "无法写入工作区文件") from exc
+            return {"status": "restored", "path": body.path, "size": len(data), "seq": seq}
 
 
 @router.get("/{project_id}/deliveries/{seq}/workspace-diff")

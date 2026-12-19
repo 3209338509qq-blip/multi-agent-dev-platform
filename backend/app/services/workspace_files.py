@@ -109,6 +109,37 @@ def create_binary(root: Path, relative: Path, data: bytes) -> None:
         _install(parent, name, data, None)
 
 
+def write_bytes(root: Path, relative: Path, data: bytes, *, create: bool = True) -> None:
+    """Atomically write bytes to a regular single-link file under root without symlink traversal."""
+    with _parent(root, relative, create) as (parent, name):
+        mode = 0o644
+        try:
+            with _regular_at(parent, name, writable=False) as existing:
+                info = os.fstat(existing.fileno())
+                if os.name == "posix":
+                    mode = info.st_mode & 0o777
+        except FileNotFoundError:
+            if not create:
+                raise
+        temp = name.with_name(".madp-" + secrets.token_hex(16))
+        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode if os.name == "posix" else 0o600,
+                     dir_fd=parent)
+        moved = False
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                if stream.write(data) != len(data):
+                    raise OSError("Incomplete write")
+                stream.flush()
+                if os.name == "posix":
+                    os.fchmod(fd, mode)
+            os.replace(temp, name, src_dir_fd=parent, dst_dir_fd=parent)
+            moved = True
+        finally:
+            if not moved:
+                with suppress(FileNotFoundError):
+                    os.unlink(temp, dir_fd=parent)
+
+
 def write_text(root: Path, relative: Path, text: str, *, create=True, expected: str | None = None, exclusive=False):
     data = text.encode("utf-8")
     with _parent(root, relative, create) as (parent, name):

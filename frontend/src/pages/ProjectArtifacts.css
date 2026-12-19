@@ -72,6 +72,24 @@
 }
 .artifact-browser .file-preview pre[data-wrap="true"] { white-space: pre-wrap; }
 .artifact-browser .file-preview pre { tab-size: 4; }
+.artifact-browser .artifact-editor {
+  width: 100%;
+  min-height: 300px;
+  margin-top: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--glass-recessed);
+  color: var(--fg);
+  font: 12px/1.6 var(--font-mono);
+  tab-size: 4;
+  resize: vertical;
+}
+.artifact-browser .artifact-editor:focus {
+  outline: none;
+  border-color: var(--accent-border);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
 @media (max-width: 680px) {
   .artifact-browser .button.compact,
   .artifact-browser .filter-tab { min-height: 36px; }

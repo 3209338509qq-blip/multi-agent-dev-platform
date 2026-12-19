@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import "./DeliveryHistory.css";
-import { forkDelivery, downloadArtifacts, type DeliveryVersion as Version, type Event, type Project } from "../api";
+import { forkDelivery, downloadArtifacts, restoreDeliveryFile, type DeliveryVersion as Version, type Event, type Project } from "../api";
 import { projectStatus } from "../status";
 import ProjectArtifacts, { FileDownload } from "./ProjectArtifacts";
 
@@ -52,17 +52,45 @@ function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : "请检查网络后重试。";
 }
 
-function FileChange({ file, projectId, before, after }: Sides & { file: Change }) {
+function FileChange({ file, projectId, before, after, onRestored }: Sides & { file: Change; onRestored?: () => void }) {
   const [open, setOpen] = useState(false);
+  const [restoring, setRestoring] = useState(false);
+  const [restoreMsg, setRestoreMsg] = useState("");
+  const [restoreErr, setRestoreErr] = useState("");
+  const canRestore = Boolean(before && !after && file.status !== "added");
+
+  async function handleRestore() {
+    if (!before || restoring) return;
+    setRestoring(true);
+    setRestoreMsg("");
+    setRestoreErr("");
+    try {
+      await restoreDeliveryFile(projectId, before.seq, file.path);
+      setRestoreMsg("已恢复到工作区");
+      onRestored?.();
+    } catch (err) {
+      setRestoreErr(errorMessage(err));
+    } finally {
+      setRestoring(false);
+    }
+  }
+
   return <details onToggle={e => setOpen(e.currentTarget.open)}>
     <summary><b data-kind={file.status}>{changes[file.status]}</b><code>{file.path}</code></summary>
     {open && <>
       <div className="delivery-file-actions">
         {before && file.status !== "added" &&
           <FileDownload projectId={projectId} path={file.path} version={before} label={`下载第 ${before.run} 次文件`} />}
+        {canRestore && (
+          <button type="button" className="button compact" disabled={restoring} onClick={handleRestore}>
+            {restoring ? "恢复中…" : "恢复到工作区"}
+          </button>
+        )}
         {file.status !== "deleted" &&
           <FileDownload projectId={projectId} path={file.path} version={after}
             label={after ? `下载第 ${after.run} 次文件` : "下载工作区文件"} />}
+        {restoreMsg && <span className="subtle" role="status">{restoreMsg}</span>}
+        {restoreErr && <span className="task-error" role="alert">恢复失败。{restoreErr}</span>}
       </div>
       {file.binary ? <p>二进制文件，请下载后查看。</p> :
         file.patch ? <pre>{file.patch.split("\n").map((line, i) => {
@@ -75,7 +103,7 @@ function FileChange({ file, projectId, before, after }: Sides & { file: Change }
   </details>;
 }
 
-function Comparison({ url, ...sides }: Sides & { url: string }) {
+function Comparison({ url, onRestored, ...sides }: Sides & { url: string; onRestored?: () => void }) {
   const [files, setFiles] = useState<Change[]>();
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
@@ -117,7 +145,7 @@ function Comparison({ url, ...sides }: Sides & { url: string }) {
       </div>
     </div>
     <div className="delivery-changes">
-      {visible.map(file => <FileChange key={file.path} file={file} {...sides} />)}
+      {visible.map(file => <FileChange key={file.path} file={file} {...sides} onRestored={onRestored} />)}
       {!visible.length && <div className="delivery-file-actions">无匹配文件
         <button className="button compact" type="button" onClick={() => { setKind("all"); setQuery(""); }}>清空筛选</button>
       </div>}
@@ -211,7 +239,8 @@ function VersionTools({ project, version, previous }: {
         <span>第 {version.run} 次运行 → 当前工作区</span>
         <button type="button" className="button compact" onClick={() => setRefresh(n => n + 1)}>刷新差异</button>
       </div>
-      <Comparison key={refresh} url={root + "/workspace-diff"} projectId={projectId} before={version} />
+      <Comparison key={refresh} url={root + "/workspace-diff"} projectId={projectId} before={version}
+        onRestored={() => setRefresh(n => n + 1)} />
     </div>}
     {mode === "history" && <div className="delivery-compare">
       <label className="delivery-bases">对比基准
