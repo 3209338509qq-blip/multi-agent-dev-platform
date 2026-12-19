@@ -8,11 +8,36 @@ type Evidence = {
   iteration?: number;
   repairs?: number;
   failure?: string;
-  tests?: { passed?: number; total?: number; smoke_only?: boolean; report_valid?: boolean; sandbox?: string };
+  tests?: {
+    passed?: number; failed?: number; skipped?: number; total?: number; smoke_only?: boolean;
+    report_valid?: boolean; sandbox?: string; exit_code?: number; phase?: string; status?: string; reused?: boolean;
+  };
+  review_reused?: boolean;
   verdict?: string;
   commit?: string;
   files?: string[];
 };
+
+function TestEvidence({ test }: { test: NonNullable<Evidence["tests"]> }) {
+  const { passed, failed, skipped, total, report_valid, status, exit_code } = test;
+  if (status === "blocked" || status === "pending") return <span>未执行测试</span>;
+  if (status === "cancelled") return <span>测试已取消</span>;
+  if (test.phase === "install") return <span>依赖安装失败，未执行测试</span>;
+  if (test.phase === "environment") return <span>环境创建失败，未执行测试</span>;
+  if (test.smoke_only) return <span>仅基础检查</span>;
+  if (report_valid === false) return <span>测试报告缺失或无效</span>;
+  const valid = report_valid && [passed, failed, skipped, total].every(n => Number.isInteger(n) && Number(n) >= 0)
+    && Number(passed) + Number(failed) + Number(skipped) === total;
+  if (!valid) return <span>{status === "failed" ? "测试未通过，缺少有效统计" : "暂无有效测试统计"}</span>;
+  const failedRun = status === "failed" || !!failed || (exit_code !== undefined && exit_code !== 0);
+  const label = failedRun ? "测试未通过" : !passed ? "无通过用例"
+    : status === "success" ? "测试通过" : "通过用例";
+  return <span data-kind={failedRun || !passed ? "failed" : undefined}>
+    {test.reused && "沿用上次结果 · "}{label} {passed} / {total}
+    {!!failed && ` · 失败 ${failed}`}{!!skipped && ` · 跳过 ${skipped}`}
+    {!!exit_code && ` · 退出码 ${exit_code}`}
+  </span>;
+}
 
 function records(events: Event[]) {
   const rows: { start?: Event; end?: Event }[] = [];
@@ -304,9 +329,9 @@ export default function DeliveryHistory({ events, project, ...sync }: WorkspaceS
           {typeof data?.run_tokens === "number" && <span>{data.run_tokens.toLocaleString()} Token
             {typeof data.estimated_tokens === "number" && data.estimated_tokens > 0 && `（含估算 ${data.estimated_tokens.toLocaleString()}）`}</span>}
           {typeof summary?.repairs === "number" && <span>自动修复 {summary.repairs} 轮</span>}
-          {test?.smoke_only ? <span>仅基础检查</span> : test?.report_valid && <span>测试通过 {test.passed} / {test.total}</span>}
+          {test && <TestEvidence test={test} />}
           {test?.sandbox === "docker" && <span>Docker</span>}
-          {summary?.verdict === "APPROVE" && <span>审查通过</span>}
+          {summary?.verdict === "APPROVE" && <span>{summary.review_reused && "沿用上次结果 · "}审查通过</span>}
           {summary?.verdict === "REQUEST_CHANGES" && <span>审查要求修改</span>}
           {version && <code title={version.commit}>Git {version.commit.slice(0, 10)}</code>}
         </div>
