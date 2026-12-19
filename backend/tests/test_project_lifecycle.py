@@ -629,3 +629,44 @@ async def test_stale_iteration_and_publish_do_not_start_work(client, monkeypatch
     assert current["config"] == original["config"]
     assert current["tasks"] == original["tasks"]
     assert (await client.delete(path, params={"expected_updated_at": saved.json()["updated_at"]})).status_code == 200
+
+
+async def test_delivery_evidence_distinguishes_retry_from_retest(client, isolated_project_db):
+    registry = isolated_project_db
+    roles = ["architect", "backend", "frontend", "test", "review", "git"]
+    parents = [["pm"], ["architect"], ["architect"], ["backend", "frontend"], ["test"], ["review"]]
+    plan = [{"role": role, "depends_on": deps} for role, deps in zip(roles, parents)]
+    registry.register(ScriptedAgent(AgentRole.PM, {"output": {"tasks": plan}}))
+    for role in (AgentRole.ARCHITECT, AgentRole.BACKEND, AgentRole.FRONTEND):
+        registry.register(ScriptedAgent(role))
+    tester = ScriptedAgent(AgentRole.TEST, {"output": {
+        "passed": 2, "total": 3, "failed": 0, "skipped": 1, "report_valid": True, "exit_code": 0,
+    }})
+    reviewer = ScriptedAgent(AgentRole.REVIEW, {"output": {"verdict": "APPROVE"}})
+    registry.register(tester)
+    registry.register(reviewer)
+    registry.register(ScriptedAgent(AgentRole.GIT, {"behavior": "fail"}))
+    path = await project_path(client)
+
+    async def run(action, status):
+        assert (await client.post(path + "/" + action, json={"feedback": "新增测试"})).status_code == 200
+        project = await wait_for_status(client, path, status)
+        running = app.state.project_runs.get(project["id"])
+        if running:
+            await asyncio.wait_for(asyncio.shield(running[1]), timeout=3)
+        return (await client.get(path + "/events")).json()[-1]["payload"]["delivery"]
+
+    first = await run("run", "failed")
+    assert first["tests"]["status"] == "success" and not first["tests"]["reused"]
+    registry.register(ScriptedAgent(AgentRole.GIT, {"output": {"head": "a" * 40}}))
+    retry = await run("run", "completed")
+    assert retry["tests"]["reused"] and retry["review_reused"]
+    assert tester.run_count == reviewer.run_count == 1
+    registry.register(ScriptedAgent(AgentRole.TEST, {"behavior": "fail"}))
+    iteration = await run("iterate", "failed")
+    assert iteration["tests"] == {"status": "failed", "reused": False}
+    report = (await client.get(path + "/report")).raise_for_status().text
+    assert "沿用上次结果 · 通过 2/3，失败 0，跳过 1" in report
+    assert "沿用上次结果 · 通过 | " + "a" * 40 in report
+    assert "失败 | 暂无有效统计" in report
+    assert report.count("a" * 40) == 1

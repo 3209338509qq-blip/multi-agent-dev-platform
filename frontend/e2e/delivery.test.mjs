@@ -498,6 +498,13 @@ test("integrated demo with FastAPI, SQLite, Vite and Chromium", { timeout: 90000
     assert.equal(byRole(project, "git").status, "blocked");
     await page.evaluate(() => scrollTo(0, 0));
     await evidence(page, "04-failed-diagnostics.png");
+    await page.getByRole("button", { name: "交付记录" }).click();
+    const deliveries = page.getByRole("region", { name: "交付记录" });
+    await deliveries.getByText("测试未通过 0 / 1 · 失败 1 · 退出码 1", { exact: true }).waitFor();
+    assert.equal(await deliveries.getByText(/测试通过/).count(), 0);
+    const report = await (await page.request.get(projectAPI(id) + "/report")).text();
+    assert.match(report, /历次运行结果[\s\S]+未通过 · 通过 0\/1，失败 1/);
+    await evidence(page, "failed-delivery-history.png");
   });
 
   await t.test("concurrent run, cancel offline, and replay 2 pages without gaps or duplicates", async (s) => {

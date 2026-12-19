@@ -22,8 +22,14 @@ test("delivery history downloads snapshots and compares only successful versions
   const requested = [];
   let failDiff = true, failDownload = true, failFile = true;
   await page.routeWebSocket(/\/ws\/projects\//, socket => {
+    const tests = {
+      2: { report_valid: true, passed: 1, total: 1, skipped: 0, failed: 0 },
+      4: { report_valid: false, passed: 1, total: 1 },
+      6: { status: "success", reused: true, report_valid: true, passed: 1, total: 2, failed: 0, skipped: 1 },
+      8: { status: "failed", report_valid: true, passed: 0, total: 2, failed: 0, skipped: 2 },
+    };
     const send = (seq, type, commit) => socket.send(JSON.stringify({
-      type, seq, ts: new Date().toISOString(), payload: { delivery: { commit } },
+      type, seq, ts: new Date().toISOString(), payload: { delivery: { commit, tests: tests[seq] } },
     }));
     for (let i = 1; i <= 5; i++) {
       send(i * 2 - 1, "project_started");
@@ -78,6 +84,10 @@ test("delivery history downloads snapshots and compares only successful versions
   await history.getByText("第 5 次运行").waitFor();
   assert.equal(await history.getByRole("button", { name: "对比版本" }).count(), 3);
   assert.deepEqual(requested, []);
+  await history.getByText("沿用上次结果 · 测试通过 1 / 2 · 跳过 1", { exact: true }).waitFor();
+  await history.getByText("测试未通过 0 / 2 · 跳过 2", { exact: true }).waitFor();
+  await history.getByText("测试报告缺失或无效", { exact: true }).waitFor();
+  await history.getByText("通过用例 1 / 1", { exact: true }).waitFor();
   const row = history.getByRole("article").first();
   const click = name => row.getByRole("button", { name }).click();
   await click("对比版本");

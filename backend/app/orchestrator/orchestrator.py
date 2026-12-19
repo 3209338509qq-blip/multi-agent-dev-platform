@@ -88,6 +88,7 @@ class Orchestrator:
         self._task_queue: asyncio.Queue[str] = asyncio.Queue()
         self._pending_results: dict[str, asyncio.Future[AgentResult]] = {}
         self._debug_rounds: dict[str, int] = {}
+        self._retained_roles: set[AgentRole] = set()
         self._debug_task: asyncio.Task[AgentResult] | None = None
 
     async def run(self) -> ProjectStatus:
@@ -110,6 +111,7 @@ class Orchestrator:
                         await self._create_downstream_tasks(pm.id, pm.output_data)
                         tasks = await self._load_tasks()
 
+            self._retained_roles = {t.agent_role for t in tasks if t.status == TaskStatus.SUCCESS}
             self._scheduler.build(tasks)
             if not self._cancel_event.is_set():
                 self._memory.set_project_memory(self._project_id, "status", "running")
@@ -654,14 +656,19 @@ class Orchestrator:
         for role, status, output, error in results:
             if status == TaskStatus.FAILED and error:
                 summary.setdefault("failure", error[:500])
-            if not isinstance(output, dict):
-                continue
             if role == AgentRole.TEST:
-                summary["tests"] = {key: output[key] for key in
-                                    ("passed", "failed", "total", "skipped", "smoke_only", "sandbox", "report_valid")
-                                    if key in output}
+                data = output if isinstance(output, dict) else {}
+                keys = ("passed", "failed", "total", "skipped", "smoke_only", "sandbox",
+                        "report_valid", "phase", "exit_code")
+                summary["tests"] = {
+                    **{key: data[key] for key in keys if key in data},
+                    "status": status.value, "reused": role in self._retained_roles,
+                }
+            elif not isinstance(output, dict):
+                continue
             elif role == AgentRole.REVIEW:
                 summary["verdict"] = output.get("verdict")
+                summary["review_reused"] = role in self._retained_roles
             elif role == AgentRole.GIT and status == TaskStatus.SUCCESS:
                 summary["commit"] = output.get("hash") or output.get("head")
                 summary["files"] = output.get("changed_files")

@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Sequence
+import re
 
 from app.models import Project, Task
 from app.schemas import AgentRunOut
@@ -54,9 +55,49 @@ def _iso_utc(dt: datetime | None) -> str:
     return aware.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
 
+def _test_summary(data: Any) -> str:
+    if not isinstance(data, dict):
+        return "暂无记录"
+    if data.get("status") in ("blocked", "pending"):
+        return "未执行测试"
+    if data.get("status") == "cancelled":
+        return "测试已取消"
+    if data.get("phase") in ("environment", "install"):
+        return "环境创建失败" if data["phase"] == "environment" else "依赖安装失败"
+    if data.get("smoke_only"):
+        return "仅基础检查"
+    if data.get("report_valid") is False:
+        return "测试报告缺失或无效"
+    counts = [data.get(key) for key in ("passed", "failed", "skipped", "total")]
+    if (not data.get("report_valid") or not all(type(n) is int and n >= 0 for n in counts)
+            or sum(counts[:3]) != counts[3]):
+        return "暂无有效统计"
+    passed, failed, skipped, total = counts
+    text = f"通过 {passed}/{total}，失败 {failed}，跳过 {skipped}"
+    if failed or not passed or data.get("status") == "failed" or data.get("exit_code"):
+        text = "未通过 · " + text
+    if type(data.get("exit_code")) is int and data["exit_code"]:
+        text += f" · 退出码 {data['exit_code']}"
+    return ("沿用上次结果 · " if data.get("reused") else "") + text
+
+
+def _history_row(row: Any) -> str:
+    delivery = row.delivery if isinstance(row.delivery, dict) else {}
+    status = STATUS_LABELS.get(row.type.removeprefix("project_"), "未知")
+    test = _test_summary(delivery.get("tests"))
+    verdict = {"APPROVE": "通过", "REQUEST_CHANGES": "要求修改"}.get(str(delivery.get("verdict")), "—")
+    if delivery.get("review_reused") and verdict != "—":
+        verdict = "沿用上次结果 · " + verdict
+    commit = delivery.get("commit")
+    if (row.type != "project_completed" or not isinstance(commit, str)
+            or not re.fullmatch(r"[a-fA-F0-9]{40}(?:[a-fA-F0-9]{24})?", commit)):
+        commit = "—"
+    return f"| {row.id} | {_iso_utc(row.ts)} | {status} | {test} | {verdict} | {commit} |"
+
+
 def build_project_report(
     project: Project, tasks: list[Task], runs: list[AgentRunOut], *,
-    estimated: int, starts: int, loaded_skills: set[str] | None,
+    estimated: int, starts: int, loaded_skills: set[str] | None, history: Sequence[Any],
 ) -> str:
     status_val = project.status.value if hasattr(project.status, "value") else str(project.status)
     status_label = STATUS_LABELS.get(status_val, status_val)
@@ -160,7 +201,7 @@ def build_project_report(
     # Git 交付记录
     git_tasks = [t for t in tasks if (t.agent_role.value if hasattr(t.agent_role, "value") else str(t.agent_role)) == "git"]
     commit_hash = next(
-        (value for t in git_tasks for key in ("hash", "head")
+        (value for t in git_tasks if t.status.value == "success" for key in ("hash", "head")
          if isinstance(value := (t.output_data or {}).get(key), str) and value),
         None,
     )
@@ -170,6 +211,15 @@ def build_project_report(
             "## 六、Git 交付记录",
             "",
             f"- **本地提交哈希**：`{commit_hash}`",
+        ])
+
+    if history:
+        lines.extend([
+            "", "## 历次运行结果", "",
+            "按结束事件排序。历史记录反映运行结束时的结果，后续工作区修改不在验证范围内。", "",
+            "| 事件编号 | 结束时间 | 状态 | 测试 | 审查 | 交付提交 |",
+            "| --- | --- | --- | --- | --- | --- |",
+            *(_history_row(row) for row in history),
         ])
 
     lines.extend([

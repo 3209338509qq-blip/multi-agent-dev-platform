@@ -50,3 +50,5 @@
   .delivery-summary .filter-tab { padding-inline: 6px; flex-grow: 1; min-height: 34px; }
   .delivery-summary .search-input { flex-basis: 100%; font-size: 16px; }
 }
+
+.delivery-facts [data-kind="failed"] { color: var(--crit); }

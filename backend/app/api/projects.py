@@ -276,10 +276,13 @@ async def export_project_report(project_id: str, format: str = "markdown", db: A
     tasks = list(await db.scalars(select(Task).where(Task.project_id == project_id).order_by(Task.created_at)))
     runs = list(await db.scalars(select(AgentRun).where(AgentRun.project_id == project_id).order_by(AgentRun.started_at)))
     # Estimates are cumulative per project run. Count only terminal snapshots.
-    estimates = await db.scalars(select(Event.payload["estimated_tokens"].as_integer()).where(
+    history = (await db.execute(select(
+        Event.id, Event.type, Event.ts, Event.payload["estimated_tokens"].as_integer().label("estimate"),
+        Event.payload["delivery"].label("delivery"),
+    ).where(
         Event.project_id == project_id, Event.type.in_((PROJECT_COMPLETED, PROJECT_FAILED, PROJECT_CANCELLED)),
-    ))
-    estimated = sum(n for n in estimates if type(n) is int and n > 0)
+    ).order_by(Event.id))).all()
+    estimated = sum(row.estimate for row in history if type(row.estimate) is int and row.estimate > 0)
     # Agent attempts include retries and parallel tasks. Count project starts independently.
     starts, latest = (await db.execute(select(func.count(), func.max(Event.id)).where(
         Event.project_id == project_id, Event.type == PROJECT_STARTED,
@@ -296,7 +299,7 @@ async def export_project_report(project_id: str, format: str = "markdown", db: A
                 loaded_skills.update(name for name in ids if isinstance(name, str))
     content = build_project_report(
         project, tasks, await _with_usage(db, project_id, runs), estimated=estimated,
-        starts=starts, loaded_skills=loaded_skills,
+        starts=starts, loaded_skills=loaded_skills, history=history,
     )
     return Response(
         content.encode("utf-8"),
