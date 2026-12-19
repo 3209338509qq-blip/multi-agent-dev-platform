@@ -87,6 +87,7 @@ async def test_export_project_report_markdown_and_errors():
         assert "# 个人记账本 · 交付报告" in body
         assert "支持收入支出记录与月度报表" in body
         assert "120 / 30 / 170" in body
+        assert "最近一次运行加载的技能**：暂无记录" in body
         assert "333 Token" in body and "本地估算" in body
         assert "https://github.com/example/ledger" in body
         assert "通过 8 / 失败 0 / 跳过 0 / 共 8 项" in body
@@ -95,3 +96,42 @@ async def test_export_project_report_markdown_and_errors():
         assert "[低] `app/main.py:12` 可补充文档注释" in body
         assert "abc123def456" in body
         assert "sk-must-never-leak-in-report" not in body
+
+
+@pytest.mark.asyncio
+async def test_report_keeps_run_counts_and_loaded_skills_separate_from_current_configuration():
+    async with db_mod.async_session_factory() as db:
+        db.add(Project(id="counts", name="记录核对", requirement="统计运行", status=ProjectStatus.COMPLETED,
+                       workspace_path="workspace/projects/counts", config={"skill_ids": ["new-selection"]}))
+        await db.flush()
+        db.add(Task(id="task", project_id="counts", agent_role=AgentRole.BACKEND, title="开发"))
+        await db.flush()
+        db.add_all([AgentRun(id=str(i), project_id="counts", task_id="task", agent_role=AgentRole.BACKEND,
+                             status=RunStatus.SUCCESS, duration_ms=39900) for i in range(3)])
+        for event, payload in [
+            ("project_started", {}),
+            ("agent_started", {"skill_ids": ["previous"]}),
+            ("project_failed", {}),
+            ("project_started", {}),
+            ("agent_started", {"skill_ids": ["webapp-testing"]}),
+            ("agent_started", {"skill_ids": ["webapp-testing"]}),
+            ("agent_started", {"role": "debug"}),
+            ("project_completed", {}),
+        ]:
+            db.add(Event(project_id="counts", type=event, payload=payload))
+        await db.commit()
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        url = "/api/projects/counts/report"
+        body = (await client.get(url)).raise_for_status().text
+        assert "| 项目启动次数 | 2 |" in body
+        assert "| Agent 执行次数（含重试） | 3 |" in body
+        assert "2m0s" in body and "1m60s" not in body
+        assert "当前配置的技能**：new-selection" in body
+        assert "最近一次运行加载的技能**：webapp-testing" in body
+        assert "previous" not in body and body.count("webapp-testing") == 1
+        async with db_mod.async_session_factory() as db:
+            db.add(Event(project_id="counts", type="project_started", payload={}))
+            db.add(Event(project_id="counts", type="agent_started", payload={"skill_ids": []}))
+            await db.commit()
+        assert "最近一次运行加载的技能**：无" in (await client.get(url)).text

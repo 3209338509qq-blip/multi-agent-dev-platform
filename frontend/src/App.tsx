@@ -25,7 +25,7 @@ function useHashRoute() {
   }, [dirty]);
   useEffect(() => {
     const handler = (event: HashChangeEvent) => {
-      if (dirty && !window.confirm("离开项目将丢失未保存的文件草稿，确定离开？")) {
+      if (dirty && !window.confirm("离开项目将丢失未保存的文件草稿、项目信息或迭代需求，确定离开？")) {
         window.history.replaceState(null, "", event.oldURL);
         return;
       }

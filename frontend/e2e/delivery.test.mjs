@@ -173,6 +173,82 @@ test("integrated demo with FastAPI, SQLite, Vite and Chromium", { timeout: 90000
     }), 201);
   }
 
+  await t.test("concurrent project edits merge selected fields without losing the latest plan", async s => {
+    const page = await openPage();
+    s.after(() => page.context().close());
+    const other = await openPage();
+    s.after(() => other.context().close());
+    page.setDefaultTimeout(8000);
+    other.setDefaultTimeout(8000);
+    const { id } = await createProject(page, "并行编辑", "验收原始需求");
+    for (const tab of [page, other]) {
+      await tab.goto(projectURL(base, id));
+      await tab.getByRole("button", { name: "编辑项目" }).click();
+      await tab.locator("#edit-skill-acceptance-plan").waitFor();
+    }
+    await page.getByLabel("项目名称", { exact: true }).fill("本地改名");
+    await page.locator("#edit-skill-webapp-testing").check();
+    await page.getByRole("button", { name: "收起编辑" }).click();
+    await page.getByRole("button", { name: "继续编辑草稿" }).click();
+    assert.equal(await page.locator("#edit-project-name").inputValue(), "本地改名");
+    await other.locator("#edit-project-req").fill("验收新版需求");
+    await other.locator("#edit-skill-acceptance-plan").check();
+    await other.getByRole("button", { name: "保存修改" }).click();
+    await other.getByText("项目信息已更新").waitFor();
+    await page.getByRole("button", { name: "保存修改" }).click();
+    const form = page.getByRole("form", { name: "编辑项目信息" });
+    await form.getByText("项目已更新，你的草稿仍保留。").waitFor();
+    assert(await form.getByRole("button", { name: "保存修改" }).isDisabled());
+    assert.equal((await getProject(page, id)).name, "并行编辑");
+    await page.setViewportSize({ width: 375, height: 900 });
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (evidenceDir) await form.screenshot({ path: join(evidenceDir, "project-conflict.png"), animations: "disabled" });
+    await form.getByRole("button", { name: "合并到草稿" }).click();
+    assert.equal(await page.locator("#edit-project-req").inputValue(), "验收新版需求");
+    assert(await page.locator("#edit-skill-acceptance-plan").isChecked());
+    assert(await page.locator("#edit-skill-webapp-testing").isChecked());
+    await form.getByRole("button", { name: "保存修改" }).click();
+    await page.getByText("项目信息已更新").waitFor();
+    const final = await getProject(page, id);
+    assert.equal(final.name, "本地改名");
+    assert.equal(final.requirement, "验收新版需求");
+    assert.deepEqual(final.config.skill_ids, ["acceptance-plan", "webapp-testing"]);
+    assert.deepEqual(final.tasks[0].input_data, { project_name: final.name, requirement: final.requirement });
+    await other.getByRole("button", { name: "运行 Agent" }).click();
+    await other.getByText(/项目信息已变化/).waitFor();
+    assert.equal((await getProject(other, id)).status, "planning");
+  });
+
+  await t.test("deleted skill stays visible and can be removed without blocking renames", async s => {
+    const page = await openPage();
+    s.after(() => page.context().close());
+    page.setDefaultTimeout(8000);
+    const name = "obsolete-skill";
+    await json(await page.request.post("/api/skills", { data: {
+      name, title: "旧技能", description: "测试", roles: ["backend"], instructions: "测试指令",
+    } }), 201);
+    const { id } = await json(await page.request.post("/api/projects", { data: {
+      name: "旧项目", requirement: "验收技能", config: { skill_ids: [name] },
+    } }), 201);
+    await json(await page.request.delete("/api/skills/" + name));
+    await page.goto(projectURL(base, id));
+    await page.getByRole("button", { name: "编辑项目" }).click();
+    await page.getByText(name + " · 不可用").waitFor();
+    await page.locator("#edit-project-name").fill("新名称");
+    await page.getByRole("button", { name: "保存修改" }).click();
+    await page.getByText("项目信息已更新").waitFor();
+    assert.deepEqual((await getProject(page, id)).config.skill_ids, [name]);
+    await page.getByRole("button", { name: "编辑项目" }).click();
+    const removed = page.getByRole("checkbox", { name: /obsolete-skill/ });
+    await removed.uncheck();
+    await removed.check();
+    await removed.uncheck();
+    await page.locator("#edit-skill-webapp-testing").check();
+    await page.getByRole("button", { name: "保存修改" }).click();
+    await page.getByText("项目信息已更新").waitFor();
+    assert.deepEqual((await getProject(page, id)).config.skill_ids, ["webapp-testing"]);
+  });
+
   await t.test("reconnect recovers a failed detail request without new events", async (s) => {
     const page = await openPage();
     s.after(() => page.context().close());
@@ -289,8 +365,17 @@ test("integrated demo with FastAPI, SQLite, Vite and Chromium", { timeout: 90000
     await page.getByText("7/7 已完成", { exact: true }).waitFor();
     const before = await getProject(page, id);
     await page.getByRole("button", { name: "继续迭代" }).click();
-    await page.getByLabel("补充需求或修改意见").fill("保留已有页面并增加筛选");
-    await page.getByRole("button", { name: "提交迭代并运行" }).click();
+    const feedback = page.getByLabel("补充需求或修改意见");
+    await feedback.fill("保留已有页面并增加筛选");
+    await json(await page.request.patch(projectAPI(id), { data: { name: "新版迭代项目" } }));
+    const submit = page.getByRole("button", { name: "提交迭代并运行" });
+    await submit.click();
+    await page.getByText("项目已更新，迭代草稿仍保留。").waitFor();
+    assert(await submit.isDisabled());
+    assert.equal(await feedback.inputValue(), "保留已有页面并增加筛选");
+    assert.equal((await getProject(page, id)).config.iterations, undefined);
+    await page.getByRole("button", { name: "基于最新项目继续" }).click();
+    await submit.click();
     await page.getByText("project_completed", { exact: true }).nth(1).waitFor();
     await page.getByText("7/7 已完成", { exact: true }).waitFor();
     const after = await getProject(page, id);
@@ -390,7 +475,7 @@ test("integrated demo with FastAPI, SQLite, Vite and Chromium", { timeout: 90000
     await page.getByText("project_completed", { exact: true }).waitFor();
     assert.equal((await getProject(page, copyId)).status, "completed");
     await page.getByRole("link", { name: /来源项目/ }).click();
-    await page.getByRole("heading", { name: "断线迭代验收" }).waitFor();
+    await page.getByRole("heading", { name: "新版迭代项目" }).waitFor();
     assert.equal(await readFile(local, "utf8"), "<p>本地手动修改</p>\n");
   });
 

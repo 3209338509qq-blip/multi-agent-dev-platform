@@ -530,6 +530,7 @@ async def test_publish_snapshot_is_private_and_excludes_history(client, monkeypa
         assert (await _run_git(["rev-list", "--count", "HEAD"], cwd))[1].strip() == "1"
         assert (await client.delete(path)).status_code == 409
         assert (await client.post(path + "/iterate", json={"feedback": "change"})).status_code == 409
+        assert (await client.patch(path, json={"skill_ids": ["webapp-testing"]})).status_code == 409
         return 0, "https://github.com/example/demo\n"
 
     monkeypatch.setattr(shutil, "which", lambda _: "gh")
@@ -574,3 +575,57 @@ async def test_provider_total_only_usage_is_consistent_across_views(client, isol
     assert stats["total_prompt_tokens"] == stats["total_completion_tokens"] == 0
     assert (await client.get(path + "/runs")).json()["items"][0]["total_tokens"] == 123
     assert (await client.get(path + "/events")).json()[-1]["payload"]["run_tokens"] == 123
+
+
+async def test_stale_edit_and_run_cannot_replace_or_start_new_plan(client, isolated_project_db):
+    path = await project_path(client)
+    before = (await client.get(path)).json()
+    version = {"expected_updated_at": before["updated_at"]}
+    changes = {"name": "新版", "requirement": "按项目筛选", "skill_ids": ["webapp-testing"]}
+    updated = await client.patch(path, params=version, json=changes)
+    assert updated.status_code == 200
+    assert updated.json()["updated_at"] != before["updated_at"]
+    stale = await client.patch(path, params=version, json={"name": "旧窗口", "requirement": "旧需求", "skill_ids": []})
+    assert stale.status_code == 409
+    assert (await client.post(path + "/run", params=version)).status_code == 409
+    assert (await client.delete(path, params=version)).status_code == 409
+    current = (await client.get(path)).json()
+    assert current["name"] == changes["name"] and current["requirement"] == changes["requirement"]
+    assert current["config"]["skill_ids"] == changes["skill_ids"]
+    assert current["tasks"][0]["input_data"] == {"project_name": "新版", "requirement": "按项目筛选"}
+    assert current["status"] == "planning"
+    assert (await client.get(path + "/runs")).json()["total"] == 0
+    assert (await client.patch(path, params={"expected_updated_at": "invalid"}, json={"name": "x"})).status_code == 422
+
+    pm = PausedPM()
+    isolated_project_db.register(pm)
+    latest = {"expected_updated_at": current["updated_at"]}
+    assert (await client.post(path + "/run", params=latest)).status_code == 200
+    await asyncio.wait_for(pm.started.wait(), timeout=3)
+    assert (await client.post(path + "/cancel")).status_code == 200
+
+
+async def test_stale_iteration_and_publish_do_not_start_work(client, monkeypatch):
+    from app.services import publish
+    from datetime import datetime, timedelta, timezone
+
+    path = await project_path(client)
+    async with database.async_session_factory() as db:
+        project = await db.get(Project, path.split("/")[-1])
+        project.status = ProjectStatus.COMPLETED
+        await db.commit()
+    original = (await client.get(path)).json()
+    # SQLite returns a timezone-naive UTC value. An equivalent offset must match.
+    utc = datetime.fromisoformat(original["updated_at"]).replace(tzinfo=timezone.utc)
+    stamp = utc.astimezone(timezone(timedelta(hours=8))).isoformat()
+    version = {"expected_updated_at": stamp}
+    saved = await client.patch(path, params=version, json={"name": "下一版"})
+    assert saved.status_code == 200
+    monkeypatch.setattr(publish, "publish_snapshot", lambda *_: pytest.fail("unexpected publish"))
+    assert (await client.post(path + "/publish-github", params=version, json={"repo_name": "demo"})).status_code == 409
+    assert (await client.post(path + "/iterate", params=version, json={"feedback": "旧窗口"})).status_code == 409
+    current = (await client.get(path)).json()
+    assert current["status"] == "completed" and current["requirement"] == original["requirement"]
+    assert current["config"] == original["config"]
+    assert current["tasks"] == original["tasks"]
+    assert (await client.delete(path, params={"expected_updated_at": saved.json()["updated_at"]})).status_code == 200

@@ -266,7 +266,7 @@ async def export_project_report(project_id: str, format: str = "markdown", db: A
     from fastapi.responses import Response
     from app.services.report import build_project_report
     from app.models import Event
-    from app.services.event_types import PROJECT_COMPLETED
+    from app.services.event_types import AGENT_STARTED, PROJECT_COMPLETED, PROJECT_STARTED
 
     if format != "markdown":
         raise HTTPException(422, "目前仅支持 format=markdown")
@@ -280,7 +280,24 @@ async def export_project_report(project_id: str, format: str = "markdown", db: A
         Event.project_id == project_id, Event.type.in_((PROJECT_COMPLETED, PROJECT_FAILED, PROJECT_CANCELLED)),
     ))
     estimated = sum(n for n in estimates if type(n) is int and n > 0)
-    content = build_project_report(project, tasks, await _with_usage(db, project_id, runs), estimated=estimated)
+    # Agent attempts include retries and parallel tasks. Count project starts independently.
+    starts, latest = (await db.execute(select(func.count(), func.max(Event.id)).where(
+        Event.project_id == project_id, Event.type == PROJECT_STARTED,
+    ))).one()
+    loaded_skills: set[str] | None = None
+    if latest is not None:
+        selections = await db.scalars(select(Event.payload["skill_ids"]).where(
+            Event.project_id == project_id, Event.id > latest, Event.type == AGENT_STARTED,
+        ))
+        for ids in selections:
+            if isinstance(ids, list):
+                if loaded_skills is None:
+                    loaded_skills = set()
+                loaded_skills.update(name for name in ids if isinstance(name, str))
+    content = build_project_report(
+        project, tasks, await _with_usage(db, project_id, runs), estimated=estimated,
+        starts=starts, loaded_skills=loaded_skills,
+    )
     return Response(
         content.encode("utf-8"),
         media_type="text/markdown; charset=utf-8",
@@ -314,8 +331,19 @@ async def get_project_metrics(project_id: str, db: AsyncSession = Depends(get_db
     )
 
 
-@router.patch("/{project_id}", response_model=ProjectOut)
-async def update_project(project_id: str, body: ProjectUpdate, request: Request):
+def _utc(value: datetime) -> datetime:
+    # SQLite returns naive UTC datetimes, PostgreSQL returns aware ones.
+    return value.astimezone(timezone.utc) if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
+def _check_project_version(project: Project, expected: datetime | None):
+    if expected is not None and _utc(project.updated_at) != _utc(expected):
+        raise HTTPException(409, "项目信息已变化，本次操作未执行。请核对最新信息后重试。")
+
+
+@router.patch("/{project_id}", response_model=ProjectOut, dependencies=[Depends(_exclusive_workspace)])
+async def update_project(project_id: str, body: ProjectUpdate, request: Request,
+                         expected_updated_at: datetime | None = None):
     async with request.app.state.project_run_lock:
         if project_id in request.app.state.project_runs:
             raise HTTPException(409, "项目正在运行中，无法编辑")
@@ -324,6 +352,7 @@ async def update_project(project_id: str, body: ProjectUpdate, request: Request)
             project = await db.get(Project, project_id)
             if not project:
                 raise HTTPException(404, "Project not found")
+            _check_project_version(project, expected_updated_at)
             if project.status in ACTIVE_PROJECT_STATUSES:
                 raise HTTPException(409, "项目正在运行中，无法编辑")
 
@@ -376,7 +405,7 @@ async def update_project(project_id: str, body: ProjectUpdate, request: Request)
 
 
 @router.delete("/{project_id}", dependencies=[Depends(_exclusive_workspace)])
-async def delete_project(project_id: str, request: Request):
+async def delete_project(project_id: str, request: Request, expected_updated_at: datetime | None = None):
     import os
     from sqlalchemy import delete as sa_delete
     from app.models import Event as StoredEvent, TaskDependency
@@ -390,6 +419,7 @@ async def delete_project(project_id: str, request: Request):
             project = await db.get(Project, project_id)
             if not project:
                 raise HTTPException(404, "Project not found")
+            _check_project_version(project, expected_updated_at)
             if project.status in ACTIVE_PROJECT_STATUSES:
                 raise HTTPException(409, "项目正在运行中，请先取消后再删除")
 
@@ -665,7 +695,7 @@ async def preview_stop(project_id: str, db: AsyncSession = Depends(get_db)):
 # ---------- 运行 / 取消 ----------
 
 @router.post("/{project_id}/run", dependencies=[Depends(_exclusive_workspace)])
-async def run_project(project_id: str, request: Request):
+async def run_project(project_id: str, request: Request, expected_updated_at: datetime | None = None):
     """原子领取运行资格，再启动后台任务。"""
     from app.agents.registry import ModelConfigurationError, get_registry
 
@@ -677,16 +707,20 @@ async def run_project(project_id: str, request: Request):
 
         async with database.async_session_factory() as db:
             now = datetime.now(timezone.utc)
+            claim = update(Project).where(
+                Project.id == project_id,
+                Project.status.in_([ProjectStatus.PLANNING, ProjectStatus.FAILED, ProjectStatus.CANCELLED]),
+            )
+            if expected_updated_at is not None:
+                claim = claim.where(Project.updated_at == _utc(expected_updated_at))
             result = await db.execute(
-                update(Project).where(
-                    Project.id == project_id,
-                    Project.status.in_([ProjectStatus.PLANNING, ProjectStatus.FAILED, ProjectStatus.CANCELLED]),
-                ).values(status=ProjectStatus.ARCHITECTING, updated_at=now).returning(Project.id)
+                claim.values(status=ProjectStatus.ARCHITECTING, updated_at=now).returning(Project.id)
             )
             if result.scalar_one_or_none() is None:
                 project = await db.get(Project, project_id)
                 if not project:
                     raise HTTPException(404, "Project not found")
+                _check_project_version(project, expected_updated_at)
                 raise HTTPException(409, f"Project status is {project.status.value}, cannot run")
 
             # 先检查配置，再重置任务。配置错误会回滚原子领取，不会排队或消耗模型额度。
@@ -747,7 +781,8 @@ async def cancel_project(project_id: str, request: Request):
 
 
 @router.post("/{project_id}/iterate", dependencies=[Depends(_exclusive_workspace)])
-async def iterate_project(project_id: str, body: ProjectIterateRequest, request: Request):
+async def iterate_project(project_id: str, body: ProjectIterateRequest, request: Request,
+                          expected_updated_at: datetime | None = None):
     """在已有项目上追加增量迭代需求，保留 PM/架构产物并重跑编码、测试、审查与交付。"""
     from app.agents.registry import ModelConfigurationError, get_registry
 
@@ -766,6 +801,7 @@ async def iterate_project(project_id: str, body: ProjectIterateRequest, request:
             project = await db.get(Project, project_id)
             if not project:
                 raise HTTPException(404, "Project not found")
+            _check_project_version(project, expected_updated_at)
             if project.status not in {ProjectStatus.COMPLETED, ProjectStatus.FAILED, ProjectStatus.CANCELLED}:
                 raise HTTPException(409, f"Project status is {project.status.value}, cannot iterate")
 
@@ -821,6 +857,7 @@ async def iterate_project(project_id: str, body: ProjectIterateRequest, request:
 @router.post("/{project_id}/publish-github", dependencies=[Depends(_exclusive_workspace)])
 async def publish_project_to_github(
     project_id: str, body: GitHubPublishRequest, db: AsyncSession = Depends(get_db),
+    expected_updated_at: datetime | None = None,
 ):
     """通过本机已登录的 GitHub CLI (gh) 将项目成果一键推送到新 GitHub 仓库。"""
     from shutil import which
@@ -829,6 +866,7 @@ async def publish_project_to_github(
     project = await db.get(Project, project_id)
     if not project:
         raise HTTPException(404, "Project not found")
+    _check_project_version(project, expected_updated_at)
     if project.status != ProjectStatus.COMPLETED:
         raise HTTPException(409, "仅允许发布已交付的项目")
     gh = which("gh")

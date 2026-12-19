@@ -1438,6 +1438,7 @@ h2 {
 .event-row p { margin: 4px 0 0; color: var(--crit); white-space: pre-wrap; }
 .resume-events { margin: 0 12px 12px; }
 @media (max-width: 680px) {
+  .topbar { position: relative; }
   .topbar-inner { flex-wrap: wrap; gap: 6px; padding-block: 8px; }
   .topbar-actions { flex-wrap: wrap; min-width: 0; max-width: 100%; }
   .topbar-actions .status-pill-btn { max-width: 46vw; text-overflow: ellipsis; overflow: hidden; }
@@ -1458,3 +1459,22 @@ h2 {
   .work-views { flex-wrap: wrap; border-radius: var(--radius-md); }
   .work-views .filter-tab { padding-inline: 7px; }
 }
+
+.project-conflict {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding: 14px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-md);
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.project-conflict pre {
+  font: inherit;
+  max-height: 12em;
+  white-space: pre-wrap;
+  overflow: auto;
+}
+.project-conflict .button { justify-self: start; }
