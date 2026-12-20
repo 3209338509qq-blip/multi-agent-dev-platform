@@ -39,6 +39,7 @@ from app.orchestrator.task_plan import validate_task_plan
 from app.services.event_bus import EventBus, Event as BusEvent
 from app.services.event_types import *
 from app.services.memory import MemoryService
+from app.services import artifacts
 from app.skills import active_skills
 
 logger = logging.getLogger("madp.orchestrator")
@@ -89,6 +90,8 @@ class Orchestrator:
         self._pending_results: dict[str, asyncio.Future[AgentResult]] = {}
         self._debug_rounds: dict[str, int] = {}
         self._retained_roles: set[AgentRole] = set()
+        self._tested_revision: str | None = None
+        self._retest_reason: str | None = None
         self._debug_task: asyncio.Task[AgentResult] | None = None
 
     async def run(self) -> ProjectStatus:
@@ -111,6 +114,7 @@ class Orchestrator:
                         await self._create_downstream_tasks(pm.id, pm.output_data)
                         tasks = await self._load_tasks()
 
+            tasks = await self._check_retained_tests(tasks)
             self._retained_roles = {t.agent_role for t in tasks if t.status == TaskStatus.SUCCESS}
             self._scheduler.build(tasks)
             if not self._cancel_event.is_set():
@@ -244,6 +248,7 @@ class Orchestrator:
                 task_memory=self._memory.get_task_memory(self._project_id, task.id),
                 config=config,
                 skills=skills,
+                tested_revision=self._tested_revision if role == AgentRole.GIT else None,
             )
 
             stage = {
@@ -321,13 +326,56 @@ class Orchestrator:
 
         return result
 
+    async def _source_revision(self) -> str:
+        return await asyncio.to_thread(
+            artifacts.workspace_revision, self._memory._workspace_root, self._project_id,
+        )
+
+    async def _check_retained_tests(self, tasks: list[Task]) -> list[Task]:
+        test = next((t for t in tasks if t.agent_role == AgentRole.TEST and t.status == TaskStatus.SUCCESS), None)
+        if test is None:
+            return tasks
+        previous = (test.output_data or {}).get("source_revision")
+        if previous and previous == await self._source_revision():
+            self._tested_revision = previous
+            return tasks
+
+        # The coding agents must not regenerate the user's edits. Only invalidate validation and Git.
+        self._retest_reason = "source_changed" if previous else "missing_revision"
+        async with _db_module.async_session_factory() as db:
+            await db.execute(update(Task).where(
+                Task.project_id == self._project_id,
+                Task.agent_role.in_([AgentRole.TEST, AgentRole.REVIEW, AgentRole.GIT]),
+            ).values(status=TaskStatus.PENDING, retry_count=0, started_at=None, finished_at=None,
+                     output_data=None, error=None))
+            await db.commit()
+        return await self._load_tasks()
+
+    async def _run_checked(self, agent: BaseAgent, ctx: AgentContext) -> AgentResult:
+        role = ctx.agent_role
+        if role not in (AgentRole.TEST, AgentRole.REVIEW, AgentRole.GIT):
+            return await agent.run(ctx)
+        expected = self._tested_revision
+        if role == AgentRole.TEST:
+            expected = await self._source_revision()
+        elif expected and await self._source_revision() != expected:
+            return AgentResult(TaskStatus.FAILED, error="测试后源码已变化，请重新运行以复测。", retryable=False)
+
+        result = await agent.run(ctx)
+        if role in (AgentRole.TEST, AgentRole.REVIEW) and expected and await self._source_revision() != expected:
+            return AgentResult(TaskStatus.FAILED, error="验证期间源码已变化，请重新运行以复测。", retryable=False)
+        if role == AgentRole.TEST and result.status == TaskStatus.SUCCESS:
+            self._tested_revision = expected
+            result.output_data = {**(result.output_data or {}), "source_revision": expected}
+        return result
+
     async def _invoke_agent(self, agent: BaseAgent, ctx: AgentContext) -> tuple[AgentResult, RunStatus]:
         """常规执行和自动修复共享同一个运行预算、计时和错误分类。"""
         run_status = RunStatus.FAILED
         try:
             with track_usage(self._budget) as usage:
                 result = await asyncio.wait_for(
-                    agent.run(ctx), timeout=self._settings.agent_timeout_seconds
+                    self._run_checked(agent, ctx), timeout=self._settings.agent_timeout_seconds
                 )
             if result.status == TaskStatus.SUCCESS:
                 if ctx.agent_role == AgentRole.PM and result.output_data and "tasks" in result.output_data:
@@ -647,6 +695,7 @@ class Orchestrator:
         summary = {
             "iteration": len(iterations) if isinstance(iterations, list) else 0,
             "repairs": sum(self._debug_rounds.values()),
+            **({"retest_reason": self._retest_reason} if self._retest_reason else {}),
         }
         results = await db.execute(
             select(Task.agent_role, Task.status, Task.output_data, Task.error).where(

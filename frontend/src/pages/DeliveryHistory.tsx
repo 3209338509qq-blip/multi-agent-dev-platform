@@ -13,6 +13,7 @@ type Evidence = {
     report_valid?: boolean; sandbox?: string; exit_code?: number; phase?: string; status?: string; reused?: boolean;
   };
   review_reused?: boolean;
+  retest_reason?: "source_changed" | "missing_revision";
   verdict?: string;
   commit?: string;
   files?: string[];
@@ -329,6 +330,8 @@ export default function DeliveryHistory({ events, project, ...sync }: WorkspaceS
           {typeof data?.run_tokens === "number" && <span>{data.run_tokens.toLocaleString()} Token
             {typeof data.estimated_tokens === "number" && data.estimated_tokens > 0 && `（含估算 ${data.estimated_tokens.toLocaleString()}）`}</span>}
           {typeof summary?.repairs === "number" && <span>自动修复 {summary.repairs} 轮</span>}
+          {summary?.retest_reason === "source_changed" && <span>源码已变化，旧验证结果已失效</span>}
+          {summary?.retest_reason === "missing_revision" && <span>缺少源码版本，旧验证结果已失效</span>}
           {test && <TestEvidence test={test} />}
           {test?.sandbox === "docker" && <span>Docker</span>}
           {summary?.verdict === "APPROVE" && <span>{summary.review_reused && "沿用上次结果 · "}审查通过</span>}

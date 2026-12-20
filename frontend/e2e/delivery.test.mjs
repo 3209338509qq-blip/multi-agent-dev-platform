@@ -479,6 +479,43 @@ test("integrated demo with FastAPI, SQLite, Vite and Chromium", { timeout: 90000
     assert.equal(await readFile(local, "utf8"), "<p>本地手动修改</p>\n");
   });
 
+  await t.test("reject mismatched Git snapshots and retest manual edits without regenerating", async s => {
+    const page = await openPage();
+    s.after(() => page.context().close());
+    page.setDefaultTimeout(12000);
+    const { id, workspace_path: root } = await createProject(page, "交付一致性", "验收重试前的源码变化");
+    const ignore = join(root, ".gitignore");
+    const defaults = ".agent/\n.env\n.venv/\n__pycache__/\n.pytest_cache/\n";
+    await writeFile(ignore, defaults + "src/backend/说明.txt\n");
+    await page.goto(projectURL(base, id));
+    await page.getByRole("button", { name: "运行 Agent" }).click();
+    await page.getByRole("button", { name: "重新运行" }).waitFor();
+    const failed = await getProject(page, id);
+    assert.match(byRole(failed, "git").error, /源码与测试版本不一致/);
+    assert.equal(byRole(failed, "test").status, "success");
+    await writeFile(ignore, defaults);
+    const source = join(root, "src/backend/说明.txt");
+    await writeFile(source, "手工修订后的内容");
+    await page.getByRole("button", { name: "重新运行" }).click();
+    await page.getByText("project_completed", { exact: true }).waitFor();
+    const events = await history(page, id);
+    const roles = events.filter(e => e.type === "agent_started").map(e => e.payload.role);
+    for (const role of ["pm", "architect", "frontend", "backend"]) assert.equal(roles.filter(r => r === role).length, 1);
+    for (const role of ["test", "review", "git"]) assert.equal(roles.filter(r => r === role).length, 2);
+    const completed = events.find(e => e.type === "project_completed");
+    const file = await page.request.get(projectAPI(id) + "/deliveries/" + completed.seq + "/download", {
+      params: { path: "src/backend/说明.txt" },
+    });
+    assert.equal(await file.text(), "手工修订后的内容");
+    await page.getByRole("button", { name: "交付记录" }).click();
+    const historyView = page.getByRole("region", { name: "交付记录" });
+    await historyView.getByText("源码已变化，旧验证结果已失效").waitFor();
+    assert.equal(await historyView.getByRole("button", { name: "下载此版本 ZIP" }).count(), 1);
+    const report = await (await page.request.get(projectAPI(id) + "/report")).text();
+    assert.match(report, /源码已变化 · 通过 1\/1/);
+    if (evidenceDir) await historyView.screenshot({ path: join(evidenceDir, "retest.png"), animations: "disabled" });
+  });
+
   await t.test("failed generated tests keep diagnostics and block Git", async (s) => {
     const page = await openPage();
     s.after(() => page.context().close());

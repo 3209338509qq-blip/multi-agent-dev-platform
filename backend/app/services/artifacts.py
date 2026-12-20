@@ -81,7 +81,7 @@ def open_file(root, path):
             os.close(fd)
 
 
-def inventory(root):
+def inventory(root, *, source_only=False):
     files = []
     total = 0
 
@@ -90,6 +90,8 @@ def inventory(root):
         if depth > 32:
             raise HTTPException(413, "Artifact tree is too deep")
         for name in sorted(os.listdir(fd)):
+            if source_only and not prefix and name != "src":
+                continue
             if not allowed([name]):
                 continue
             path = prefix + name
@@ -161,3 +163,19 @@ def _contents(root, files):
         if total > MAX_TOTAL_BYTES:
             raise HTTPException(413, "Artifact total limit exceeded")
         yield item["path"], data
+
+
+def source_revision(files: dict[str, bytes]) -> str:
+    """Identify the exact exportable source paths and bytes independent of traversal order."""
+    digest = sha256()
+    for name in sorted(files):
+        if name.startswith("src/"):
+            digest.update(name.encode("utf-8") + b"\0")
+            digest.update(sha256(files[name]).digest())
+    return digest.hexdigest()
+
+
+def workspace_revision(workspace_root, project_id: str) -> str:
+    path = os.path.join(workspace_root, "projects", project_id)
+    with project_root(workspace_root, project_id, path) as root:
+        return source_revision(dict(_contents(root, inventory(root, source_only=True))))
