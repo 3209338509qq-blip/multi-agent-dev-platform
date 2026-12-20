@@ -1,7 +1,9 @@
 """Bundled and user-defined Agent Skills. Project input selects IDs from this catalog."""
 from __future__ import annotations
 
+import os
 import re
+import tempfile
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -139,14 +141,9 @@ def get_skill(name: str) -> AgentSkill | None:
     return next((s for s in catalog() if s.name == name), None)
 
 
-def create_custom_skill(
-    name: str, title: str, description: str, roles: list[str], instructions: str,
-) -> AgentSkill:
-    slug = name.strip().lower()
-    if not SKILL_SLUG_RE.fullmatch(slug):
-        raise ValueError("技能标识仅支持小写字母、数字和连字符（2-49 位，以字母或数字开头）")
-    if slug in SKILL_ROLES:
-        raise ValueError("不能覆盖系统内置技能")
+def _validate_and_render_skill(
+    slug: str, title: str, description: str, roles: list[str], instructions: str,
+) -> tuple[str, str, str, list[str], str, str]:
     clean_title = title.strip()
     clean_desc = description.strip()
     clean_body = instructions.strip()
@@ -160,9 +157,6 @@ def create_custom_skill(
     dedup_roles = list(dict.fromkeys(roles))
     if not dedup_roles or any(r not in valid_role_values for r in dedup_roles):
         raise ValueError("请至少选择一个合法的适用 Agent 角色")
-
-    base = custom_skills_dir()
-    target_dir = base / slug
     frontmatter = yaml.safe_dump(
         {
             "name": slug,
@@ -175,6 +169,23 @@ def create_custom_skill(
     if len(f"{frontmatter}\n".encode()) > MAX_HEADER_BYTES:
         raise ValueError("技能元数据超过 4 KiB，请缩短简介")
     header = f"---\n{frontmatter}\n---\n"
+    return clean_title, clean_desc, clean_body, dedup_roles, header, f"{header}\n{clean_body}\n"
+
+
+def create_custom_skill(
+    name: str, title: str, description: str, roles: list[str], instructions: str,
+) -> AgentSkill:
+    slug = name.strip().lower()
+    if not SKILL_SLUG_RE.fullmatch(slug):
+        raise ValueError("技能标识仅支持小写字母、数字和连字符（2-49 位，以字母或数字开头）")
+    if slug in SKILL_ROLES:
+        raise ValueError("不能覆盖系统内置技能")
+    clean_title, clean_desc, clean_body, dedup_roles, header, content = _validate_and_render_skill(
+        slug, title, description, roles, instructions,
+    )
+
+    base = custom_skills_dir()
+    target_dir = base / slug
     fpath = target_dir / "SKILL.md"
     with _catalog_lock:
         if base.is_symlink():
@@ -185,8 +196,45 @@ def create_custom_skill(
         with TemporaryDirectory(prefix=".staging-", dir=base) as staging:
             staged = Path(staging) / slug
             staged.mkdir()
-            (staged / "SKILL.md").write_text(f"{header}\n{clean_body}\n", encoding="utf-8")
+            (staged / "SKILL.md").write_text(content, encoding="utf-8")
             staged.rename(target_dir)
+    return AgentSkill(
+        slug, clean_title, clean_desc, tuple(AgentRole(role) for role in dedup_roles),
+        "custom", len(header.encode()), fpath, False, clean_body,
+    )
+
+
+def update_custom_skill(
+    name: str, title: str, description: str, roles: list[str], instructions: str,
+) -> AgentSkill:
+    slug = name.strip().lower()
+    if slug in SKILL_ROLES:
+        raise PermissionError("系统内置技能不可修改")
+    if not SKILL_SLUG_RE.fullmatch(slug):
+        raise FileNotFoundError("技能不存在")
+    clean_title, clean_desc, clean_body, dedup_roles, header, content = _validate_and_render_skill(
+        slug, title, description, roles, instructions,
+    )
+
+    base = custom_skills_dir()
+    target_dir = base / slug
+    fpath = target_dir / "SKILL.md"
+    with _catalog_lock:
+        if base.is_symlink() or not base.is_dir() or target_dir.is_symlink() or not target_dir.is_dir():
+            raise FileNotFoundError("技能不存在")
+        if fpath.is_symlink() or not fpath.is_file():
+            raise FileNotFoundError("技能不存在")
+        fd, tmp_name = tempfile.mkstemp(prefix=".skill-", suffix=".tmp", dir=str(target_dir))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as tmp_file:
+                tmp_file.write(content)
+            os.replace(tmp_name, fpath)
+        except BaseException:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
     return AgentSkill(
         slug, clean_title, clean_desc, tuple(AgentRole(role) for role in dedup_roles),
         "custom", len(header.encode()), fpath, False, clean_body,

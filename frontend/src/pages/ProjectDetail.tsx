@@ -3,6 +3,7 @@ import DeliveryHistory from "./DeliveryHistory";
 import RunHistory from "./RunHistory";
 import QualityPanel from "./QualityPanel";
 import ProjectArtifacts from "./ProjectArtifacts";
+import TaskDag from "../components/TaskDag";
 import { useEffect, useState, useCallback, useRef } from "react";
 import {
   getProject, runProject, cancelProject, connectWS, getProjectMetrics,
@@ -489,21 +490,13 @@ export default function ProjectDetail({ projectId, onBack, dirty, onDirtyChange 
             <div className="progress-fill" style={{ width: `${percent}%` }} />
           </div>
           {tasks.length > 1 && (
-            <div className="pipeline-strip" aria-label="Agent 流水线阶段">
-              {tasks.map(t => {
-                const role = ROLES[t.agent_role] ?? { name: t.agent_role, code: "··" };
-                return (
-                  <button key={t.id} className="pipeline-step" data-status={t.status}
-                    aria-pressed={selectedId === t.id} onClick={() => setSelectedId(selectedId === t.id ? "" : t.id)}>
-                    <span className="pipeline-step-dot" aria-hidden="true" />
-                    <span className="pipeline-step-copy">
-                      <strong>{role.code} · {role.name}</strong>
-                      <small>{TASK_STATUS[t.status] ?? t.status}</small>
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
+            <TaskDag
+              tasks={tasks}
+              selectedId={selectedId}
+              onSelect={setSelectedId}
+              roles={ROLES}
+              taskStatus={TASK_STATUS}
+            />
           )}
           <ul className="task-list">
             {tasks.map(t => {

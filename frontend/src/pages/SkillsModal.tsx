@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  listSkills, getSkillDetail, createSkill, deleteSkill,
+  listSkills, getSkillDetail, createSkill, updateSkill, deleteSkill,
   type AgentSkill, type AgentSkillDetail,
 } from "../api";
 
@@ -24,7 +24,8 @@ export default function SkillsModal({ onClose }: { onClose: () => void }) {
   const listRequest = useRef(0);
   const [inspecting, setInspecting] = useState(false);
 
-  // 新建表单状态
+  // 新建/编辑表单状态
+  const [editingName, setEditingName] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
@@ -71,25 +72,51 @@ export default function SkillsModal({ onClose }: { onClose: () => void }) {
     }
   }
 
-  async function handleCreate(e: React.FormEvent) {
+  function startEdit(skill: AgentSkillDetail) {
+    setEditingName(skill.name);
+    setName(skill.name);
+    setTitle(skill.title);
+    setDescription(skill.description);
+    setRoles([...skill.roles]);
+    setInstructions(skill.instructions);
+    setError("");
+    setNotice("");
+    setShowCreate(true);
+  }
+
+  async function handleSave(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
     setError("");
     setNotice("");
     try {
-      const created = await createSkill({
-        name: name.trim().toLowerCase(),
+      const payload = {
         title: title.trim(),
         description: description.trim(),
         roles,
         instructions: instructions.trim(),
-      });
-      setName(""); setTitle(""); setDescription(""); setInstructions("");
-      setShowCreate(false);
-      setSelected(created);
-      window.dispatchEvent(new Event("madp:skills-changed"));
-      setNotice(`自定义技能「${created.title}」已创建，新建项目时可直接勾选使用`);
-      await load();
+      };
+      if (editingName !== null) {
+        const updated = await updateSkill(editingName, payload);
+        setEditingName(null);
+        setName(""); setTitle(""); setDescription(""); setInstructions("");
+        setShowCreate(false);
+        setSelected(updated);
+        window.dispatchEvent(new Event("madp:skills-changed"));
+        setNotice(`自定义技能「${updated.title}」已更新`);
+        await load();
+      } else {
+        const created = await createSkill({
+          name: name.trim().toLowerCase(),
+          ...payload,
+        });
+        setName(""); setTitle(""); setDescription(""); setInstructions("");
+        setShowCreate(false);
+        setSelected(created);
+        window.dispatchEvent(new Event("madp:skills-changed"));
+        setNotice(`自定义技能「${created.title}」已创建，新建项目时可直接勾选使用`);
+        await load();
+      }
     } catch (err) {
       setError(String(err));
     } finally {
@@ -130,7 +157,15 @@ export default function SkillsModal({ onClose }: { onClose: () => void }) {
             <button type="button" disabled={busy || loading} onClick={() => {
               ++detailRequest.current;
               setInspecting(false);
-              setShowCreate(v => !v);
+              if (showCreate) {
+                setShowCreate(false);
+                setEditingName(null);
+              } else {
+                setEditingName(null);
+                setName(""); setTitle(""); setDescription("");
+                setRoles(["backend", "frontend"]); setInstructions("");
+                setShowCreate(true);
+              }
               setError("");
               setNotice("");
             }} className="button compact primary">
@@ -145,11 +180,11 @@ export default function SkillsModal({ onClose }: { onClose: () => void }) {
           {notice && <p role="status" className="success-note">{notice}</p>}
 
           {showCreate ? (
-            <form className="page-stack" onSubmit={handleCreate}>
+            <form className="page-stack" onSubmit={handleSave}>
               <div className="modal-grid-2">
                 <div>
                   <label htmlFor="sk-name">技能标识（Slug，如 api-envelope）</label>
-                  <input id="sk-name" disabled={busy} maxLength={49} value={name} onChange={e => setName(e.target.value.toLowerCase())} pattern="[a-z0-9][a-z0-9\-]{1,48}" placeholder="api-envelope" required />
+                  <input id="sk-name" disabled={busy || editingName !== null} maxLength={49} value={name} onChange={e => setName(e.target.value.toLowerCase())} pattern="[a-z0-9][a-z0-9\-]{1,48}" placeholder="api-envelope" required />
                 </div>
                 <div>
                   <label htmlFor="sk-title">显示名称</label>
@@ -187,9 +222,11 @@ export default function SkillsModal({ onClose }: { onClose: () => void }) {
               </small>
               <div className="actions">
                 <button type="submit" disabled={busy || roles.length === 0 || !instructionBytes || instructionBytes > 16384} className="button primary">
-                  {busy ? "创建中..." : "保存自定义技能"}
+                  {editingName !== null
+                    ? (busy ? "保存中..." : "保存技能修改")
+                    : (busy ? "创建中..." : "保存自定义技能")}
                 </button>
-                <button type="button" disabled={busy} onClick={() => setShowCreate(false)} className="button">取消</button>
+                <button type="button" disabled={busy} onClick={() => { setShowCreate(false); setEditingName(null); }} className="button">取消</button>
               </div>
             </form>
           ) : loading ? (
@@ -220,7 +257,14 @@ export default function SkillsModal({ onClose }: { onClose: () => void }) {
                   <>
                     <div className="preview-bar">
                       <strong>{selected.title}</strong>
-                      <span className="subtle mono">{selected.roles.join(" · ")}</span>
+                      <div className="actions">
+                        <span className="subtle mono">{selected.roles.join(" · ")}</span>
+                        {selected.builtin === false && (
+                          <button type="button" disabled={busy} onClick={() => startEdit(selected)} className="button compact ghost">
+                            编辑技能
+                          </button>
+                        )}
+                      </div>
                     </div>
                     <p className="subtle">{selected.description}</p>
                     <pre>{selected.instructions}</pre>

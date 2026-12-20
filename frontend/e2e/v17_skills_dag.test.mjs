@@ -1,0 +1,154 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { createServer as createTCPServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { chromium } from "playwright";
+import { createServer as createViteServer } from "vite";
+
+const backendDir = fileURLToPath(new URL("../../backend/", import.meta.url));
+const frontendDir = fileURLToPath(new URL("../", import.meta.url));
+const python = resolve(process.env.MADP_E2E_PYTHON || join(backendDir, ".venv/bin/python"));
+
+async function availablePort() {
+  const probe = createTCPServer();
+  await new Promise((done, fail) => {
+    probe.once("error", fail);
+    probe.listen(0, "127.0.0.1", done);
+  });
+  const { port } = probe.address();
+  await new Promise((done) => probe.close(done));
+  return port;
+}
+
+async function until(description, check, timeout = 15000) {
+  const stop = Date.now() + timeout;
+  while (Date.now() < stop) {
+    const value = await check();
+    if (value) return value;
+    await delay(50);
+  }
+  assert.fail("Timed out waiting for " + description);
+}
+
+test("v1.7.0: edit custom skill and inspect layered parallel DAG relations", { timeout: 90000 }, async (t) => {
+  const state = await mkdtemp(join(tmpdir(), "madp-v17-"));
+  const backendPort = await availablePort();
+  const vitePort = await availablePort();
+  const backendURL = "http://127.0.0.1:" + backendPort;
+  const pageErrors = [];
+  const log = [];
+
+  const backend = spawn(python, ["tests/browser_fixture.py"], {
+    cwd: backendDir,
+    env: {
+      ...process.env,
+      DATABASE_URL: "sqlite+aiosqlite:///" + join(state, "data/platform.db"),
+      WORKSPACE_ROOT: join(state, "workspace"),
+      TASK_MAX_RETRIES: "0",
+      LLM_API_KEY: "",
+      MADP_E2E_STATE: state,
+      MADP_E2E_BACKEND_PORT: String(backendPort),
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  backend.stdout.on("data", d => log.push(d.toString()));
+  backend.stderr.on("data", d => log.push(d.toString()));
+
+  let vite;
+  let browser;
+  t.after(async () => {
+    try {
+      await browser?.close();
+      await vite?.close();
+      if (backend.exitCode === null && backend.signalCode === null) {
+        const exited = once(backend, "exit");
+        backend.kill("SIGTERM");
+        await exited;
+      }
+      assert.deepEqual(pageErrors, []);
+    } finally {
+      await rm(state, { recursive: true, force: true });
+    }
+  });
+
+  await until("backend health", async () => {
+    if (backend.exitCode !== null) throw new Error(log.join(""));
+    return fetch(backendURL + "/health").then(r => r.ok, () => false);
+  });
+
+  vite = await createViteServer({
+    root: frontendDir,
+    server: {
+      host: "127.0.0.1",
+      port: vitePort,
+      strictPort: true,
+      proxy: { "/api": { target: backendURL }, "/ws": { target: backendURL } },
+    },
+  });
+  await vite.listen();
+  const base = "http://127.0.0.1:" + vitePort;
+
+  browser = await chromium.launch();
+  const context = await browser.newContext({ baseURL: base });
+  const page = await context.newPage();
+  page.setDefaultTimeout(10000);
+  page.on("pageerror", err => pageErrors.push(err.message));
+
+  await page.goto(base);
+
+  // 1. Custom Skill create -> inspect -> edit -> delete
+  await page.getByRole("button", { name: "技能管理" }).click();
+  await page.getByRole("button", { name: /新建技能/ }).click();
+  await page.locator("#sk-name").fill("v17-style");
+  await page.locator("#sk-title").fill("初始技能名称");
+  await page.locator("#sk-desc").fill("初始技能说明");
+  await page.locator("#sk-body").fill("初始指令内容 v1");
+  await page.getByRole("button", { name: "保存自定义技能" }).click();
+  await page.getByText(/已创建/).waitFor();
+  await page.locator(".skill-preview").getByText("初始指令内容 v1").waitFor();
+
+  await page.getByRole("button", { name: "编辑技能" }).click();
+  assert.equal(await page.locator("#sk-name").isDisabled(), true);
+  await page.locator("#sk-title").fill("已更新技能名称");
+  await page.locator("#sk-body").fill("更新后指令内容 v2");
+  await page.getByRole("button", { name: "保存技能修改" }).click();
+  await page.getByRole("status").getByText(/已更新/).waitFor();
+  await page.locator(".skill-preview").getByText("已更新技能名称").waitFor();
+  await page.locator(".skill-preview").getByText("更新后指令内容 v2").waitFor();
+
+  const skillRow = page.locator(".skill-item").filter({ hasText: "v17-style" });
+  page.once("dialog", dialog => dialog.accept());
+  await skillRow.getByRole("button", { name: "删除" }).click();
+  await page.getByText(/已删除自定义技能 v17-style/).waitFor();
+  await page.getByRole("button", { name: "关闭技能管理" }).click();
+
+  // 2. Layered parallel DAG visualizer
+  await page.getByRole("button", { name: /新建项目/ }).click();
+  await page.getByPlaceholder("项目名称").fill("DAG 并行拓扑验收");
+  await page.getByPlaceholder("描述你的软件需求...").fill("验收分层并行 DAG 视图与上下游高亮");
+  await page.getByRole("button", { name: "创建项目", exact: true }).click();
+  await page.getByRole("button", { name: "运行 Agent" }).click();
+  await page.getByText("7/7 已完成", { exact: true }).waitFor();
+
+  const dag = page.locator(".dag-flow");
+  const parallelLayer = dag.locator('[data-parallel="true"]');
+  await parallelLayer.waitFor();
+  const parallelIndex = await parallelLayer.getAttribute("data-dag-layer");
+  assert.ok(parallelIndex !== null);
+  const beBtn = parallelLayer.getByRole("button", { name: /BE · 后端开发/ });
+  const feBtn = parallelLayer.getByRole("button", { name: /FE · 前端开发/ });
+  await beBtn.waitFor();
+  await feBtn.waitFor();
+
+  await dag.getByRole("button", { name: /QA · 自动测试/ }).click();
+  assert.equal(await beBtn.getAttribute("data-relation"), "upstream");
+  assert.equal(await feBtn.getAttribute("data-relation"), "upstream");
+  const crBtn = dag.getByRole("button", { name: /CR · 代码审查/ });
+  assert.equal(await crBtn.getAttribute("data-relation"), "downstream");
+});

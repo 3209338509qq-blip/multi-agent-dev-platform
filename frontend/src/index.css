@@ -802,7 +802,50 @@ h2 {
   background: var(--glass-surface-strong);
 }
 
-/* 流水线阶段条 */
+/* 流水线阶段条与分层并行 DAG */
+.dag-flow {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  padding: 14px 16px;
+  overflow-x: auto;
+  background: var(--glass-recessed);
+  border-bottom: 1px solid var(--line);
+}
+.dag-layer {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 6px;
+  min-width: 118px;
+  flex: 1 0 auto;
+}
+.dag-layer[data-parallel="true"] {
+  padding: 6px;
+  border-radius: var(--radius-sm);
+  border: 1px dashed var(--accent-border);
+  background: var(--accent-soft);
+}
+.dag-parallel-tag {
+  align-self: flex-start;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--accent);
+  background: var(--glass-surface-strong);
+  border: 1px solid var(--accent-border);
+  white-space: nowrap;
+}
+.dag-connector {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--muted);
+  user-select: none;
+}
 .pipeline-strip {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(128px, 100%), 1fr));
@@ -1392,6 +1435,14 @@ h2 {
 .pipeline-step:is(:hover, [aria-pressed="true"]) {
   border-color: var(--accent);
   background: var(--accent-soft);
+}
+.pipeline-step[data-relation="upstream"] {
+  border-color: var(--warn-border, var(--warn));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warn) 35%, transparent);
+}
+.pipeline-step[data-relation="downstream"] {
+  border-color: var(--good-border);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--good) 35%, transparent);
 }
 .task-open {
   background: transparent;

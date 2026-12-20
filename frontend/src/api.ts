@@ -58,6 +58,16 @@ export function createSkill(data: {
   });
 }
 
+export function updateSkill(name: string, data: {
+  title: string; description: string; roles: string[]; instructions: string;
+}): Promise<AgentSkillDetail> {
+  return request("/skills/" + encodeURIComponent(name), {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(data),
+  });
+}
+
 export function deleteSkill(name: string): Promise<{ status: string; name: string }> {
   return request("/skills/" + encodeURIComponent(name), { method: "DELETE" });
 }
