@@ -56,6 +56,10 @@ class BaseAgent(abc.ABC):
         sections = [f"## 技能 {skill.name}\n{skill.instructions}" for skill in ctx.skills]
         return ChatMessage(role="system", content="\n\n".join([prompt, *sections]))
 
+    async def can_reuse_result(self, previous: dict[str, Any]) -> bool:
+        """Agents with environment-sensitive results override this check."""
+        return True
+
     async def preflight(self) -> None:
         """Check prerequisites without making model calls before starting the plan."""
 

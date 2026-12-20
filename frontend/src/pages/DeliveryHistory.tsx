@@ -10,10 +10,10 @@ type Evidence = {
   failure?: string;
   tests?: {
     passed?: number; failed?: number; skipped?: number; total?: number; smoke_only?: boolean;
-    report_valid?: boolean; sandbox?: string; exit_code?: number; phase?: string; status?: string; reused?: boolean;
+    report_valid?: boolean; sandbox?: string; exit_code?: number; phase?: string; status?: string; reused?: boolean; image_id?: string;
   };
   review_reused?: boolean;
-  retest_reason?: "source_changed" | "missing_revision";
+  retest_reason?: "source_changed" | "missing_revision" | "environment_changed";
   verdict?: string;
   commit?: string;
   files?: string[];
@@ -332,8 +332,12 @@ export default function DeliveryHistory({ events, project, ...sync }: WorkspaceS
           {typeof summary?.repairs === "number" && <span>自动修复 {summary.repairs} 轮</span>}
           {summary?.retest_reason === "source_changed" && <span>源码已变化，旧验证结果已失效</span>}
           {summary?.retest_reason === "missing_revision" && <span>缺少源码版本，旧验证结果已失效</span>}
+          {summary?.retest_reason === "environment_changed" && <span>测试环境已变化或无法确认，旧验证结果已失效</span>}
           {test && <TestEvidence test={test} />}
-          {test?.sandbox === "docker" && <span>Docker</span>}
+          {test?.sandbox === "docker" && <span title={test.image_id}>Docker
+            {test.image_id && /^sha256:[0-9a-f]{64}$/.test(test.image_id) && " · " + test.image_id.slice(7, 19)}
+          </span>}
+          {test?.sandbox === "local" && <span>本地 Python</span>}
           {summary?.verdict === "APPROVE" && <span>{summary.review_reused && "沿用上次结果 · "}审查通过</span>}
           {summary?.verdict === "REQUEST_CHANGES" && <span>审查要求修改</span>}
           {version && <code title={version.commit}>Git {version.commit.slice(0, 10)}</code>}

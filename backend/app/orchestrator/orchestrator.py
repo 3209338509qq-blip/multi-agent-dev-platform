@@ -337,11 +337,15 @@ class Orchestrator:
             return tasks
         previous = (test.output_data or {}).get("source_revision")
         if previous and previous == await self._source_revision():
-            self._tested_revision = previous
-            return tasks
+            tester = self._registry.get(AgentRole.TEST)
+            if tester and await tester.can_reuse_result(test.output_data):
+                self._tested_revision = previous
+                return tasks
+            self._retest_reason = "environment_changed"
+        else:
+            self._retest_reason = "source_changed" if previous else "missing_revision"
 
         # The coding agents must not regenerate the user's edits. Only invalidate validation and Git.
-        self._retest_reason = "source_changed" if previous else "missing_revision"
         async with _db_module.async_session_factory() as db:
             await db.execute(update(Task).where(
                 Task.project_id == self._project_id,
@@ -708,7 +712,7 @@ class Orchestrator:
             if role == AgentRole.TEST:
                 data = output if isinstance(output, dict) else {}
                 keys = ("passed", "failed", "total", "skipped", "smoke_only", "sandbox",
-                        "report_valid", "phase", "exit_code")
+                        "report_valid", "phase", "exit_code", "image_id")
                 summary["tests"] = {
                     **{key: data[key] for key in keys if key in data},
                     "status": status.value, "reused": role in self._retained_roles,

@@ -10,6 +10,9 @@ from app.agents import test_agent as runner
 from app.models import AgentRole, TaskStatus
 
 
+IMAGE = "sha256:" + "a" * 64
+
+
 @pytest.fixture
 def ctx(tmp_path):
     tests = tmp_path / "src/backend/tests"
@@ -53,6 +56,8 @@ async def test_registry_uses_configured_sandbox(ctx, monkeypatch):
 
     async def command(args, cwd, **kwargs):
         calls.append(args)
+        if args[1] == "image":
+            return 0, IMAGE + "\n"
         report = next(v.removesuffix(":/out:rw") for v in args if v.endswith(":/out:rw"))
         assert Path(report).parent == ctx.workspace_path.resolve()
         assert Path(report).name.startswith(".madp-pytest-")
@@ -63,10 +68,12 @@ async def test_registry_uses_configured_sandbox(ctx, monkeypatch):
     result = await create_default_registry().get(AgentRole.TEST).run(ctx)
     assert result.status == TaskStatus.SUCCESS
     assert result.output_data["sandbox"] == "docker" and result.output_data["passed"] == 1
-    (cmd,) = calls
+    inspect, cmd = calls
+    assert inspect[-1] == "madp-test:local"
+    assert result.output_data["image_id"] == IMAGE and "madp-test:local" not in cmd
     assert cmd[:2] == ["/bin/docker", "run"]
     assert cmd[cmd.index("--network") + 1] == "none"
-    assert {"--pull=never", "--read-only", "madp-test:local", "--cap-drop=ALL"} <= set(cmd)
+    assert {"--pull=never", "--read-only", IMAGE, "--cap-drop=ALL"} <= set(cmd)
 
 
 async def test_timeout_cleans_only_own_container(ctx, monkeypatch):
@@ -74,6 +81,8 @@ async def test_timeout_cleans_only_own_container(ctx, monkeypatch):
     calls = []
 
     async def command(args, cwd, **kwargs):
+        if args[1] == "image":
+            return 0, IMAGE
         calls.append(args)
         if args[1] == "run":
             raise asyncio.TimeoutError
@@ -95,6 +104,9 @@ async def test_real_docker_pytest(ctx, monkeypatch):
     result = await agent.run(ctx)
     assert result.status == TaskStatus.SUCCESS, result
     assert result.output_data["passed"] == 1
+    assert result.output_data["image_id"].startswith("sha256:")
+    assert await agent.can_reuse_result(result.output_data)
+    assert not await agent.can_reuse_result({**result.output_data, "image_id": IMAGE})
     assert not (ctx.workspace_path / "src/backend/example.db").exists()
 
     # A real assertion failure should reach Debug, not look like a broken container.
@@ -112,3 +124,46 @@ async def test_real_docker_pytest(ctx, monkeypatch):
     smoke = await agent.run(ctx)
     assert smoke.status == TaskStatus.FAILED and not smoke.retryable, smoke
     assert smoke.output_data["smoke_only"] and smoke.output_data["passed"] == 2, smoke
+
+
+async def test_reuse_tracks_image_not_tag_and_rejects_unavailable_docker(ctx, monkeypatch):
+    agent = runner.TestAgent(sandbox_backend="docker")
+    monkeypatch.setattr(runner, "which", lambda _: "/bin/docker")
+    output = IMAGE
+
+    async def inspect(args, cwd, **kwargs):
+        assert args[1:3] == ["image", "inspect"]
+        return 0, output
+
+    monkeypatch.setattr(runner, "_run_command", inspect)
+    previous = {"sandbox": "docker", "image_id": IMAGE}
+    assert await agent.can_reuse_result(previous)
+    assert not await agent.can_reuse_result({"sandbox": "docker"})
+    output = "sha256:" + "b" * 64
+    assert not await agent.can_reuse_result(previous)
+    output = "invalid image id"
+    assert not await agent.can_reuse_result(previous)
+    result = await agent.run(ctx)
+    assert result.status == TaskStatus.FAILED and not result.retryable
+    assert result.output_data["phase"] == "environment"
+
+
+async def test_local_reuse_tracks_interpreter_and_uv_without_exposing_paths(tmp_path, monkeypatch):
+    python = tmp_path / "python"
+    uv = tmp_path / "uv"
+    python.write_bytes(b"python")
+    uv.write_bytes(b"uv")
+    monkeypatch.setattr(runner, "which", lambda name: str(tmp_path / name))
+    agent = runner.TestAgent(python="python")
+    revision = agent._local_revision()
+    previous = {"sandbox": "local", "runtime_revision": revision}
+    assert len(revision) == 64 and str(tmp_path) not in revision
+    assert await agent.can_reuse_result(previous)
+    assert not await agent.can_reuse_result({"sandbox": "local"})
+    assert not await agent.can_reuse_result({**previous, "sandbox": "docker"})
+    assert not await runner.TestAgent(python="3.12").can_reuse_result(previous)
+    uv.write_bytes(b"updated uv")
+    assert not await agent.can_reuse_result(previous)
+    previous["runtime_revision"] = agent._local_revision()
+    python.write_bytes(b"updated python")
+    assert not await agent.can_reuse_result(previous)
