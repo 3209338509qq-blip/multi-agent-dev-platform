@@ -16,6 +16,7 @@ import tempfile
 import xml.etree.ElementTree as ET
 
 from app.agents import AgentContext, AgentResult, BaseAgent
+from app.agents.pytest_paths import shadows_pytest
 from app.models import AgentRole, TaskStatus
 from app.sandbox import DOCKER_TEST_IMAGE, build_docker_pytest_command
 
@@ -140,6 +141,10 @@ class TestAgent(BaseAgent):
                 return self._environment_error("测试目录不允许使用符号链接")
             if not backend_dir.is_dir():
                 return AgentResult(status=TaskStatus.FAILED, error="后端代码目录不存在")
+            # Both runners start Python from this directory, ahead of site-packages.
+            for entry in backend_dir.iterdir():
+                if shadows_pytest(entry.name):
+                    return self._environment_error(f"后端顶层名称 {entry.name} 与测试运行环境冲突，请先重命名")
 
             tests_dir = backend_dir / "tests"
             old_smoke = tests_dir / "test_smoke.py"

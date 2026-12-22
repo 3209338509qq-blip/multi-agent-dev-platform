@@ -9,6 +9,7 @@ from pathlib import Path
 
 from app.agents import AgentContext, AgentResult, BaseAgent
 from app.agents.generated_files import SourceConflict, write_generated_files
+from app.agents.pytest_paths import shadows_pytest
 from app.llm import ChatMessage, LLMProvider
 from app.models import AgentRole, TaskStatus
 from app.services.workspace_files import read_sources
@@ -31,6 +32,7 @@ DEBUG_SYSTEM_PROMPT = """你是一个资深调试工程师（Debug Agent）。�
 - 只输出相对于 src/backend 的安全相对路径（如 app/main.py、requirements.txt），禁止修改测试、测试配置或跳过断言
 - 输出修复后的完整文件内容（不是 diff）
 - 如果是依赖缺失，在 requirements.txt 中补充
+- 只允许修改已提供的实现源码、补充根目录 requirements.txt，或在已有的 Python 应用包内新增模块。禁止新增顶层模块、包或修改测试运行环境
 """
 
 
@@ -43,11 +45,18 @@ def _validate_fixes(fixes: object, sources: dict[str, str]) -> None:
             raise ValueError("无效的修复条目")
         name = fix["path"]
         path = Path(name.casefold())
-        if (any(p.startswith(".") or p in {"tests", "test"} for p in path.parts)
+        if (not name or "\\" in name or "\x00" in name or shadows_pytest(name.split("/")[0])
+                or any(not p or p.startswith(".") or p in {"tests", "test"} for p in name.casefold().split("/"))
                 or path.name.startswith("test_") or path.name.endswith("_test.py")
                 or path.name in {"conftest.py", "pytest.py", "sitecustomize.py", "usercustomize.py"}
                 or (path.suffix != ".py" and name != "requirements.txt")):
             raise ValueError("自动修复仅允许修改实现代码和依赖清单，不能修改测试")
+        if name not in sources and name != "requirements.txt":
+            # Only packages visible in the original context can gain a module.
+            # A proposed __init__.py in the same batch does not establish a package.
+            parent = Path(name).parent
+            if parent == Path(".") or (parent / "__init__.py").as_posix() not in sources:
+                raise SourceConflict(Path(name), reason="自动修复只能在已知的应用包内新增 Python 模块")
         if fix.get("content") != sources.get(name):
             changed = True
     if not changed:
