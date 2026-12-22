@@ -15,7 +15,7 @@ from app.services import deliveries
 
 logger = logging.getLogger("madp.agents.git")
 GIT_TIMEOUT_SECONDS = 30
-DEFAULT_GITIGNORE = ".agent/\n.env\n.env.*\n*.key\n*.pem\n__pycache__/\n.venv/\nvenv/\nnode_modules/\n*.db*\n*.sqlite*\n*.log\n*.p12\n*.pfx\n"
+DEFAULT_GITIGNORE = ".agent/\n.env\n.env.*\n*.key\n*.pem\n__pycache__/\n.pytest_cache/\n.venv/\nvenv/\nnode_modules/\n*.db*\n*.sqlite*\n*.log\n*.p12\n*.pfx\n"
 
 
 def automated_commit_args(message: str) -> list[str]:

@@ -236,7 +236,7 @@ class TestAgent(BaseAgent):
                     phase = "执行项目测试"
                     code, output = await _run_command(
                         [python_cmd, "-m", "pytest", str(target), *ignore, "-v", "--tb=short",
-                         f"--junitxml={report_path}"], backend_dir, env=env,
+                         "-p", "no:cacheprovider", f"--junitxml={report_path}"], backend_dir, env=env,
                     )
                 else:
                     return self._environment_error("未知的测试沙箱配置")
