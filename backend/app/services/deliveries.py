@@ -22,6 +22,7 @@ OID = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 MAX_TREE = 2 * 1024 * 1024
 PATCH_LIMIT = 64 * 1024
 PATCH_BUDGET = 512 * 1024
+Blob = tuple[bytes, int]
 
 
 async def delivery_commit(db: AsyncSession, project_id: str, seq: int | None) -> str | None:
@@ -34,10 +35,12 @@ async def delivery_commit(db: AsyncSession, project_id: str, seq: int | None) ->
     event = await db.scalar(query.order_by(Event.id.desc()).limit(1))
     if not event and seq is not None:
         raise HTTPException(404, "未找到该项目的成功交付记录")
-    payload = event.payload if event else None
-    evidence = (payload or {}).get("delivery")
-    if seq is None and evidence is None:
+    payload = event.payload if event and event.payload is not None else {}
+    if not isinstance(payload, dict):
+        raise HTTPException(409, "无法读取交付记录")
+    if seq is None and "delivery" not in payload:
         return None  # Pre-versioning projects can still publish their workspace.
+    evidence = payload.get("delivery")
     commit = evidence.get("commit") if isinstance(evidence, dict) else None
     if not isinstance(commit, str) or not OID.fullmatch(commit):
         raise HTTPException(409, "该次交付未记录有效的 Git 提交")
@@ -87,7 +90,7 @@ async def _git(repo: Path, *args: str, limit: int, data: bytes = b"") -> bytes:
     return bytes(output)
 
 
-async def inventory(repo: Path, commit: str) -> dict[str, tuple[bytes, int]]:
+async def inventory(repo: Path, commit: str) -> dict[str, Blob]:
     """Map exportable paths to blob IDs and sizes without reading blob contents."""
     if not OID.fullmatch(commit):
         raise HTTPException(409, "无效提交")
@@ -107,6 +110,9 @@ async def inventory(repo: Path, commit: str) -> dict[str, tuple[bytes, int]]:
             raise HTTPException(409, "交付包含无法读取的文件名") from exc
         if not artifacts.allowed(name.split("/")):
             continue
+        # ls-tree -l reports BAD when the tree exists but a loose object was lost.
+        if not size.isdigit():
+            raise HTTPException(409, "历史版本缺少文件对象")
         count = int(size)
         total += count
         if (len(entries) >= artifacts.MAX_FILES or name.count("/") > 32
@@ -125,19 +131,36 @@ async def snapshot(repo: Path, commit: str, *, path: str | None = None, preview=
         if preview and entries[path][1] > artifacts.MAX_PREVIEW_BYTES:
             raise HTTPException(413, "Preview exceeds 256 KiB")
         entries = {path: entries[path]}
-    if not entries:
-        return {}
-    total = sum(size for _, size in entries.values())
-    request = b"".join(oid + b"\n" for oid, _ in entries.values())
-    stream = io.BytesIO(await _git(repo, "cat-file", "--batch", data=request, limit=total + 128 * len(entries)))
-    files = {}
-    for name, (oid, size) in entries.items():
-        if stream.readline() != oid + b" blob " + str(size).encode() + b"\n":
-            raise HTTPException(409, "历史版本缺少文件对象")
-        files[name] = stream.read(size)
-        if stream.read(1) != b"\n":
-            raise HTTPException(409, "历史版本文件不完整")
-    return files
+    return await _read_entries(repo, entries, {})
+
+
+async def _read_entries(repo: Path, entries: dict[str, Blob], blobs: dict[Blob, bytes]) -> dict[str, bytes]:
+    """Fetch each distinct object once per request, retaining every original path."""
+    missing = dict.fromkeys(blob for blob in entries.values() if blob not in blobs)
+    if missing:
+        total = sum(size for _, size in missing)
+        request = b"".join(oid + b"\n" for oid, _ in missing)
+        data = await _git(repo, "cat-file", "--batch", data=request, limit=total + 128 * len(missing))
+        stream = io.BytesIO(data)
+        for oid, size in missing:
+            if stream.readline() != oid + b" blob " + str(size).encode() + b"\n":
+                raise HTTPException(409, "历史版本缺少文件对象")
+            blobs[oid, size] = stream.read(size)
+            if stream.read(1) != b"\n":
+                raise HTTPException(409, "历史版本文件不完整")
+    return {name: blobs[blob] for name, blob in entries.items()}
+
+
+async def compare_commits(repo: Path, commit: str, base_commit: str | None = None) -> dict:
+    """Validate limits on both complete trees but only expand objects on changed paths."""
+    after = await inventory(repo, commit)
+    if base_commit == commit:
+        return {"files": []}
+    before = await inventory(repo, base_commit) if base_commit is not None else {}
+    blobs: dict[Blob, bytes] = {}
+    old = await _read_entries(repo, {p: b for p, b in before.items() if after.get(p) != b}, blobs)
+    new = await _read_entries(repo, {p: b for p, b in after.items() if before.get(p) != b}, blobs)
+    return await asyncio.to_thread(compare, old, new)
 
 
 def archive(files: dict[str, bytes]) -> bytes:
@@ -146,6 +169,20 @@ def archive(files: dict[str, bytes]) -> bytes:
         for name, content in files.items():
             z.writestr(name, content)
     return output.getvalue()
+
+
+def _patch(path: str, old: list[str], new: list[str], cap: int) -> tuple[bytes, bool]:
+    output = bytearray()
+    for line in difflib.unified_diff(old, new, "a/" + path, "b/" + path):
+        if not line.endswith("\n"):
+            line += "\n\\ No newline at end of file\n"
+        data = line.encode()
+        remaining = cap - len(output)
+        if len(data) > remaining:
+            output.extend(data[:remaining])
+            return bytes(output), True
+        output.extend(data)
+    return bytes(output), False
 
 
 def compare(before: dict[str, bytes], after: dict[str, bytes], *, workspace: bool = False) -> dict:
@@ -167,7 +204,8 @@ def compare(before: dict[str, bytes], after: dict[str, bytes], *, workspace: boo
             row["truncated"] = True
             continue
         try:
-            old, new = [value.decode().splitlines(keepends=True) for value in (left, right)]
+            # Match Git line boundaries: embedded Unicode separators and CR are text.
+            old, new = [io.StringIO(value.decode()).readlines() for value in (left, right)]
         except UnicodeDecodeError:
             row["binary"] = True
             continue
@@ -175,11 +213,8 @@ def compare(before: dict[str, bytes], after: dict[str, bytes], *, workspace: boo
         if len(old) * len(new) > 4_000_000:
             row["truncated"] = True
             continue
-        lines = difflib.unified_diff(old, new, "a/" + path, "b/" + path)
-        patch = "".join(line if line.endswith("\n") else line + "\n\\ No newline at end of file\n"
-                        for line in lines)
-        cap = min(PATCH_LIMIT, remaining)
-        row["patch"] = patch[:cap]
-        row["truncated"] = len(patch) > cap
-        remaining -= len(row["patch"])
+        patch, row["truncated"] = _patch(path, old, new, min(PATCH_LIMIT, remaining))
+        # Truncation may cut off the last codepoint. Never emit a replacement glyph.
+        row["patch"] = patch.decode(errors="ignore")
+        remaining -= len(patch)
     return {"files": files}

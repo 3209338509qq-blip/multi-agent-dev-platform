@@ -1,0 +1,162 @@
+"""Project details, task graphs, paginated activity and delivery reports."""
+from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import Response
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from app.api.project_access import require_project
+from app.database import get_db
+from app.models import AgentRun, Event, Project, Task
+from app.schemas import AgentRunOut, AgentRunPage, EventOut, ProjectDetailOut, ProjectMetricsOut, ProjectOut, TaskOut
+from app.services.event_bus import read_project_events
+from app.services.event_types import (
+    AGENT_COMPLETED, AGENT_FAILED, AGENT_STARTED, PROJECT_CANCELLED, PROJECT_COMPLETED, PROJECT_FAILED, PROJECT_STARTED,
+)
+from app.services.report import build_project_report
+
+router = APIRouter()
+
+
+@router.get("", response_model=list[ProjectOut])
+async def list_projects(db: AsyncSession = Depends(get_db)):
+    result = await db.execute(select(Project).order_by(Project.created_at.desc()))
+    return list(result.scalars().all())
+
+
+async def _tasks(db: AsyncSession, project_id: str) -> list[TaskOut]:
+    tasks = await db.scalars(
+        select(Task).where(Task.project_id == project_id).order_by(Task.created_at, Task.id)
+        .options(selectinload(Task.dependencies))
+    )
+    result = []
+    for task in tasks:
+        item = TaskOut.model_validate(task)
+        item.dependency_ids = [d.depends_on_id for d in task.dependencies]
+        result.append(item)
+    return result
+
+
+@router.get("/{project_id}", response_model=ProjectDetailOut)
+async def get_project(project_id: str, db: AsyncSession = Depends(get_db)):
+    project = await require_project(db, project_id)
+    # Validate the scalar fields separately to avoid lazy loading Project.tasks.
+    return ProjectDetailOut(**ProjectOut.model_validate(project).model_dump(), tasks=await _tasks(db, project_id))
+
+
+@router.get("/{project_id}/tasks", response_model=list[TaskOut])
+async def list_tasks(project_id: str, db: AsyncSession = Depends(get_db)):
+    await require_project(db, project_id)
+    return await _tasks(db, project_id)
+
+
+async def _with_usage(db: AsyncSession, project_id: str, runs, *, page=False) -> list[AgentRunOut]:
+    """Use the provider's billed total, even when input/output were not broken down."""
+    if not runs:
+        return []
+    query = select(Event.run_id, Event.payload["total_tokens"].as_integer()).where(
+        Event.project_id == project_id, Event.type.in_((AGENT_COMPLETED, AGENT_FAILED)),
+    )
+    if page:
+        query = query.where(Event.run_id.in_([run.id for run in runs]))
+    totals = dict((await db.execute(query)).all())
+    result = []
+    for run in runs:
+        item = AgentRunOut.model_validate(run)
+        total = totals.get(run.id)
+        item.total_tokens = max(item.prompt_tokens + item.completion_tokens, total if isinstance(total, int) else 0)
+        result.append(item)
+    return result
+
+
+@router.get("/{project_id}/runs", response_model=AgentRunPage)
+async def list_runs(
+    project_id: str,
+    task_id: str | None = None,
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    db: AsyncSession = Depends(get_db),
+):
+    await require_project(db, project_id)
+
+    filters = [AgentRun.project_id == project_id]
+    if task_id is not None:
+        filters.append(AgentRun.task_id == task_id)
+    total = await db.scalar(select(func.count()).select_from(AgentRun).where(*filters))
+    items = await db.scalars(
+        select(AgentRun).where(*filters)
+        .order_by(AgentRun.started_at.desc(), AgentRun.id.desc())
+        .offset(offset).limit(limit)
+    )
+    return {"total": total, "items": await _with_usage(db, project_id, items.all(), page=True)}
+
+
+@router.get("/{project_id}/events", response_model=list[EventOut])
+async def list_events(project_id: str, after_seq: int = 0, db: AsyncSession = Depends(get_db)):
+    await require_project(db, project_id)
+    events = await read_project_events(db, project_id, after_seq)
+    return [event.to_dict() for event in events]
+
+
+@router.get("/{project_id}/report")
+async def export_project_report(project_id: str, format: str = "markdown", db: AsyncSession = Depends(get_db)):
+    if format != "markdown":
+        raise HTTPException(422, "目前仅支持 format=markdown")
+    project = await require_project(db, project_id)
+    tasks = list(await db.scalars(select(Task).where(Task.project_id == project_id).order_by(Task.created_at)))
+    runs = list(await db.scalars(select(AgentRun).where(AgentRun.project_id == project_id).order_by(AgentRun.started_at)))
+    # Estimates are cumulative per project run. Count only terminal snapshots.
+    history = (await db.execute(select(
+        Event.id, Event.type, Event.ts, Event.payload["estimated_tokens"].as_integer().label("estimate"),
+        Event.payload["delivery"].label("delivery"),
+    ).where(
+        Event.project_id == project_id, Event.type.in_((PROJECT_COMPLETED, PROJECT_FAILED, PROJECT_CANCELLED)),
+    ).order_by(Event.id))).all()
+    estimated = sum(row.estimate for row in history if type(row.estimate) is int and row.estimate > 0)
+    # Agent attempts include retries and parallel tasks. Count project starts independently.
+    starts, latest = (await db.execute(select(func.count(), func.max(Event.id)).where(
+        Event.project_id == project_id, Event.type == PROJECT_STARTED,
+    ))).one()
+    loaded_skills: set[str] | None = None
+    if latest is not None:
+        selections = await db.scalars(select(Event.payload["skill_ids"]).where(
+            Event.project_id == project_id, Event.id > latest, Event.type == AGENT_STARTED,
+        ))
+        for ids in selections:
+            if isinstance(ids, list):
+                if loaded_skills is None:
+                    loaded_skills = set()
+                loaded_skills.update(name for name in ids if isinstance(name, str))
+    content = build_project_report(
+        project, tasks, await _with_usage(db, project_id, runs), estimated=estimated,
+        starts=starts, loaded_skills=loaded_skills, history=history,
+    )
+    return Response(
+        content.encode("utf-8"),
+        media_type="text/markdown; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="report-{project_id[:8]}.md"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@router.get("/{project_id}/metrics", response_model=ProjectMetricsOut)
+async def get_project_metrics(project_id: str, db: AsyncSession = Depends(get_db)):
+    await require_project(db, project_id)
+    result = await db.execute(
+        select(AgentRun).where(AgentRun.project_id == project_id).order_by(AgentRun.started_at)
+    )
+    runs = await _with_usage(db, project_id, result.scalars().all())
+    prompt_tokens = sum(r.prompt_tokens or 0 for r in runs)
+    completion_tokens = sum(r.completion_tokens or 0 for r in runs)
+    duration_ms = sum(r.duration_ms or 0 for r in runs)
+    return ProjectMetricsOut(
+        project_id=project_id,
+        total_runs=len(runs),
+        total_prompt_tokens=prompt_tokens,
+        total_completion_tokens=completion_tokens,
+        total_tokens=sum(run.total_tokens for run in runs),
+        total_duration_ms=duration_ms,
+        runs=runs,
+    )

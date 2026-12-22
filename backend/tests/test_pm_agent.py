@@ -289,3 +289,44 @@ async def test_delivery_gates_prevent_git_commit(setup_env, failed_role):
     assert agents[failed_role].run_count == 1
     assert agents[AgentRole.GIT].run_count == 0
     assert agents[AgentRole.REVIEW].run_count == (0 if failed_role == AgentRole.TEST else 1)
+
+
+@pytest.mark.parametrize("field,value", [
+    ("project_name", "  "), ("requirements", None), ("requirements", []),
+    ("acceptance_criteria", []), ("acceptance_criteria", [False]), ("acceptance_criteria", ["   "]),
+])
+async def test_pm_rejects_incomplete_plan(field, value):
+    from app.agents import AgentContext
+
+    provider = FakeProvider({"text": json.dumps({**PM_OUTPUT, field: value})})
+    result = await PMAgent(provider).run(AgentContext("t", "p", AgentRole.PM, "需求", "测试"))
+    assert result.status == TaskStatus.FAILED
+    assert result.output_data == {"retry_fields": [field]}
+    assert provider.call_count == 1
+
+
+async def test_pm_uses_existing_retry_for_missing_fields_without_echoing_response(setup_env):
+    ctx = setup_env
+    pid = await _create_project_with_pm(ctx["tmp_path"], ctx["ws_root"])
+
+    class IncompleteOnce(FakeProvider):
+        async def generate_json(self, messages, schema, **options):
+            response = dict(PM_OUTPUT)
+            if not self.call_count:
+                del response["acceptance_criteria"]
+                response["description"] = "sentinel-do-not-echo"
+            self._script["text"] = json.dumps(response)
+            return await super().generate_json(messages, schema, **options)
+
+    provider = IncompleteOnce()
+    registry = AgentRegistry()
+    registry.register(PMAgent(provider))
+    for definition in PM_OUTPUT["tasks"]:
+        registry.register(ScriptedAgent(AgentRole(definition["role"])))
+    bus = EventBus()
+    orch = Orchestrator(pid, registry, bus, MemoryService(ctx["ws_root"]), ctx["settings"])
+    assert await orch.run() == ProjectStatus.COMPLETED
+    assert provider.call_count == 2
+    assert "acceptance_criteria" in provider.last_messages[-1].content
+    assert "sentinel-do-not-echo" not in str(provider.last_messages)
+    assert sum(e.type == "task_retrying" for e in bus.get_project_events(pid)) == 1

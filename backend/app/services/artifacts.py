@@ -5,6 +5,7 @@ import os
 import re
 import stat
 import zipfile
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -70,12 +71,19 @@ def open_file(root, path):
         for part in parts[:-1]:
             fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
             fds.append(fd)
-        fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+        parent = fd
+        fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
         fds.append(fd)
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             raise HTTPException(403, "Only regular files are available")
         yield fd
+        # A download or source digest must not combine two revisions of the same file.
+        current = os.stat(parts[-1], dir_fd=parent, follow_symlinks=False)
+        if (not os.path.samestat(info, current) or current.st_nlink != 1
+                or info.st_size != current.st_size or info.st_mtime_ns != current.st_mtime_ns
+                or info.st_ctime_ns != current.st_ctime_ns):
+            raise HTTPException(409, "文件读取期间发生变化，请刷新后重试")
     finally:
         for fd in reversed(fds):
             os.close(fd)
@@ -123,17 +131,21 @@ def preview(path: str, data: bytes) -> dict:
     return {"path": path, "content": content, "size": len(data)}
 
 
-def _read_file(root, path, limit):
+def _chunks(root, path, limit) -> Iterator[bytes]:
     if path.count("/") > 32:
         raise HTTPException(413, "Artifact tree is too deep")
     with open_file(root, path) as fd:
-        data = bytearray()
-        while chunk := os.read(fd, min(65536, limit + 1 - len(data))):
-            data.extend(chunk)
-            if len(data) > limit:
+        size = 0
+        while chunk := os.read(fd, min(65536, limit + 1 - size)):
+            size += len(chunk)
+            if size > limit:
                 raise HTTPException(413, "Preview exceeds 256 KiB" if limit == MAX_PREVIEW_BYTES
                                     else "Artifact file limit exceeded")
-    return bytes(data)
+            yield chunk
+
+
+def _read_file(root, path, limit):
+    return b"".join(_chunks(root, path, limit))
 
 
 def artifacts(workspace_root, project_id, workspace_path, mode, path=""):
@@ -165,17 +177,33 @@ def _contents(root, files):
         yield item["path"], data
 
 
+def _source_digest(ordered: Iterable[tuple[str, bytes]]) -> str:
+    digest = sha256()
+    for name, fingerprint in ordered:
+        digest.update(name.encode("utf-8") + b"\0")
+        digest.update(fingerprint)
+    return digest.hexdigest()
+
+
 def source_revision(files: dict[str, bytes]) -> str:
     """Identify the exact exportable source paths and bytes independent of traversal order."""
-    digest = sha256()
-    for name in sorted(files):
-        if name.startswith("src/"):
-            digest.update(name.encode("utf-8") + b"\0")
-            digest.update(sha256(files[name]).digest())
-    return digest.hexdigest()
+    return _source_digest((name, sha256(files[name]).digest()) for name in sorted(files) if name.startswith("src/"))
+
+
+def _source_hashes(root) -> Iterator[tuple[str, bytes]]:
+    # Sorting complete paths preserves historical digests (e.g. src/a.py precedes src/a/b).
+    total = 0
+    for name in sorted(item["path"] for item in inventory(root, source_only=True) if item["path"].startswith("src/")):
+        digest = sha256()
+        for chunk in _chunks(root, name, MAX_FILE_BYTES):
+            total += len(chunk)
+            if total > MAX_TOTAL_BYTES:
+                raise HTTPException(413, "Artifact total limit exceeded")
+            digest.update(chunk)
+        yield name, digest.digest()
 
 
 def workspace_revision(workspace_root, project_id: str) -> str:
     path = os.path.join(workspace_root, "projects", project_id)
     with project_root(workspace_root, project_id, path) as root:
-        return source_revision(dict(_contents(root, inventory(root, source_only=True))))
+        return _source_digest(_source_hashes(root))

@@ -1,5 +1,4 @@
 """FastAPI 入口：挂载 API 路由 + 生命周期管理。"""
-import asyncio
 import logging
 from contextlib import asynccontextmanager
 
@@ -22,7 +21,6 @@ settings = get_settings()
 async def lifespan(app: FastAPI):
     """应用生命周期：建表，恢复中断的运行，注入事件持久化回调。"""
     await init_db()
-    app.state.project_run_lock = asyncio.Lock()
     app.state.project_runs = {}
     event_bus.set_persistence(True)
     try:
@@ -69,11 +67,15 @@ app.add_middleware(
 )
 
 # 挂载 API 路由
-from app.api.projects import recover_interrupted_project_runs, router as projects_router, shutdown_project_runs
+from app.api.project_queries import router as queries_router
+from app.api.project_runs import recover_interrupted_project_runs, router as runs_router, shutdown_project_runs
+from app.api.projects import router as projects_router
 from app.api.skills import router as skills_router
 from app.api.system import router as system_router
 from app.api.websocket import router as ws_router
 app.include_router(projects_router)
+for project_router in (queries_router, runs_router):
+    app.include_router(project_router, prefix="/api/projects", tags=["projects"])
 app.include_router(skills_router)
 app.include_router(system_router)
 app.include_router(ws_router)

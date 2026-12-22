@@ -16,7 +16,7 @@ from tenacity import (
 )
 
 from app.llm import (
-    ChatMessage, LLMProvider, LLMResponse, SchemaValidationError,
+    ChatMessage, LLMProvider, LLMResponse, SchemaValidationError, require_json_fields,
 )
 
 from app.llm.usage import charge_estimate, check_budget, mark_permanent_failure, record_usage
@@ -238,14 +238,8 @@ class OpenAICompatProvider(LLMProvider):
             raise SchemaValidationError(f"模型输出不是有效 JSON（第 {e.lineno} 行，第 {e.colno} 列）。") from None
         except (ValueError, RecursionError):
             raise SchemaValidationError("模型输出的 JSON 数值或嵌套层级超出解析限制。") from None
-        if not isinstance(result, dict):
-            raise SchemaValidationError("模型返回的 JSON 必须是一个对象。")
-        required = schema.get("required", [])
-        if required:
-            missing = [k for k in required if k not in result]
-            if missing:
-                raise SchemaValidationError(f"JSON missing required fields: {missing}")
-        return result
+        return require_json_fields(result, schema)
+
 
     def count_tokens(self, text: str) -> int:
         """Local heuristic for budget control, not a provider tokenizer."""

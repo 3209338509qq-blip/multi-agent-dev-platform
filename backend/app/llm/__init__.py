@@ -53,7 +53,20 @@ class LLMUsage:
 
 class SchemaValidationError(Exception):
     """LLM 输出不符合预期 JSON Schema 时抛出。"""
-    pass
+
+    def __init__(self, message: str, *, fields: tuple[str, ...] = ()):
+        super().__init__(message)
+        self.fields = fields
+
+
+def require_json_fields(result: Any, schema: dict[str, Any]) -> dict[str, Any]:
+    """Report only names supplied by the caller. Never echo a model response into retry prompts."""
+    if not isinstance(result, dict):
+        raise SchemaValidationError("模型返回的 JSON 必须是一个对象。")
+    missing = [name for name in schema.get("required", []) if name not in result]
+    if missing:
+        raise SchemaValidationError(f"JSON missing required fields: {missing}", fields=tuple(missing))
+    return result
 
 
 class LLMProvider(abc.ABC):

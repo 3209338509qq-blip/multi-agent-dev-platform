@@ -1,8 +1,8 @@
-"""自研异步编排引擎（Phase 2 核心）。
+"""自研异步编排引擎。
 
 职责：
 - 从数据库构建 DAG，驱动 Scheduler 调度
-- 管理 WorkerPool（asyncio 并发）
+- 以信号量限制并发，直接等待执行任务
 - 处理任务结果：成功→检查下游就绪；失败→重试/级联 BLOCKED
 - 事件广播（所有状态变更通过 EventBus 可观测）
 - 项目取消（级联取消所有未终态任务）
@@ -10,7 +10,7 @@
 架构：
   Orchestrator
     ├─ Scheduler     （DAG 依赖解析 + 状态追踪）
-    ├─ WorkerPool    （asyncio.Queue + Worker 协程）
+    ├─ asyncio.Task  （可取消、可观测的执行任务）
     ├─ EventBus      （事件广播 + DB 持久化）
     ├─ MemoryService （三层记忆）
     └─ AgentRegistry （角色→Agent 实现映射）
@@ -33,11 +33,15 @@ from app.models import (
     ACTIVE_PROJECT_STATUSES, AgentRole, AgentRun, Project, ProjectStatus, RunStatus,
     Task, TaskDependency, TaskStatus, uuid_str,
 )
+from app.orchestrator.attempts import finish_attempt, start_attempt
 from app.orchestrator.scheduler import Scheduler
 from app.orchestrator.state_machine import TaskStateMachine
 from app.orchestrator.task_plan import validate_task_plan
-from app.services.event_bus import EventBus, Event as BusEvent
-from app.services.event_types import *
+from app.services.event_bus import EventBus, Event as BusEvent, EventCommitError
+from app.services.event_types import (
+    PROJECT_CANCELLED, PROJECT_COMPLETED, PROJECT_FAILED, PROJECT_STARTED,
+    TASK_BLOCKED, TASK_CANCELLED, TASK_COMPLETED, TASK_FAILED, TASK_RETRYING,
+)
 from app.services.memory import MemoryService
 from app.services import artifacts
 from app.skills import active_skills
@@ -46,10 +50,8 @@ logger = logging.getLogger("madp.orchestrator")
 
 
 class AgentRegistry:
-    """Agent 注册表：角色 → Agent 实例映射。
+    """按角色管理执行器，支持测试时注入脚本化实现。"""
 
-    Phase 4-7 逐个注册真实 Agent；Phase 2 测试通过外部注入 ScriptedAgent。
-    """
     def __init__(self) -> None:
         self._agents: dict[AgentRole, BaseAgent] = {}
 
@@ -86,8 +88,8 @@ class Orchestrator:
         self._budget = RunBudget(settings.project_token_budget)
         self._retry_timers: dict[str, asyncio.Task] = {}
         self._cancel_event = asyncio.Event()
-        self._task_queue: asyncio.Queue[str] = asyncio.Queue()
-        self._pending_results: dict[str, asyncio.Future[AgentResult]] = {}
+        self._slots: asyncio.Semaphore
+        self._pending_results: dict[str, asyncio.Task[AgentResult]] = {}
         self._debug_rounds: dict[str, int] = {}
         self._retained_roles: set[AgentRole] = set()
         self._tested_revision: str | None = None
@@ -96,7 +98,6 @@ class Orchestrator:
 
     async def run(self) -> ProjectStatus:
         """运行任务图，并在写入项目终态前等待 Worker 退出。"""
-        workers = []
         cancel_waiter = asyncio.create_task(self._cancel_event.wait())
         failure = None
         try:
@@ -119,18 +120,16 @@ class Orchestrator:
             self._scheduler.build(tasks)
             if not self._cancel_event.is_set():
                 self._memory.set_project_memory(self._project_id, "status", "running")
-                await self._event_bus.emit(BusEvent(
-                    type=PROJECT_STARTED, project_id=self._project_id,
-                    payload={"task_count": len(tasks), "run_tokens": 0, "token_budget": self._budget.limit},
-                ))
+                async with self._event_bus.transaction() as (_, events):
+                    events.append(BusEvent(
+                        type=PROJECT_STARTED, project_id=self._project_id,
+                        payload={"task_count": len(tasks), "run_tokens": 0, "token_budget": self._budget.limit},
+                    ))
                 tester = self._registry.get(AgentRole.TEST)
                 if tester and any(t.agent_role in (AgentRole.PM, AgentRole.TEST) and t.status == TaskStatus.PENDING
                                   for t in tasks):
                     await tester.preflight()
-                workers = [
-                    asyncio.create_task(self._worker(i), name=f"worker-{i}")
-                    for i in range(self._settings.max_parallel_tasks)
-                ]
+                self._slots = asyncio.Semaphore(self._settings.max_parallel_tasks)
                 self._enqueue_ready_tasks()
 
             while not self._scheduler.is_terminal() and not self._cancel_event.is_set():
@@ -151,7 +150,11 @@ class Orchestrator:
                 for task_id, future in list(self._pending_results.items()):
                     if future in done and not self._cancel_event.is_set():
                         del self._pending_results[task_id]
-                        await self._process_result(task_id, future.result())
+                        if future.cancelled():
+                            result = AgentResult(TaskStatus.FAILED, error="执行任务意外中断", retryable=False)
+                        else:
+                            result = future.result()
+                        await self._process_result(task_id, result)
         except asyncio.CancelledError:
             self._cancel_event.set()
         except Exception as exc:
@@ -159,7 +162,7 @@ class Orchestrator:
             failure = str(exc)
         finally:
             cancel_waiter.cancel()
-            workers.extend(self._retry_timers.values())
+            workers = [*self._pending_results.values(), *self._retry_timers.values()]
             for worker in workers:
                 worker.cancel()
             await asyncio.gather(cancel_waiter, *workers, return_exceptions=True)
@@ -177,30 +180,24 @@ class Orchestrator:
             self._enqueue_task(task_id)
 
     def _enqueue_task(self, task_id: str) -> None:
-        self._pending_results[task_id] = asyncio.get_running_loop().create_future()
         self._scheduler.mark_running(task_id)
-        self._task_queue.put_nowait(task_id)
+        self._pending_results[task_id] = asyncio.create_task(self._execute_in_slot(task_id), name=f"task-{task_id}")
 
-    async def _worker(self, worker_id: int) -> None:
-        """Worker 协程：从队列拉取任务 id → 执行 Agent → 回报结果。"""
-        while True:
-            task_id = await self._task_queue.get()
+    async def _execute_in_slot(self, task_id: str) -> AgentResult:
+        async with self._slots:
             if self._cancel_event.is_set():
-                return
+                raise asyncio.CancelledError
             try:
-                result = await self._execute_task(task_id)
+                return await self._execute_task(task_id)
+            except EventCommitError:
+                # Recording failed. Do not repeat an agent which may already have run.
+                raise
             except Exception as exc:
-                logger.exception("Worker %d: task %s crashed", worker_id, task_id)
-                result = AgentResult(status=TaskStatus.FAILED, error=str(exc))
-
-            # 设置结果（唤醒主循环）
-            if task_id in self._pending_results:
-                self._pending_results[task_id].set_result(result)
+                logger.exception("Task %s crashed", task_id)
+                return AgentResult(status=TaskStatus.FAILED, error=str(exc))
 
     async def _execute_task(self, task_id: str) -> AgentResult:
         """执行单个任务：查 DB → 构建上下文 → 调用 Agent → 记录运行。"""
-        t0 = time.monotonic()
-
         async with _db_module.async_session_factory() as db:
             task = await db.get(Task, task_id)
             if not task:
@@ -224,6 +221,10 @@ class Orchestrator:
             upstream = next((parent for parent in parents if parent.agent_role == input_role), None)
             inherited = (upstream.output_data or {}) if upstream is not None else {}
 
+            if role == AgentRole.PM and task.retry_count and isinstance(task.output_data, dict):
+                fields = task.output_data.get("retry_fields")
+                if isinstance(fields, list):
+                    inherited = {"retry_fields": fields}
             config = project.config or {}
             skills = active_skills(config.get("skill_ids"), role) if agent.supports_skills else ()
             # 构建执行上下文
@@ -243,87 +244,22 @@ class Orchestrator:
                     },
                 },
                 workspace_path=self._memory._workspace_root / "projects" / self._project_id,
-                project_memory=self._memory.get_project_memory(self._project_id),
-                agent_memory=self._memory.get_agent_memory(self._project_id, role.value),
-                task_memory=self._memory.get_task_memory(self._project_id, task.id),
+                **self._memory.context(self._project_id, task.id, role.value),
                 config=config,
                 skills=skills,
                 tested_revision=self._tested_revision if role == AgentRole.GIT else None,
             )
 
-            stage = {
-                AgentRole.BACKEND: ProjectStatus.CODING,
-                AgentRole.FRONTEND: ProjectStatus.CODING,
-                AgentRole.TEST: ProjectStatus.TESTING,
-                AgentRole.REVIEW: ProjectStatus.REVIEWING,
-                AgentRole.GIT: ProjectStatus.REVIEWING,
-            }.get(role, ProjectStatus.ARCHITECTING)
-            if project.status in ACTIVE_PROJECT_STATUSES:
-                project.status = stage
-            task.status = TaskStatus.RUNNING
-            task.started_at = datetime.now(timezone.utc)
-            task.finished_at = None
+        return await self._execute_attempt(agent, ctx)
 
-            # 创建 AgentRun 记录
-            run_record = AgentRun(
-                task_id=task.id,
-                agent_role=role,
-                project_id=self._project_id,
-                status=RunStatus.RUNNING,
-                started_at=datetime.now(timezone.utc),
-            )
-            db.add(run_record)
-            await db.flush()
-            run_id = run_record.id
-            await db.commit()
-
-        await self._event_bus.emit(BusEvent(
-            type=TASK_STARTED, project_id=self._project_id, task_id=task_id,
-        ))
-        await self._event_bus.emit(BusEvent(
-            type=AGENT_STARTED, project_id=self._project_id,
-            task_id=task_id, run_id=run_id,
-            payload={"role": role.value, "skill_ids": [skill.name for skill in ctx.skills]},
-        ))
-
-        result, run_status = await self._invoke_agent(agent, ctx)
-        duration_ms = int((time.monotonic() - t0) * 1000)
-        result.duration_ms = duration_ms
-
-        # 更新 AgentRun 记录
-        async with _db_module.async_session_factory() as db:
-            await db.execute(
-                update(AgentRun).where(AgentRun.id == run_id).values(
-                    status=run_status,
-                    prompt_tokens=result.prompt_tokens,
-                    completion_tokens=result.completion_tokens,
-                    duration_ms=duration_ms,
-                    model=result.model,
-                    error=result.error,
-                    finished_at=datetime.now(timezone.utc),
-                )
-            )
-            await db.commit()
-
-        # 写入 Agent Memory
-        self._memory.append_agent_memory(self._project_id, role.value, {
-            "task_id": task_id,
-            "status": result.status.value,
-            "duration_ms": duration_ms,
-            "error": result.error,
-            "ts": datetime.now(timezone.utc).isoformat(),
-        })
-
-        # 广播 Agent 完成/失败
-        await self._event_bus.emit(BusEvent(
-            type=AGENT_COMPLETED if result.status == TaskStatus.SUCCESS else AGENT_FAILED,
-            project_id=self._project_id, task_id=task_id, run_id=run_id,
-            payload={"role": role.value, "status": result.status.value, "duration_ms": duration_ms,
-                     "total_tokens": result.total_tokens,
-                     "prompt_tokens": result.prompt_tokens, "completion_tokens": result.completion_tokens,
-                     "run_tokens": self._budget.used, "estimated_tokens": self._budget.estimated, "token_budget": self._budget.limit},
-        ))
-
+    async def _execute_attempt(
+        self, agent: BaseAgent, ctx: AgentContext, debug_round: int | None = None,
+    ) -> AgentResult:
+        run_id = await start_attempt(self._event_bus, ctx, debug_round)
+        t0 = time.monotonic()
+        result, status = await self._invoke_agent(agent, ctx)
+        result.duration_ms = int((time.monotonic() - t0) * 1000)
+        await finish_attempt(self._event_bus, self._memory, self._budget, ctx, run_id, result, status, debug_round)
         return result
 
     async def _source_revision(self) -> str:
@@ -375,7 +311,7 @@ class Orchestrator:
         try:
             with track_usage(self._budget) as usage:
                 result = await asyncio.wait_for(
-                    self._run_checked(agent, ctx), timeout=self._settings.agent_timeout_seconds
+                    asyncio.create_task(self._run_checked(agent, ctx)), timeout=self._settings.agent_timeout_seconds
                 )
             if result.status == TaskStatus.SUCCESS:
                 if ctx.agent_role == AgentRole.PM and result.output_data and "tasks" in result.output_data:
@@ -384,6 +320,12 @@ class Orchestrator:
                         "tasks": validate_task_plan(result.output_data["tasks"]),
                     }
                 run_status = RunStatus.SUCCESS
+        except asyncio.CancelledError:
+            # A provider can cancel its own operation. Only propagate cancellation
+            # requested by the parent, otherwise record an interrupted attempt.
+            if asyncio.current_task().cancelling() or self._cancel_event.is_set():
+                raise
+            result = AgentResult(TaskStatus.FAILED, error="Agent 执行意外中断", retryable=False)
         except asyncio.TimeoutError:
             run_status = RunStatus.TIMEOUT
             result = AgentResult(status=TaskStatus.FAILED, error="agent timeout")
@@ -405,165 +347,121 @@ class Orchestrator:
         return result, run_status
 
     async def _process_result(self, task_id: str, result: AgentResult) -> None:
-        """提交任务结果后再广播，避免在 SQLite 写事务内等待另一条写连接。"""
-        now = datetime.now(timezone.utc)
+        """Keep each task transition and its replay events in one transaction."""
         previous = self._scheduler.get_status(task_id)
-        if result.status == TaskStatus.SUCCESS:
-            TaskStateMachine.transition(previous, TaskStatus.SUCCESS, task_id)
-            async with _db_module.async_session_factory() as db:
-                task = await db.get(Task, task_id)
-                task.status = TaskStatus.SUCCESS
-                task.output_data = result.output_data
-                task.error = None
-                task.finished_at = now
-                is_pm = task.agent_role == AgentRole.PM and bool(result.output_data)
-                if is_pm:
-                    await self._insert_downstream_tasks(db, task_id, result.output_data)
-                await db.commit()
+        if result.status != TaskStatus.SUCCESS:
+            TaskStateMachine.transition(previous, TaskStatus.FAILED, task_id)
+            await self._handle_failure(task_id, result)
+            return
 
-            self._scheduler.mark_success(task_id)
+        TaskStateMachine.transition(previous, TaskStatus.SUCCESS, task_id)
+        async with self._event_bus.transaction() as (db, events):
+            task = await db.get(Task, task_id)
+            task.status = TaskStatus.SUCCESS
+            task.output_data = result.output_data
+            task.error = None
+            task.finished_at = datetime.now(timezone.utc)
+            is_pm = task.agent_role == AgentRole.PM and bool(result.output_data)
             if is_pm:
-                self._save_pm_output(result.output_data)
-                self._scheduler.build(await self._load_tasks())
-                for pending_id in self._pending_results:
-                    self._scheduler.mark_running(pending_id)
-
-            await self._event_bus.emit(BusEvent(
+                await self._insert_downstream_tasks(db, task_id, result.output_data)
+            events.append(BusEvent(
                 type=TASK_COMPLETED, project_id=self._project_id, task_id=task_id,
                 payload={"output_keys": list((result.output_data or {}).keys())},
             ))
-            if not self._cancel_event.is_set():
-                self._enqueue_ready_tasks()
-            return
 
-        TaskStateMachine.transition(previous, TaskStatus.FAILED, task_id)
-        debug_agent = self._registry.get(AgentRole.DEBUG)
-        debug_max_rounds = getattr(self._settings, "debug_max_rounds", 0)
-        can_debug = False
-        async with _db_module.async_session_factory() as db:
+        ready = self._scheduler.mark_success(task_id)
+        if is_pm:
+            self._save_pm_output(result.output_data)
+            self._scheduler.build(await self._load_tasks())
+            for pending_id in self._pending_results:
+                self._scheduler.mark_running(pending_id)
+            ready = self._scheduler.ready_tasks()
+        if not self._cancel_event.is_set():
+            for child_id in ready:
+                self._enqueue_task(child_id)
+
+    async def _fail_and_block(
+        self, db: AsyncSession, events: list[BusEvent], task: Task, *, debug_round: int | None = None,
+    ) -> None:
+        """A failed repair and an exhausted retry have the same downstream effects."""
+        now = datetime.now(timezone.utc)
+        task.status = TaskStatus.FAILED
+        task.finished_at = now
+        blocked = self._scheduler.mark_failed(task.id)
+        if blocked:
+            await db.execute(update(Task).where(Task.id.in_(blocked)).values(
+                status=TaskStatus.BLOCKED, finished_at=now,
+            ))
+            events.extend(BusEvent(
+                type=TASK_BLOCKED, project_id=self._project_id, task_id=child, ts=now,
+                payload={"blocked_by": task.id},
+            ) for child in blocked)
+        payload = {"error": task.error}
+        if debug_round is not None:
+            payload["debug_rounds"] = debug_round
+        events.append(BusEvent(type=TASK_FAILED, project_id=self._project_id, task_id=task.id, ts=now, payload=payload))
+
+    async def _handle_failure(self, task_id: str, result: AgentResult) -> None:
+        debugger = self._registry.get(AgentRole.DEBUG)
+        round_no = self._debug_rounds.get(task_id, 0) + 1
+        async with self._event_bus.transaction() as (db, events):
             task = await db.get(Task, task_id)
             task.error = result.error
             task.output_data = result.output_data
-            can_debug = (
-                task.agent_role == AgentRole.TEST
-                and result.retryable
+            repair = (
+                task.agent_role == AgentRole.TEST and result.retryable and debugger is not None
                 and (result.output_data or {}).get("phase") not in {"environment", "install"}
-                and debug_agent is not None
-                and debug_max_rounds > 0
-                and self._debug_rounds.get(task_id, 0) < debug_max_rounds
+                and round_no <= getattr(self._settings, "debug_max_rounds", 0)
                 and not self._cancel_event.is_set()
             )
-            # 已完成最后一次复测后，不在同一份代码上继续消耗通用重试次数。
-            retry = (not can_debug and task_id not in self._debug_rounds
-                     and result.retryable and task.retry_count < task.max_retries)
-            if can_debug or retry:
-                TaskStateMachine.transition(TaskStatus.FAILED, TaskStatus.RETRYING, task_id)
-                self._scheduler.mark_retrying(task_id)
-                task.status = TaskStatus.RETRYING
-                if retry:
-                    task.retry_count += 1
-                retry_count_val = task.retry_count
+            # After the last repair, do not spend retries executing identical tests.
+            retry = result.retryable and task_id not in self._debug_rounds and task.retry_count < task.max_retries
+            if not repair and not retry:
+                await self._fail_and_block(db, events, task)
+                return
+            TaskStateMachine.transition(TaskStatus.FAILED, TaskStatus.RETRYING, task_id)
+            task.status = TaskStatus.RETRYING
+            if repair:
+                payload = {"debug_round": round_no}
             else:
-                blocked = self._scheduler.mark_failed(task_id)
-                task.status = TaskStatus.FAILED
-                task.finished_at = now
-                if blocked:
-                    await db.execute(
-                        update(Task).where(Task.id.in_(blocked)).values(
-                            status=TaskStatus.BLOCKED, finished_at=now,
-                        )
-                    )
-            await db.commit()
-
-        if can_debug and debug_agent is not None:
-            debug_round = self._debug_rounds.get(task_id, 0) + 1
-            self._debug_rounds[task_id] = debug_round
-            await self._event_bus.emit(BusEvent(
+                task.retry_count += 1
+                payload = {"retry_count": task.retry_count}
+            events.append(BusEvent(
                 type=TASK_RETRYING, project_id=self._project_id, task_id=task_id,
-                payload={"debug_round": debug_round, "error": result.error},
+                payload={**payload, "error": result.error},
             ))
-            if self._cancel_event.is_set():
-                return
-            self._debug_task = asyncio.create_task(self._run_debug_round(task_id, debug_agent, result, debug_round))
-            try:
-                repair = await self._debug_task
-            finally:
-                self._debug_task = None
-            if repair.status == TaskStatus.SUCCESS and not self._cancel_event.is_set():
-                self._enqueue_task(task_id)
-                return
-            if self._cancel_event.is_set():
-                return
-            result.error = f"{result.error or '测试未通过'}。自动修复失败：{repair.error or '未生成可用补丁'}"
-            now = datetime.now(timezone.utc)
-            TaskStateMachine.transition(TaskStatus.RETRYING, TaskStatus.FAILED, task_id)
-            blocked = self._scheduler.mark_failed(task_id)
-            async with _db_module.async_session_factory() as db:
-                task = await db.get(Task, task_id)
-                task.status = TaskStatus.FAILED
-                task.error = result.error
-                task.finished_at = now
-                if blocked:
-                    await db.execute(
-                        update(Task).where(Task.id.in_(blocked)).values(
-                            status=TaskStatus.BLOCKED, finished_at=now,
-                        )
-                    )
-                await db.commit()
-            for blocked_id in blocked:
-                await self._event_bus.emit(BusEvent(
-                    type=TASK_BLOCKED, project_id=self._project_id, task_id=blocked_id,
-                    payload={"blocked_by": task_id},
-                ))
-            await self._event_bus.emit(BusEvent(
-                type=TASK_FAILED, project_id=self._project_id, task_id=task_id,
-                payload={"error": result.error, "debug_rounds": debug_round},
-            ))
+
+        self._scheduler.mark_retrying(task_id)
+        if self._cancel_event.is_set():
             return
-
-        if retry:
-            await self._event_bus.emit(BusEvent(
-                type=TASK_RETRYING, project_id=self._project_id, task_id=task_id,
-                payload={"retry_count": retry_count_val, "error": result.error},
-            ))
-            delay = min(2 ** (retry_count_val - 1), 30)
+        if not repair:
+            delay = min(2 ** (task.retry_count - 1), 30)
             self._retry_timers[task_id] = asyncio.create_task(asyncio.sleep(delay))
             return
 
-        for blocked_id in blocked:
-            await self._event_bus.emit(BusEvent(
-                type=TASK_BLOCKED, project_id=self._project_id, task_id=blocked_id,
-                payload={"blocked_by": task_id},
-            ))
-        await self._event_bus.emit(BusEvent(
-            type=TASK_FAILED, project_id=self._project_id, task_id=task_id,
-            payload={"error": result.error},
-        ))
+        self._debug_rounds[task_id] = round_no
+        self._debug_task = asyncio.create_task(self._run_debug_round(task_id, debugger, result, round_no))
+        try:
+            outcome = await self._debug_task
+        finally:
+            self._debug_task = None
+        if self._cancel_event.is_set():
+            return
+        if outcome.status == TaskStatus.SUCCESS:
+            self._enqueue_task(task_id)
+            return
+        TaskStateMachine.transition(TaskStatus.RETRYING, TaskStatus.FAILED, task_id)
+        async with self._event_bus.transaction() as (db, events):
+            task = await db.get(Task, task_id)
+            task.error = f"{result.error or '测试未通过'}。自动修复失败：{outcome.error or '未生成可用补丁'}"
+            await self._fail_and_block(db, events, task, debug_round=round_no)
 
     async def _run_debug_round(
         self, task_id: str, debug_agent: BaseAgent, failed_result: AgentResult, debug_round: int,
     ) -> AgentResult:
         """在 TestAgent 失败后运行一轮 DebugAgent 自动修复并记录运行与事件。"""
-        t0 = time.monotonic()
         async with _db_module.async_session_factory() as db:
             project = await db.get(Project, self._project_id)
-            run_record = AgentRun(
-                task_id=task_id,
-                agent_role=AgentRole.DEBUG,
-                project_id=self._project_id,
-                status=RunStatus.RUNNING,
-                started_at=datetime.now(timezone.utc),
-            )
-            db.add(run_record)
-            await db.flush()
-            run_id = run_record.id
-            await db.commit()
-
-        await self._event_bus.emit(BusEvent(
-            type=AGENT_STARTED, project_id=self._project_id, task_id=task_id, run_id=run_id,
-            payload={"role": AgentRole.DEBUG.value, "debug_round": debug_round},
-        ))
-
         error_output = (failed_result.output_data or {}).get("output") or failed_result.error or ""
         debug_ctx = AgentContext(
             task_id=task_id,
@@ -578,48 +476,11 @@ class Orchestrator:
                 "debug_round": debug_round,
             },
             workspace_path=self._memory._workspace_root / "projects" / self._project_id,
-            project_memory=self._memory.get_project_memory(self._project_id),
-            agent_memory=self._memory.get_agent_memory(self._project_id, AgentRole.DEBUG.value),
-            task_memory=self._memory.get_task_memory(self._project_id, task_id),
+            **self._memory.context(self._project_id, task_id, AgentRole.DEBUG.value),
             config=(project.config or {}) if project else {},
         )
 
-        debug_result, run_status = await self._invoke_agent(debug_agent, debug_ctx)
-        duration_ms = int((time.monotonic() - t0) * 1000)
-        async with _db_module.async_session_factory() as db:
-            await db.execute(
-                update(AgentRun).where(AgentRun.id == run_id).values(
-                    status=run_status,
-                    prompt_tokens=debug_result.prompt_tokens,
-                    completion_tokens=debug_result.completion_tokens,
-                    duration_ms=duration_ms,
-                    model=debug_result.model,
-                    error=debug_result.error,
-                    finished_at=datetime.now(timezone.utc),
-                )
-            )
-            await db.commit()
-
-        self._memory.append_agent_memory(self._project_id, AgentRole.DEBUG.value, {
-            "task_id": task_id,
-            "debug_round": debug_round,
-            "status": debug_result.status.value,
-            "duration_ms": duration_ms,
-            "error": debug_result.error,
-            "ts": datetime.now(timezone.utc).isoformat(),
-        })
-        await self._event_bus.emit(BusEvent(
-            type=AGENT_COMPLETED if debug_result.status == TaskStatus.SUCCESS else AGENT_FAILED,
-            project_id=self._project_id, task_id=task_id, run_id=run_id,
-            payload={
-                "role": AgentRole.DEBUG.value, "debug_round": debug_round, "duration_ms": duration_ms,
-                "prompt_tokens": debug_result.prompt_tokens, "completion_tokens": debug_result.completion_tokens,
-                "run_tokens": self._budget.used, "estimated_tokens": self._budget.estimated, "token_budget": self._budget.limit,
-                "error": debug_result.error, "total_tokens": debug_result.total_tokens,
-                "fixes_applied": (debug_result.output_data or {}).get("fixes_applied", []),
-            },
-        ))
-        return debug_result
+        return await self._execute_attempt(debug_agent, debug_ctx, debug_round)
 
     async def _finalize(self, failure: str | None) -> ProjectStatus:
         cancelled = self._cancel_event.is_set()
@@ -766,8 +627,9 @@ class Orchestrator:
                 db.add(TaskDependency(task_id=task_id, depends_on_id=role_to_task_id[dep_role]))
 
     def _save_pm_output(self, pm_output: dict) -> None:
-        self._memory.set_project_memory(self._project_id, "pm_output", pm_output)
-        self._memory.set_project_memory(self._project_id, "project_name", pm_output.get("project_name", ""))
+        self._memory.update_project_memory(self._project_id, {
+            "pm_output": pm_output, "project_name": pm_output.get("project_name", ""),
+        })
 
     async def _load_tasks(self) -> list[Task]:
         async with _db_module.async_session_factory() as db:

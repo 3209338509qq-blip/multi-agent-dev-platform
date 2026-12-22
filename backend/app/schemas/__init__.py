@@ -4,43 +4,19 @@
 """
 from __future__ import annotations
 from datetime import datetime, timezone
-from enum import Enum
-from typing import Any
-from pydantic import BaseModel, Field, ConfigDict, field_validator
+from typing import Annotated, Any
+from pydantic import BaseModel, Field, AfterValidator, ConfigDict
 
-from app.models import RunStatus
-
-
-class ProjectStatus(str, Enum):
-    PLANNING = "planning"
-    ARCHITECTING = "architecting"
-    CODING = "coding"
-    TESTING = "testing"
-    REVIEWING = "reviewing"
-    COMPLETED = "completed"
-    FAILED = "failed"
-    CANCELLED = "cancelled"
+from app.models import AgentRole, ProjectStatus, RunStatus, TaskStatus
 
 
-class TaskStatus(str, Enum):
-    PENDING = "pending"
-    RUNNING = "running"
-    SUCCESS = "success"
-    FAILED = "failed"
-    RETRYING = "retrying"
-    BLOCKED = "blocked"
-    CANCELLED = "cancelled"
+def _utc(value: datetime) -> datetime:
+    # SQLite drops timezone information. A naive JSON timestamp would be read as
+    # browser-local time, even though the database value is UTC.
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
 
 
-class AgentRole(str, Enum):
-    PM = "pm"
-    ARCHITECT = "architect"
-    BACKEND = "backend"
-    FRONTEND = "frontend"
-    TEST = "test"
-    REVIEW = "review"
-    DEBUG = "debug"
-    GIT = "git"
+Timestamp = Annotated[datetime, AfterValidator(_utc)]
 
 
 class ProjectFork(BaseModel):
@@ -68,9 +44,9 @@ class TaskOut(BaseModel):
     input_data: dict[str, Any] | None = None
     output_data: dict[str, Any] | None = None
     error: str | None = None
-    started_at: datetime | None = None
-    finished_at: datetime | None = None
-    created_at: datetime
+    started_at: Timestamp | None = None
+    finished_at: Timestamp | None = None
+    created_at: Timestamp
     dependency_ids: list[str] = Field(default_factory=list)
 
 
@@ -83,8 +59,8 @@ class ProjectOut(BaseModel):
     requirement: str
     workspace_path: str
     config: dict[str, Any]
-    created_at: datetime
-    updated_at: datetime
+    created_at: Timestamp
+    updated_at: Timestamp
 
 
 class ProjectDetailOut(ProjectOut):
@@ -103,15 +79,8 @@ class AgentRunOut(BaseModel):
     total_tokens: int = 0
     duration_ms: int
     error: str | None
-    started_at: datetime
-    finished_at: datetime | None
-
-
-    @field_validator("started_at", "finished_at")
-    @classmethod
-    def restore_utc(cls, value: datetime | None) -> datetime | None:
-        # SQLite drops the timezone from UTC timestamps.
-        return value.replace(tzinfo=timezone.utc) if value and value.tzinfo is None else value
+    started_at: Timestamp
+    finished_at: Timestamp | None
 
 
 class AgentRunPage(BaseModel):
@@ -125,7 +94,7 @@ class EventOut(BaseModel):
     type: str
     task_id: str | None = None
     payload: dict[str, Any] | None = None
-    ts: datetime
+    ts: Timestamp
 
 
 class ProjectIterateRequest(BaseModel):

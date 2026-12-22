@@ -123,6 +123,47 @@ test("v1.7.0: edit custom skill and inspect layered parallel DAG relations", { t
   await page.locator(".skill-preview").getByText("更新后指令内容 v2").waitFor();
 
   const skillRow = page.locator(".skill-item").filter({ hasText: "v17-style" });
+  await t.test("stale edits preserve the draft, merge role changes and reject stale deletion", async t => {
+    const other = await context.newPage();
+    t.after(() => other.close());
+    other.setDefaultTimeout(10000);
+    other.on("pageerror", err => pageErrors.push(err.message));
+    await other.goto(base);
+    await other.getByRole("button", { name: "技能管理" }).click();
+    await other.locator(".skill-item-btn").filter({ hasText: "v17-style" }).click();
+    await other.getByRole("button", { name: "编辑技能" }).click();
+    await other.locator("#sk-title").fill("第二窗口名称");
+    await other.getByRole("checkbox", { name: "Review 审查" }).check();
+    other.once("dialog", dialog => dialog.dismiss());
+    await other.keyboard.press("Escape");
+    assert.equal(await other.locator("#sk-title").inputValue(), "第二窗口名称");
+
+    await page.getByRole("button", { name: "编辑技能" }).click();
+    await page.locator("#sk-body").fill("第一窗口的最新指令");
+    await page.getByRole("checkbox", { name: "Frontend 前端" }).uncheck();
+    await page.getByRole("button", { name: "保存技能修改" }).click();
+    await page.locator(".skill-preview").getByText("第一窗口的最新指令").waitFor();
+
+    await other.getByRole("button", { name: "保存技能修改" }).click();
+    await other.getByRole("alert").filter({ hasText: "技能已被修改或删除" }).waitFor();
+    assert.equal(await other.locator("#sk-title").inputValue(), "第二窗口名称");
+    await other.getByRole("button", { name: "核对最新版本" }).click();
+    await other.getByRole("alert").getByText("第一窗口的最新指令").waitFor();
+    assert(await other.getByRole("button", { name: "保存技能修改" }).isDisabled());
+    await other.getByRole("button", { name: "合并到草稿" }).click();
+    assert.equal(await other.locator("#sk-body").inputValue(), "第一窗口的最新指令");
+    assert.equal(await other.locator("#sk-title").inputValue(), "第二窗口名称");
+    assert.equal(await other.getByRole("checkbox", { name: "Frontend 前端" }).isChecked(), false);
+    assert.equal(await other.getByRole("checkbox", { name: "Review 审查" }).isChecked(), true);
+    await other.getByRole("button", { name: "保存技能修改" }).click();
+    await other.locator(".skill-preview").getByText("第二窗口名称").waitFor();
+
+    page.once("dialog", dialog => dialog.accept());
+    await skillRow.getByRole("button", { name: "删除" }).click();
+    await page.getByRole("alert").filter({ hasText: "技能已被修改或删除" }).waitFor();
+    await skillRow.getByText("第二窗口名称").waitFor();
+  });
+
   page.once("dialog", dialog => dialog.accept());
   await skillRow.getByRole("button", { name: "删除" }).click();
   await page.getByText(/已删除自定义技能 v17-style/).waitFor();

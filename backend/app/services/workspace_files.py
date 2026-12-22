@@ -36,8 +36,8 @@ def _parent(root: Path, relative: Path, create: bool):
 
 
 @contextmanager
-def _regular_at(parent, name, *, writable=False, create=False):
-    flags = (os.O_RDWR if writable else os.O_RDONLY) | (os.O_CREAT if create else 0)
+def _regular_at(parent, name, *, writable=False):
+    flags = os.O_RDWR if writable else os.O_RDONLY
     flags |= (os.O_NOFOLLOW | os.O_NONBLOCK) if os.name == "posix" else os.O_BINARY
     fd = os.open(name, flags, 0o644, dir_fd=parent)
     with os.fdopen(fd, "r+b" if writable else "rb") as stream:
@@ -123,7 +123,7 @@ def write_bytes(root: Path, relative: Path, data: bytes, *, create: bool = True,
         with _parent(root, relative, create and expected_revision in (None, "missing")) as (parent, name):
             original = None
             try:
-                with _regular_at(parent, name) as existing:
+                with _regular_at(parent, name, writable=True) as existing:
                     original = os.fstat(existing.fileno())
                     if expected_revision is not None:
                         if expected_revision == "missing" or original.st_size > MAX_FILE_BYTES:
@@ -146,12 +146,11 @@ def write_bytes(root: Path, relative: Path, data: bytes, *, create: bool = True,
 
 def write_text(root: Path, relative: Path, text: str, *, create=True, expected: str | None = None, exclusive=False):
     data = text.encode("utf-8")
+    # Reports and architecture documents need the same atomic installation as edited files.
+    if not exclusive and expected is None:
+        return write_bytes(root, relative, data, create=create)
     with _parent(root, relative, create) as (parent, name):
-        if exclusive or expected is not None:
-            return _install(parent, name, data, expected)
-        with _regular_at(parent, name, writable=True, create=create) as stream:
-            stream.write(data)
-            stream.truncate()
+        return _install(parent, name, data, expected)
 
 
 def undo_write(root: Path, relative: Path, content: str, previous: str | None, written: os.stat_result):
