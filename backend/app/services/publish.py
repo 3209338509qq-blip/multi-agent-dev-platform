@@ -12,7 +12,7 @@ import zipfile
 
 from fastapi import HTTPException
 
-from app.agents.git import _run_git
+from app.agents.git import _run_git, automated_commit_args
 from app.schemas import GitHubPublishRequest
 
 
@@ -49,7 +49,7 @@ async def publish_snapshot(gh: str, data: bytes, body: GitHubPublishRequest) -> 
                 raise HTTPException(503, "GitHub CLI 尚未登录，请先在终端运行 gh auth login")
             for args in (["init", "-b", "main"], ["add", "-f", "--", "."],
                          ["-c", "user.name=MADP Agent", "-c", "user.email=agent@madp.local",
-                          "commit", "-m", "Initial MADP delivery"]):
+                          *automated_commit_args("Initial MADP delivery")]):
                 code, _, _ = await _run_git(args, repo)
                 if code:
                     raise HTTPException(500, "创建交付快照失败，请检查本机 Git 配置")
