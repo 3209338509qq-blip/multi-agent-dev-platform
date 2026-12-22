@@ -89,6 +89,9 @@ async def test_export_project_report_markdown_and_errors():
         assert "120 / 30 / 170" in body
         assert "最近一次运行加载的技能**：暂无记录" in body
         assert "333 Token" in body and "本地估算" in body
+        metrics = (await client.get("/api/projects/rep-1/metrics")).raise_for_status().json()
+        assert metrics["total_tokens"] == 170
+        assert metrics["estimated_tokens"] == 333
         assert "https://github.com/example/ledger" in body
         assert "通过 8 / 失败 0 / 跳过 0 / 共 8 项" in body
         assert "Docker 容器沙箱" in body
@@ -159,6 +162,7 @@ async def test_usage_preserves_large_totals_and_ignores_invalid_event_counts():
         assert sorted(run["total_tokens"] for run in page["items"]) == [0] * (len(counts) - 1) + [large]
         metrics = (await client.get(f"{url}/metrics")).raise_for_status().json()
         assert metrics["total_tokens"] == large
+        assert metrics["estimated_tokens"] == large
         report = (await client.get(f"{url}/report")).raise_for_status().text
         assert f"0 / 0 / {large:,}" in report
         assert f"{large:,} Token" in report

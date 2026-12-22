@@ -15,6 +15,7 @@ from tenacity import (
     retry_if_exception, before_sleep_log,
 )
 
+from app.config import DEFAULT_LLM_TIMEOUT_SECONDS
 from app.llm import (
     ChatMessage, LLMProvider, LLMResponse, SchemaValidationError, require_json_fields,
 )
@@ -135,7 +136,7 @@ def _read_response(resp: httpx.Response, requested_model: str, api_key: str) -> 
 
 class OpenAICompatProvider(LLMProvider):
     def __init__(self, base_url: str, api_key: str, model: str = "deepseek-chat",
-                 timeout: float = 120.0, max_retries: int = 3) -> None:
+                 timeout: float = DEFAULT_LLM_TIMEOUT_SECONDS, max_retries: int = 3) -> None:
         self._base_url = base_url.rstrip("/")
         self._is_deepseek = httpx.URL(self._base_url).host == "api.deepseek.com"
         self._api_key = api_key
@@ -171,7 +172,10 @@ class OpenAICompatProvider(LLMProvider):
         if json_output and self._is_deepseek:
             payload["response_format"] = {"type": "json_object"}
             payload["thinking"] = {"type": "disabled"}
-        req_timeout = timeout or self._timeout
+        # Long reviews need a generous read timeout but should not extend the
+        # wait for an unreachable model server.
+        seconds = self._timeout if timeout is None else timeout
+        req_timeout = httpx.Timeout(seconds, connect=min(15.0, seconds))
         t0 = time.monotonic()
         async for attempt in AsyncRetrying(
             retry=retry_if_exception(_is_retryable),
@@ -183,7 +187,7 @@ class OpenAICompatProvider(LLMProvider):
             with attempt:
                 check_budget()
                 try:
-                    resp = await client.post("/chat/completions", json=payload, timeout=httpx.Timeout(req_timeout))
+                    resp = await client.post("/chat/completions", json=payload, timeout=req_timeout)
                 except httpx.TimeoutException:
                     raise httpx.TimeoutException("模型请求超时，请稍后重试。") from None
                 except httpx.TransportError:

@@ -169,6 +169,7 @@ export interface ProjectMetrics {
   total_prompt_tokens: number;
   total_completion_tokens: number;
   total_tokens: number;
+  estimated_tokens?: number;
   total_duration_ms: number;
   runs: AgentRun[];
 }
