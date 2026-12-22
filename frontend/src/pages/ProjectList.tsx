@@ -59,6 +59,11 @@ const PRESETS = [
     name: "轻量任务看板",
     requirement: "实现一个个人任务看板应用，支持待办/进行中/已完成三列状态切换、优先级标签、截止日期提醒与关键词搜索。",
   },
+  {
+    label: "库存台账",
+    name: "小仓库 · 库存台账",
+    requirement: "开发一个中文库存台账。按唯一 SKU 登记商品、名称和库存下限，初始库存为零。支持入库、领用、按时间倒序查看每件商品的流水和结余，库存小于或等于下限时显示补货提醒。并发领用不能超卖，失败时库存和流水都保持不变。使用 SQLite 保存数据，重启后可继续使用。提供手机可用的网页和覆盖库存边界、事务回滚的自动化测试。",
+  },
 ];
 
 export default function ProjectList({ onOpen, supportsSkills }: {
@@ -97,6 +102,16 @@ export default function ProjectList({ onOpen, supportsSkills }: {
     setName("");
     setReq("");
     setSelectedSkillIds(null);
+    setError("");
+  }
+
+  const currentPreset = PRESETS.find(item => item.name === name && item.requirement === req);
+
+  function applyPreset(preset: typeof PRESETS[number]) {
+    if (!currentPreset && (name || req) &&
+        !window.confirm("使用模板会替换当前项目名称和需求，保留已选技能。继续吗？")) return;
+    setName(preset.name);
+    setReq(preset.requirement);
     setError("");
   }
 
@@ -216,8 +231,9 @@ export default function ProjectList({ onOpen, supportsSkills }: {
                 <button
                   key={preset.label}
                   type="button"
+                  aria-current={preset === currentPreset ? "true" : undefined}
                   disabled={loading} className="preset-chip"
-                  onClick={() => { setName(preset.name); setReq(preset.requirement); }}
+                  onClick={() => applyPreset(preset)}
                 >
                   {preset.label}
                 </button>

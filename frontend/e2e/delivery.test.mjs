@@ -563,11 +563,18 @@ test("integrated demo with FastAPI, SQLite, Vite and Chromium", { timeout: 90000
       (page) => page.request.post(projectAPI(id) + "/run"),
     ));
     assert.deepEqual(starts.map((r) => r.status()).sort(), [200, 409, 409]);
-    await until("paused backend task", async () => byRole(await getProject(controller, id), "backend")?.status === "running");
-    await observer.getByText("agent_started", { exact: true }).first().waitFor();
+    // The frontend finishes independently. Drain its last event before taking
+    // the offline snapshot, including frames already delivered but not rendered.
+    await until("paused backend and finished frontend", async () => {
+      const project = await getProject(controller, id);
+      return byRole(project, "backend")?.status === "running" && byRole(project, "frontend")?.status === "success";
+    });
+    const seen = (await history(controller, id)).map(event => event.seq);
+    await until("observer caught up before disconnect", async () =>
+      (await renderedSeqs(observer)).at(-1) === seen.at(-1));
+    assert.deepEqual(await renderedSeqs(observer), seen);
     offline = true;
     await observerSocket.close();
-    const seen = await renderedSeqs(observer);
     const { count } = await json(await controller.request.post("/api/e2e/projects/" + id + "/legacy-events"));
     await controller.getByRole("button", { name: "取消运行" }).click();
     await controller.getByText("project_cancelled", { exact: true }).waitFor();

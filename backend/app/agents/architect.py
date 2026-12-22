@@ -41,7 +41,7 @@ ARCHITECT_SYSTEM_PROMPT = """你是一个资深架构师（Architect Agent）。
 }
 
 注意：
-- 技术栈优先使用：Python FastAPI + SQLAlchemy + SQLite（本地）/ PostgreSQL（生产）
+- 尊重需求中明确指定的数据库和访问方式，未指定时优先使用 FastAPI + SQLAlchemy + SQLite
 - 前端使用：单文件 HTML + 嵌入式 JS/CSS（简化部署，避免 Node.js 构建复杂性）
 - 或者 React + Vite（如果需求复杂度需要）
 - 数据库设计要考虑索引和外键
@@ -51,11 +51,11 @@ ARCHITECT_SYSTEM_PROMPT = """你是一个资深架构师（Architect Agent）。
 # 后端技术栈约束（引导 LLM 输出符合项目规范的技术选型）
 BACKEND_TECH_GUIDE = """
 技术栈约束：
-- 后端使用 Python 3.12 + FastAPI，需要持久化时使用 SQLAlchemy 2.0
-- 数据库使用 SQLite（本地开发）/ PostgreSQL（生产）
+- 后端使用 Python 3.12 + FastAPI。需要持久化且无指定方案时默认 SQLAlchemy 2.0
+- 数据库默认 SQLite（本地开发）/ PostgreSQL（生产）。要求标准库 sqlite3 时直接使用参数化 SQL
 - 前端优先使用单文件 HTML（嵌入式 JS/CSS），复杂项目可用 React+Vite
 - 测试使用 pytest
-- 所有代码必须模块化（不把所有代码塞进一个文件）
+- 按业务边界划分模块，小项目合并相关路由，避免不必要的空文件和分层。架构文档简要说明关键决策
 """
 
 

@@ -1,9 +1,13 @@
 """Billable end-to-end test of an isolated production Compose deployment."""
+import argparse
 import asyncio
 from contextlib import asynccontextmanager
+from hashlib import sha256
+from io import BytesIO
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import subprocess
 import sys
@@ -14,7 +18,7 @@ from zipfile import ZipFile
 import httpx
 
 from check_compose import ROOT, UP, isolated_stack, wait_ready
-from live_delivery import run_project, verify
+from live_delivery import DISCOUNT, INVENTORY, run_project, verify
 
 sys.path.insert(0, str(ROOT / "backend"))
 MAX_CALLS = 12
@@ -24,6 +28,16 @@ TASK_MAX_RETRIES=1
 DEBUG_MAX_ROUNDS=2
 PROJECT_TOKEN_BUDGET=100000
 """
+
+
+def model_timeout():
+    try:
+        seconds = int(os.getenv("MADP_SMOKE_TIMEOUT_SECONDS", "185"))
+        if 30 <= seconds <= 600:
+            return seconds
+    except ValueError:
+        pass
+    raise SystemExit("MADP_SMOKE_TIMEOUT_SECONDS must be an integer between 30 and 600")
 
 
 def credentials():
@@ -60,7 +74,7 @@ def check_request(request, model, count):
 async def forward(proc, endpoint, model, key, calls):
     # Only forward the selected model to the fixed host endpoint. Never accept a
     # destination or headers from the container. No host listening socket is needed.
-    async with httpx.AsyncClient(timeout=httpx.Timeout(185, connect=15), trust_env=False) as client:
+    async with httpx.AsyncClient(timeout=httpx.Timeout(model_timeout(), connect=15), trust_env=False) as client:
         while line := await proc.stdout.readline():
             request = json.loads(line)
             check_request(request, model, len(calls))
@@ -123,18 +137,55 @@ async def relay(command, env, upstream, calls):
             await proc.wait()
 
 
-def export_sources(root):
-    from app.services.artifacts import allowed
+def export_sources(root, destination=None):
+    with ZipFile(root / "delivery.zip") as archive:
+        export_entries(archive, destination or root / "exported", ("src/backend/", "src/frontend/"))
+
+
+def export_entries(archive, destination, prefixes):
+    from app.services.artifacts import MAX_FILE_BYTES, MAX_FILES, MAX_TOTAL_BYTES, allowed
     from app.services.workspace_files import create_binary
 
-    with ZipFile(root / "delivery.zip") as archive:
-        for item in archive.infolist():
-            name = item.filename
-            if name.startswith(("src/backend/", "src/frontend/")) and allowed(name.split("/")):
-                create_binary(root / "exported", Path(name), archive.read(item))
+    entries = archive.infolist()
+    if len(entries) > MAX_FILES or sum(entry.file_size for entry in entries) > MAX_TOTAL_BYTES:
+        raise ValueError("Delivery exceeds project export limits")
+    for item in entries:
+        name = item.filename
+        if name.startswith(prefixes) and allowed(name.split("/")):
+            if item.file_size > MAX_FILE_BYTES or name.count("/") > 32:
+                raise ValueError("Invalid source entry in delivery")
+            create_binary(destination, Path(name), archive.read(item))
 
 
-async def develop(root, stack, upstream):
+def previous_backend(directory, root):
+    """Stage only the failed inventory project's public backend, never its settings or Git data."""
+    from app.services.artifacts import MAX_TOTAL_BYTES
+
+    directory = directory.resolve(strict=True)
+    if (directory.parent != ROOT / "dist/live" or not directory.name.startswith("compose-inventory-")
+            or not (directory / "failure.json").is_file()):
+        raise ValueError("Expected a failed inventory run under dist/live")
+    source = directory / "unfinished.zip"
+    if source.is_symlink() or not source.is_file() or source.stat().st_size > 2 * MAX_TOTAL_BYTES:
+        raise ValueError("Expected a regular, bounded unfinished.zip")
+    data = source.read_bytes()
+    with ZipFile(BytesIO(data)) as archive:
+        export_entries(archive, root / "starting", ("src/backend/",))
+    if not (root / "starting/src/backend/app.py").is_file():
+        raise ValueError("The failed run did not produce src/backend/app.py")
+    return sha256(data).hexdigest()
+
+
+def copy_backend(compose, root, project):
+    project_id = project["id"]
+    path = "/workspace/projects/" + project_id
+    if not re.fullmatch("[0-9a-f]{32}", project_id) or project["workspace_path"] != path:
+        raise ValueError("Unexpected Compose workspace")
+    compose("exec", "-T", "backend", "mkdir", path + "/src")
+    compose("cp", str(root / "starting/src/backend"), "backend:" + path + "/src/")
+
+
+async def develop(root, stack, upstream, scenario, repair_seconds=0, starting_sha=None):
     compose, command, env = stack
     web = "http://" + compose("port", "frontend", "80").strip()
     with httpx.Client(base_url=web, trust_env=False) as probe:
@@ -145,10 +196,16 @@ async def develop(root, stack, upstream):
         async with relay(command, env, upstream, calls) as settings:
             response = (await client.put("/api/system/config", json=settings)).raise_for_status()
             assert response.json()["compose_mode"] and response.json()["has_api_key"]
-            project, path, seq, payload = await run_project(client)
+            try:
+                prepare = (lambda project: copy_backend(compose, root, project)) if starting_sha else None
+                project, path, seq, payload = await run_project(
+                    client, scenario, repair_seconds=repair_seconds, prepare_workspace=prepare)
+            except Exception:
+                await save_diagnostics(client, root, calls)
+                raise
         head = compose("exec", "-T", "backend", "git", "-C", project["workspace_path"],
                        "rev-parse", "HEAD", capture=True).strip()
-        evidence = await verify(client, root, path, seq, payload, head, sandbox="local")
+        evidence = await verify(client, root, path, seq, payload, head, sandbox="local", scenario=scenario)
         metrics = (await client.get(path + "/metrics")).raise_for_status().json()
         if sum(200 <= code < 300 for code in calls) < 5:
             raise RuntimeError("Expected successful model calls for all five model-driven stages")
@@ -156,17 +213,51 @@ async def develop(root, stack, upstream):
                 or metrics["total_tokens"] + evidence["estimated"] != evidence["budget_used"]
                 or evidence["budget_used"] <= 0):
             raise RuntimeError("Token accounting differs between run events and project metrics")
-        evidence.update(model_calls=calls, reported_tokens=metrics["total_tokens"], compose=True)
+        evidence.update(model_calls=calls, reported_tokens=metrics["total_tokens"], compose=True,
+                        scenario="inventory" if scenario == INVENTORY else "discount")
+        if starting_sha:
+            evidence["starting_archive_sha256"] = starting_sha
         (root / "evidence.json").write_text(json.dumps(evidence, ensure_ascii=False, indent=2), encoding="utf-8")
         export_sources(root)
         subprocess.run(["node", "frontend/scripts/check-compose.mjs", web, project["id"], project["name"]],
                        cwd=ROOT, check=True, timeout=60)
 
 
+async def save_diagnostics(client, root, calls):
+    """Keep failure evidence from this isolated stack before its volumes disappear."""
+    try:
+        projects = (await client.get("/api/projects")).raise_for_status().json()
+        if len(projects) == 1:
+            path = "/api/projects/" + projects[0]["id"]
+            tasks = (await client.get(path + "/tasks")).raise_for_status().json()
+            summary = [{"role": task["agent_role"], "status": task["status"], "error": task.get("error")}
+                       for task in tasks]
+            (root / "failure.json").write_text(json.dumps(
+                {"model_calls": calls, "tasks": summary}, ensure_ascii=False, indent=2), encoding="utf-8")
+            data = (await client.get(path + "/artifacts/download")).raise_for_status()
+            if data.headers.get("content-type") == "application/zip":
+                (root / "unfinished.zip").write_bytes(data.content)
+    except (httpx.HTTPError, OSError, KeyError, TypeError, ValueError) as exc:
+        print("Could not save all diagnostics:", type(exc).__name__)
+
+
 async def main():
     from app.agents.test_agent import TestAgent
 
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--scenario", choices=("discount", "inventory"), default="discount")
+    parser.add_argument("--resume-backend", type=Path, help="Reuse backend source from a failed inventory run")
+    parser.add_argument("--repair-seconds", type=int, default=os.getenv("MADP_SMOKE_REPAIR_SECONDS", "0"),
+                        help="Wait once for a manual repair and restart after a failed project (0–300s)")
+    args = parser.parse_args()
+    if args.resume_backend and args.scenario != "inventory":
+        parser.error("--resume-backend requires --scenario inventory")
+    if not 0 <= args.repair_seconds <= 300:
+        parser.error("--repair-seconds must be between 0 and 300")
+    scenario = INVENTORY if args.scenario == "inventory" else DISCOUNT
     upstream = credentials()
+    # Leave room for transport over compose exec before the backend retries.
+    settings = SETTINGS + f"LLM_TIMEOUT_SECONDS={model_timeout() + 15}\n"
     # The relay alone needs the key. Do not inherit it into Docker or Chromium CLIs.
     for name, value in list(os.environ.items()):
         if name == "MADP_SMOKE_API_KEY" or value.strip() == upstream[2]:
@@ -177,12 +268,17 @@ async def main():
                    cwd=ROOT / "frontend", check=True, timeout=30)
     output = ROOT / "dist/live"
     output.mkdir(parents=True, exist_ok=True)
-    root = Path(mkdtemp(dir=output, prefix="compose-"))
+    root = Path(mkdtemp(dir=output, prefix=f"compose-{args.scenario}-"))
     print("Evidence:", root, flush=True)
-    with isolated_stack(SETTINGS) as stack:
+    starting_sha = previous_backend(args.resume_backend, root) if args.resume_backend else None
+    with isolated_stack(settings) as stack:
         compose, _, _ = stack
         compose(*UP, "--build")
-        await asyncio.wait_for(develop(root, stack, upstream), 1800)
+        await asyncio.wait_for(develop(root, stack, upstream, scenario, args.repair_seconds, starting_sha), 1800)
+    if scenario == INVENTORY:
+        subprocess.run([sys.executable, "scripts/verify_inventory.py", str(root)],
+                       cwd=ROOT, check=True, timeout=240)
+        return
     subprocess.run(["node", "frontend/scripts/check-live-delivery.mjs", str(root), "--exported"],
                    cwd=ROOT, check=True, timeout=120)
 

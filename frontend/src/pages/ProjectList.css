@@ -8,6 +8,19 @@
   font-size: 12px;
 }
 .project-draft > span { flex: 1 1 180px; }
+#project-requirement {
+  field-sizing: content;
+  min-width: 0;
+  min-height: calc(3lh + 20px);
+  max-height: min(55vh, 16lh);
+  resize: vertical;
+  overflow-wrap: anywhere;
+}
+.form-panel .preset-chip[aria-current="true"] {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
 .project-overview .filter-tabs {
   max-width: 100%;
   flex-wrap: wrap;
@@ -15,6 +28,7 @@
 }
 .project-overview .project-row { min-width: 0; }
 @media (max-width: 520px) {
+  .form-panel .preset-chip { min-height: 34px; }
   .project-overview .filter-tabs {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));

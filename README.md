@@ -80,7 +80,7 @@ make demo
 
 ### 测试环境与试跑
 
-- **本地测试**是默认选项。uv 在临时虚拟环境安装 pytest 及生成项目的依赖。生成代码仍有当前用户的本机权限，限可信项目。
+- **本地测试**是默认选项。每次运行都会把 `src/` 下可交付的源码复制到新的临时目录，跳过数据库、隐藏文件与链接。uv 使用临时虚拟环境安装 pytest 及项目依赖。这样可避免相对路径下的测试数据污染项目或影响下次重跑。生成代码仍有当前用户的权限，只能用于可信项目。
 - **Docker 测试**要求运行平台的机器能直接使用 Docker，并提前执行 `make sandbox-image`。选择 Docker 后，运行前检查镜像，缺失时停止。测试容器禁用外网，源码只读挂载，在临时副本中执行，限 512 MiB、1 CPU 和 128 个进程。镜像预装常用 FastAPI 依赖，不在线安装生成的 requirements.txt。其他依赖需审核并加入 [test.Dockerfile](docker/test.Dockerfile) 后重建。
 - **本地试跑**独立于测试设置。纯前端模式提供静态文件。后端和全栈模式在本机创建临时 Python 环境，安装依赖并执行生成的 ASGI 应用，仅用于可信代码。全栈模式在同一端口处理网页和 `/api/*`、`/docs`、`/redoc`、`/openapi.json`、WebSocket。要求 `src/frontend/index.html` 和后端入口 `app/main.py`、`main.py` 或 `app.py`，实例名称为 `app`。后台服务监听本机随机端口，可以手动停止。
 - **部署边界**。工作台按单用户、单后端进程运行。默认 SQLite 数据库在 `backend/data/`，工作区在 `workspace/`。已有 `.env` 中的相对工作区按后端启动目录解析。服务没有多用户认证，勿直接暴露到公网。
@@ -137,7 +137,21 @@ make test-frontend
 4. 后端容器内的临时 Python 环境至少要通过 4 项业务测试。脚本核对 Git HEAD、审查结论、事件回放、用量、报告和版本 ZIP。随后用导出的代码在无外网的独立 Docker 容器执行 17 项接口检查。Chromium 在手机和桌面宽度下实际提交两组价格，检查金额与半分进位。
 5. 结束后自动清理测试栈。交付物保存在 `dist/live/compose-*/` 下，包括 `delivery.zip`、`report.md`、`evidence.json` 和两张截图。重新验证已导出页面可执行 `node frontend/scripts/check-live-delivery.mjs <验收输出目录> --exported`，不会再次调用模型。
 
-工作台默认等待模型响应 200 秒，连接阶段最多 15 秒。可通过 `LLM_TIMEOUT_SECONDS` 调整响应超时。项目指标中的 `total_tokens` 仅包含服务商上报的用量，`estimated_tokens` 汇总已结束运行中未上报部分的本地估算，仅用于预算管理。真实模型验收的 `model_calls` 数组记录每次 HTTP 状态，传输失败记为 502。
+工作台默认等待模型响应 200 秒，连接阶段最多 15 秒。可通过 `LLM_TIMEOUT_SECONDS` 调整响应超时。上述真实模型 Compose 验收单独使用 `MADP_SMOKE_TIMEOUT_SECONDS` 设置宿主机等待时间（30 到 600 秒，默认 185 秒）。测试后端额外预留 15 秒转发时间，模型网关自身的超时仍需单独配置。项目指标中的 `total_tokens` 仅包含服务商上报的用量，`estimated_tokens` 汇总已结束运行中未上报部分的本地估算，仅用于预算管理。真实模型验收的 `model_calls` 数组记录每次 HTTP 状态，传输失败记为 502。
+
+第一次开发失败后需要检查源码时，可在运行真实模型 Compose 验收前设置 `MADP_SMOKE_REPAIR_SECONDS=300`（默认 0，最多 300 秒）。脚本会打印临时工作台地址。在窗口期内核对测试输出，通过「成果文件」修正问题，点击「重新运行」。只等待一次，取消或第二次失败时直接退出。脚本不会自行修改断言或发起下一轮开发。手动重跑可能计费，每轮各有预算，整次验收仍共用 12 次请求和 30 分钟上限。成功后的 `evidence.json` 保留上次失败的事件序号和用量，`budget_used` 是两轮合计。
+
+### 库存台账的端到端验收
+
+新建项目时可选择「库存台账」模板。若要自动核对接口、流水和浏览器操作，沿用上面的真实模型验收环境，执行 `make test-inventory-live`。该命令使用带有明确接口和页面约定的需求，最多调用模型 12 次，可能计费。还需准备 `nginx:1.27-alpine` 镜像（缺失时 Compose 会拉取），并允许 Docker 读写 `dist/live`。
+
+1. 四个工作台服务完成开发，生成的项目必须通过至少 6 项 pytest 业务测试、模型审查和 Git 提交核对。PostgreSQL 保存平台数据，生成的应用独立使用 SQLite。
+2. 工作台测试栈关闭后，脚本从交付 ZIP 重新提取源码，用另一套 Compose 启动双进程 FastAPI 和 Nginx。API 只连接内部网络，网页使用本机随机端口。独立请求验证严格整数校验、重复建档、低库存临界点、并发领用和失败回滚。强制重建 API 容器后，再次核对余额和流水并继续记账。
+3. Chromium 在桌面和手机宽度下实际建档、入库、领用、筛选和刷新，核对超额领用提示和流水。最后再对 10 个商品逐个发起并发领用，每批 16 个请求争取 5 件库存，逐条核对流水和结余。脚本随后清理临时容器和数据库。报告、交付包、截图和验收记录保存在命令打印的 `dist/live/compose-inventory-*/` 目录中。开发阶段失败时会尝试保留 `failure.json` 与未完成的 `unfinished.zip`，二者不能作为验收通过的依据。
+
+使用 `make verify-inventory RUN_DIR=dist/live/compose-inventory-实际目录名` 可对同一个交付包重新执行第 2、3 步，无需模型密钥。只对可信的本机交付目录执行。命令校验 ZIP 摘要，每次使用新数据库，成功后更新 `evidence.json` 和截图。
+
+如果开发失败且已保存包含 `src/backend/app.py` 的 `unfinished.zip`，可执行 `make resume-inventory-live RUN_DIR=dist/live/compose-inventory-失败目录名`。这个命令会将原有后端源码和测试提供给模型，重新调用模型并可能计费。请先核对源码内容和模型地址。新项目只复制允许交付的后端文件，不复制前端、数据库、Git 历史或旧审查结果。全部角色重新执行，验收记录以 `starting_archive_sha256` 标明起始压缩包，保留原目录。
 
 ### 本机完整交付验收
 
