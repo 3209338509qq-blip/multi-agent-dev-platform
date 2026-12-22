@@ -14,7 +14,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
-from app import database
+from app import config, database
 from app.api.project_access import check_project_version, exclusive_workspace, require_project
 from app.config import get_settings as _get_settings
 from app.database import get_db
@@ -406,10 +406,18 @@ async def diff_delivery(
     return JSONResponse(changes, headers={"Cache-Control": "no-store"})
 
 
+_COMPOSE_PREVIEW_MESSAGE = "Compose 未开放试跑端口，请使用 HTML 沙箱预览或下载项目后在本机试跑。"
+
+
 @router.get("/{project_id}/preview/status")
 async def preview_status(project_id: str, db: AsyncSession = Depends(get_db)):
     project = await require_project(db, project_id)
     workspace = _resolve_project_workspace(project)
+    if config.IN_COMPOSE:
+        return {
+            "running": False, "mode": None, "port": None, "url": None,
+            "available_modes": [], "disabled_reason": _COMPOSE_PREVIEW_MESSAGE,
+        }
     return preview_runner.status(project_id, workspace)
 
 
@@ -418,6 +426,8 @@ async def preview_start(project_id: str, mode: str = "auto", db: AsyncSession = 
     if mode not in {"auto", "frontend", "backend", "fullstack"}:
         raise HTTPException(422, "mode 必须为 auto、frontend、backend 或 fullstack")
     project = await require_project(db, project_id)
+    if config.IN_COMPOSE:
+        raise HTTPException(409, _COMPOSE_PREVIEW_MESSAGE)
     if project.status in ACTIVE_PROJECT_STATUSES:
         raise HTTPException(409, "请等待项目运行结束后再试跑")
     workspace = _resolve_project_workspace(project)

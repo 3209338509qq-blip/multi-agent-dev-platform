@@ -22,6 +22,7 @@ export default function SettingsModal({ onClose, onSaved }: {
   const [apiKey, setApiKey] = useState("");
   const [hasKey, setHasKey] = useState(false);
   const [sandbox, setSandbox] = useState("local");
+  const [compose, setCompose] = useState(false);
   const [debugRounds, setDebugRounds] = useState("");
   const [tokenBudget, setTokenBudget] = useState("");
   const [maxParallel, setMaxParallel] = useState("");
@@ -49,6 +50,7 @@ export default function SettingsModal({ onClose, onSaved }: {
         setModel(cfg.llm_model);
         setHasKey(cfg.has_api_key);
         setSandbox(cfg.sandbox_backend || "local");
+        setCompose(!!cfg.compose_mode);
         setDebugRounds(String(cfg.debug_max_rounds));
         setTokenBudget(String(cfg.project_token_budget));
         setMaxParallel(String(cfg.max_parallel_tasks));
@@ -127,7 +129,7 @@ export default function SettingsModal({ onClose, onSaved }: {
       setHasKey(updated.has_api_key);
       setSavedUrl(updated.llm_base_url);
       setApiKey("");
-      setSavedMsg("已保存到 .env，下次运行将使用新设置。");
+      setSavedMsg(`已保存到 ${compose ? "Compose 数据卷" : ".env"}，下次运行将使用新设置。`);
       onSaved();
     } catch (err) {
       setError(String(err));
@@ -169,6 +171,7 @@ export default function SettingsModal({ onClose, onSaved }: {
 
             <label htmlFor="cfg-base-url">模型接口地址（OpenAI 兼容 Base URL）</label>
             <input id="cfg-base-url" disabled={busy} maxLength={500} type="url" value={baseUrl} onChange={e => changeEndpoint(e.target.value)} required />
+            {compose && <small className="subtle">请填写后端容器可访问的地址。localhost 和 127.0.0.1 指向容器自身。</small>}
 
             <label htmlFor="cfg-model">模型名称（Model ID）</label>
             <input id="cfg-model" disabled={busy} maxLength={200} value={model} onChange={e => setModel(e.target.value)} required />
@@ -189,10 +192,12 @@ export default function SettingsModal({ onClose, onSaved }: {
 
             <label htmlFor="cfg-sandbox">测试执行沙箱</label>
             <select id="cfg-sandbox" disabled={busy} value={sandbox} onChange={e => setSandbox(e.target.value)}>
-              <option value="local">本地 Python 虚拟环境</option>
-              <option value="docker">Docker 容器沙箱（无外网、只读源码）</option>
+              <option value="local">{compose ? "后端容器内的 Python 虚拟环境" : "本地 Python 虚拟环境"}</option>
+              <option value="docker" disabled={compose}>Docker 容器沙箱（无外网、只读源码）</option>
             </select>
-            <small className="subtle">{sandbox === "docker"
+            <small className="subtle">{compose
+              ? "Compose 未连接宿主 Docker。虚拟环境内的代码可访问容器文件、工作区和网络，请仅运行可信代码。"
+              : sandbox === "docker"
               ? "需要运行中的 Docker 和已预装测试依赖的 madp-test:local 镜像。条件不满足时测试会停止，不会切换到本地执行。"
               : "虚拟环境仅隔离 Python 依赖。生成的代码仍可访问本机文件和网络，请仅运行可信代码。"}</small>
 

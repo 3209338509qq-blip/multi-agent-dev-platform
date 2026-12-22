@@ -44,6 +44,31 @@ async def client(monkeypatch, tmp_path):
         config.get_settings.cache_clear()
 
 
+async def test_compose_recreation_preserves_settings_and_endpoint_binding(client, monkeypatch):
+    monkeypatch.setattr(config, "IN_COMPOSE", True)
+    monkeypatch.setattr(config, "ENV_FILE", config.ENV_FILE.parent / "data" / "settings.env")
+    os.environ.update(LLM_API_KEY=KEY, LLM_BASE_URL=URL, LLM_MODEL="bootstrap", REDIS_URL="redis://redis")
+    assert (await client.put("/api/system/config", json={**CONFIG, "sandbox_backend": "docker"})).status_code == 422
+    saved = await client.put("/api/system/config", json=CONFIG)
+    assert saved.json()["compose_mode"] and saved.json()["has_api_key"]
+    assert KEY not in config.ENV_FILE.read_text() and KEY not in saved.text
+    assert os.environ["LLM_MODEL"] == "bootstrap"
+    config.ENV_FILE.write_text(config.ENV_FILE.read_text() + "REDIS_URL=redis://wrong\n")
+    config.get_settings.cache_clear()
+    assert config.get_settings().llm_model == CONFIG["llm_model"]
+    assert config.get_settings().llm_api_key == KEY
+    assert config.get_settings().redis_url == "redis://redis"
+
+    os.environ.update(LLM_BASE_URL="https://other.invalid/v1", LLM_API_KEY="rotated")
+    config.get_settings.cache_clear()
+    assert config.get_settings().llm_base_url == URL
+    assert config.get_settings().llm_api_key == ""
+    saved = await client.put("/api/system/config", json={**CONFIG, "llm_api_key": "saved-key"})
+    assert saved.status_code == 200 and "saved-key" not in saved.text
+    config.get_settings.cache_clear()
+    assert config.get_settings().llm_api_key == "saved-key"
+
+
 async def test_config_preserves_omitted_options_and_dotenv_literals(client):
     model = 'model #1 "quoted" \\t'
     changed = await client.put("/api/system/config", json={**CONFIG, "llm_model": model})

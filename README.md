@@ -87,7 +87,21 @@ make demo
 
 ### Docker Compose
 
-可先运行 `make compose-config` 静默校验，缺少 `.env` 时仅校验步骤使用 `.env.example`。实际启动前从 `.env.example` 创建 `.env` 并配置模型，再运行 `make compose-up`，打开 [localhost](http://localhost/)。Compose 启动 Nginx、FastAPI、PostgreSQL 和 Redis。使用 `make down` 停止。Compose 默认未挂载主机 Docker 套接字或 GitHub CLI，容器中的回环试跑端口也未映射到主机。需要这些功能时推荐本机启动。
+需要已启动的 Docker、Buildx、支持 `up --wait` 的 Compose 和宿主机 Python 3。运行以下命令即可启动 Nginx、FastAPI、PostgreSQL 和 Redis。没有 `.env` 时，Make 会使用不含密钥的 `.env.example`。
+
+```bash
+make compose-config
+make compose-up
+```
+
+启动命令等待四个容器就绪，再从宿主机核对两个端口的响应。默认打开[工作台](http://127.0.0.1/)，后端在 [8000 端口](http://127.0.0.1:8000/health)。若端口冲突，可运行 `MADP_WEB_PORT=8080 MADP_BACKEND_PORT=18000 make compose-up`，也可将这两个变量分行写入仓库根目录的 `.env`。两个端口都只绑定本机回环地址。
+
+- 用右上角的「配置模型密钥」设置模型。接口地址必须能从后端容器访问，容器内的 `localhost` 指向容器自身。网页保存的设置优先于启动时注入的同名配置，保存在 `backend-data` 卷的 `settings.env` 中。手动填写的密钥以明文保存，文件权限为 `0600`，请保护数据卷和备份。只在启动环境中提供的密钥不会复制到此文件。
+- `/health` 检查后端是否存活。`/health/ready` 检查数据库和已配置的 Redis，依赖异常返回 HTTP 503。两个地址均可从工作台端口访问。事件仍经进程内总线传递，并写入数据库供回放。
+- `make down` 停止服务并保留数据库、设置卷和 `workspace/`。不要在需要保留数据时执行 `down --volumes`。
+- Compose 中的项目测试使用后端容器里的 Python 虚拟环境，能访问挂载的工作区、容器设置和网络，仅适合可信代码。HTML 沙箱预览仍可用。使用独立 Docker 测试沙箱、本地服务试跑或 GitHub CLI 发布时，请在宿主机启动平台。默认配置未挂载 Docker 套接字和 GitHub 凭据。
+
+安装开发依赖和 Chromium 后，运行 `make test-compose` 可复验完整服务。脚本使用随机端口、临时卷和仅在测试容器内监听的固定模型响应，执行七个角色的项目交付、真实 pytest 和 Git 提交。还会验证 Redis 和 PostgreSQL 停机恢复、容器重建后的配置与 ZIP、浏览器同步、事件回放和历史用量统计。镜像构建及项目测试安装依赖需要网络。测试不使用个人模型密钥，结束时清理本次测试栈。
 
 ## 开发与验收
 

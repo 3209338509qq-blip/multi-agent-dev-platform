@@ -1,0 +1,157 @@
+"""Run a full delivery on disposable Compose volumes, without using the user's model or workspace."""
+import io
+import os
+from pathlib import Path
+import shlex
+import subprocess
+from tempfile import TemporaryDirectory
+import time
+from uuid import uuid4
+from zipfile import ZipFile
+
+import httpx
+
+
+ROOT = Path(__file__).resolve().parents[1]
+NAME = "双倍计算器"
+MODEL = "compose-fixture"
+UP = ("up", "-d", "--wait", "--wait-timeout", "120")
+
+
+def wait_ready(client, broken=None):
+    checks = {"database": "ok", "redis": "ok"}
+    if broken:
+        checks[broken] = "error"
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        try:
+            response = client.get("/health/ready")
+            if (response.status_code == (503 if broken else 200)
+                    and response.json()["checks"] == checks):
+                assert client.get("/health").json()["service"] == "multi-agent-dev-platform"
+                return
+        except (httpx.TransportError, ValueError):
+            pass  # Host port forwarding and Docker DNS can lag container health.
+        time.sleep(0.5)
+    raise RuntimeError(f"Expected readiness checks: {checks}")
+
+
+def run_project(client):
+    response = client.put("/api/system/config", json={
+        "llm_base_url": "http://127.0.0.1:8765/v1", "llm_model": MODEL,
+        "llm_api_key": "fixture-key", "debug_max_rounds": 0,
+    }).raise_for_status()
+    assert response.json()["compose_mode"] and "fixture-key" not in response.text
+    project = client.post("/api/projects", json={
+        "name": NAME, "requirement": "返回一个数字的两倍，包含测试和页面。",
+    }).raise_for_status().json()
+    path = "/api/projects/" + project["id"]
+    version = {"expected_updated_at": project["updated_at"]}
+    client.patch(path, params=version, json={"description": "验收"}).raise_for_status()
+    assert client.patch(path, params=version, json={"description": "过期"}).status_code == 409
+    client.post(path + "/run").raise_for_status()
+    deadline = time.monotonic() + 180
+    cursor = 0
+    while time.monotonic() < deadline:
+        events = client.get(path + "/events", params={"after_seq": cursor}).raise_for_status().json()
+        for event in events:
+            cursor = event["seq"] + 1
+            if event["type"] == "project_completed":
+                return path, event
+            if event["type"] in ("project_failed", "project_cancelled"):
+                tasks = client.get(path).raise_for_status().json()["tasks"]
+                raise RuntimeError([task["error"] for task in tasks if task["error"]] or event["payload"])
+        time.sleep(0.5)
+    raise TimeoutError("No terminal delivery event")
+
+
+def verify_delivery(client, path, event):
+    config = client.get("/api/system/config").raise_for_status().json()
+    assert config["llm_model"] == MODEL and config["has_api_key"]
+    delivery = event["payload"]["delivery"]
+    tests = delivery["tests"]
+    assert tests["report_valid"] and not tests["smoke_only"] and tests["passed"] == 1
+    assert delivery["verdict"] == "APPROVE" and delivery["commit"]
+    runs = client.get(path + "/runs").raise_for_status().json()["items"]
+    assert {run["agent_role"] for run in runs if run["status"] == "success"} == {
+        "pm", "architect", "backend", "frontend", "test", "review", "git",
+    }
+    assert client.get(path + "/metrics").raise_for_status().json()["total_tokens"] == 5 * 36
+    report = client.get(path + "/report").raise_for_status()
+    assert "text/markdown" in report.headers["content-type"] and delivery["commit"] in report.text
+    data = client.get(f"{path}/deliveries/{event['seq']}/download").raise_for_status()
+    with ZipFile(io.BytesIO(data.content)) as archive:
+        assert archive.testzip() is None
+        assert b"double(n)" in archive.read("src/backend/calc.py")
+        assert b"Double" in archive.read("src/frontend/index.html")
+    print("Verified project, settings, report, metrics and delivery ZIP", delivery["commit"])
+
+
+def check_historical_usage(compose, client, path):
+    # Only the disposable database contains this single fixture project.
+    compose("exec", "-T", "postgres", "psql", "-U", "madp", "-d", "madp", "-v", "ON_ERROR_STOP=1", "-c", """
+        UPDATE events SET payload = jsonb_set(payload::jsonb, '{total_tokens}', '2147483648')::json
+            WHERE id = (SELECT min(id) FROM events WHERE type = 'agent_completed');
+        UPDATE events SET payload = jsonb_set(payload::jsonb, '{estimated_tokens}', '"invalid"')::json
+            WHERE type = 'project_completed';
+    """)
+    metrics = client.get(path + "/metrics").raise_for_status().json()
+    assert metrics["total_tokens"] == 2**31 + 4 * 36
+    assert f"{metrics['total_tokens']:,}" in client.get(path + "/report").raise_for_status().text
+    print("PostgreSQL large and malformed historical counters verified")
+
+
+def check_stack(compose):
+    compose(*UP, "--build")
+    web = "http://" + compose("port", "frontend", "80").strip()
+    api = "http://" + compose("port", "backend", "8000").strip()
+    with httpx.Client(base_url=api, trust_env=False) as backend:
+        wait_ready(backend)
+    with httpx.Client(base_url=web, headers={"Origin": web}, trust_env=False, timeout=15) as client:
+        wait_ready(client)
+        assert client.get("/assets/missing.js").status_code == 404
+        assert client.get("/api/projects").json() == []
+        fixture = (ROOT / "scripts/compose_fixture.py").read_text(encoding="utf-8")
+        compose("exec", "-T", "-d", "backend", "python", "-c", fixture)
+        path, event = run_project(client)
+        verify_delivery(client, path, event)
+        for service, check in (("redis", "redis"), ("postgres", "database")):
+            compose("stop", service)
+            wait_ready(client, broken=check)
+            compose(*UP, "--no-build", service)
+            wait_ready(client)
+            print(service, "outage and recovery verified")
+        compose(*UP, "--no-deps", "--no-build", "--force-recreate", "backend")
+        wait_ready(client)
+        verify_delivery(client, path, event)
+        subprocess.run(["node", "frontend/scripts/check-compose.mjs", web, path.split("/")[-1], NAME],
+                       check=True, cwd=ROOT, timeout=60)
+        check_historical_usage(compose, client, path)
+
+
+def main():
+    if not __debug__:
+        raise RuntimeError("Do not disable assertions for acceptance tests")
+    project = "madp-check-" + uuid4().hex[:12]
+    with TemporaryDirectory() as directory:
+        override = Path(directory) / "override.yml"
+        override.write_text("services:\n  backend:\n    volumes:\n      - test-workspace:/workspace\n"
+                            "volumes:\n  test-workspace:\n", encoding="utf-8")
+        blank = Path(directory) / "empty.env"
+        blank.touch()
+        env = dict(os.environ, MADP_COMPOSE_ENV=str(blank), MADP_WEB_PORT="0", MADP_BACKEND_PORT="0")
+        command = [*shlex.split(os.getenv("COMPOSE", "docker compose")), "--project-name", project,
+                   "--env-file", str(blank), "-f", "docker-compose.yml", "-f", str(override)]
+
+        def compose(*args):
+            return subprocess.run([*command, *args], cwd=ROOT, env=env, check=True, text=True,
+                                  stdout=subprocess.PIPE if args[0] == "port" else None).stdout
+
+        try:
+            check_stack(compose)
+        finally:
+            compose("down", "--volumes", "--rmi", "local")
+
+
+if __name__ == "__main__":
+    main()
