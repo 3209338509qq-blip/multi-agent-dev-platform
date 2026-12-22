@@ -32,6 +32,10 @@ test-model: ## 用当前终端显式提供的临时配置测试真实模型
 test-live: ## 真实模型 + 本机 Docker 全流程验收（会调用模型）
 	cd backend && uv run --frozen python ../scripts/live_delivery.py
 
+.PHONY: test-compose-live
+test-compose-live: ## 真实模型 + Compose 完整交付与独立 Docker 验收（会调用模型）
+	cd backend && COMPOSE="$(COMPOSE)" uv run --frozen python -u ../scripts/live_compose.py
+
 test-docker: sandbox-image ## 构建镜像并运行真实 Docker 验收
 	mkdir -p dist/live
 	cd backend && TMPDIR="$(CURDIR)/dist/live" MADP_DOCKER_TEST=1 uv run --frozen python -m pytest -q tests/test_sandbox.py

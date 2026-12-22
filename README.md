@@ -127,6 +127,18 @@ make test-frontend
 - `make test-docker` 需要 Docker 守护进程和构建插件。构建镜像时需要网络，执行测试时容器只有回环接口。验收覆盖只读源码、临时数据库、环境变量隔离、真实断言失败和缺少业务测试的处理。
 - GitHub Actions 的 `docker-sandbox` 作业在 PR 和主分支推送时执行真实容器验收。模型密钥无需上传到 CI。
 
+### 用真实模型验收 Docker Compose
+
+完成 `make install`、Chromium 安装和 `make test-docker` 后，在当前终端设置上面的三个 `MADP_SMOKE_*` 变量，再执行 `make test-compose-live`。该命令向模型发送示例需求和生成的代码，可能计费。普通的 `make check` 和 `make test-compose` 不会触发这些调用。
+
+1. 脚本先检查 Docker 测试镜像和浏览器，再用独立工作区、数据库卷和随机回环端口启动 Nginx、FastAPI、PostgreSQL 和 Redis。正常工作台可以同时运行。
+2. 模型地址使用 OpenAI 兼容的 Base URL，支持 HTTPS 和宿主机回环 HTTP。容器通过 `docker compose exec` 标准流把纯文本请求交给宿主机，宿主机只访问指定的模型端点。真实密钥留在宿主机，容器使用临时令牌。无需将模型网关暴露给局域网或挂载宿主 Docker 套接字。此转发仅在验收期间可用。
+3. 通过 Nginx 调用正式项目 API，依次完成需求分析、架构、前后端开发、测试、审查和 Git 提交。验收限制为单并发、最多 12 次模型请求（含重试），预算软上限为 100,000 Token。整次流程受 30 分钟超时保护，镜像构建和清理所需时间另计。
+4. 后端容器内的临时 Python 环境至少要通过 4 项业务测试。脚本核对 Git HEAD、审查结论、事件回放、用量、报告和版本 ZIP。随后用导出的代码在无外网的独立 Docker 容器执行 17 项接口检查。Chromium 在手机和桌面宽度下实际提交两组价格，检查金额与半分进位。
+5. 结束后自动清理测试栈。交付物保存在 `dist/live/compose-*/` 下，包括 `delivery.zip`、`report.md`、`evidence.json` 和两张截图。重新验证已导出页面可执行 `node frontend/scripts/check-live-delivery.mjs <验收输出目录> --exported`，不会再次调用模型。
+
+工作台默认等待模型响应 200 秒，连接阶段最多 15 秒。可通过 `LLM_TIMEOUT_SECONDS` 调整响应超时。项目指标中的 `total_tokens` 仅包含服务商上报的用量，`estimated_tokens` 汇总已结束运行中未上报部分的本地估算，仅用于预算管理。真实模型验收的 `model_calls` 数组记录每次 HTTP 状态，传输失败记为 502。
+
 ### 本机完整交付验收
 
 1. 先完成 `make install` 和 Chromium 安装，确认 `docker info` 与 `docker buildx version` 均可用。macOS 上使用 Colima 时，确保当前 Docker 上下文对应正在运行的虚拟机，并向它共享仓库的 `workspace` 和 `dist/live` 两个目录（可写）。首次启动虚拟机前可用 `mkdir -p workspace dist/live` 创建目录。Docker 测试报告临时写在项目目录下，在测试后清理，不依赖虚拟机访问 macOS 私有临时目录。

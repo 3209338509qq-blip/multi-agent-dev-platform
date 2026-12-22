@@ -113,6 +113,7 @@ class ProjectMetricsOut(BaseModel):
     total_prompt_tokens: int
     total_completion_tokens: int
     total_tokens: int
+    estimated_tokens: int = Field(default=0, description="已结束运行中未上报部分的本地估算，不计入 total_tokens")
     total_duration_ms: int
     runs: list[AgentRunOut] = Field(default_factory=list)
 

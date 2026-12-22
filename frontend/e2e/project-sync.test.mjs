@@ -35,6 +35,21 @@ test("project synchronization", { timeout: 30000 }, async t => {
     return page;
   }
 
+  await t.test("estimated usage stays separate from provider counters", async s => {
+    const page = await open(s);
+    await page.routeWebSocket(/\/ws\/projects\//, () => {});
+    await page.route("**/api/projects/a/metrics", route => route.fulfill({ json: {
+      total_runs: 1, total_tokens: 0, total_duration_ms: 42, estimated_tokens: 12345,
+      runs: [{ model: "text-bridge" }],
+    } }));
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(url);
+    const metrics = page.locator(".metrics-mini");
+    await metrics.getByText("未提供").waitFor();
+    await metrics.getByText(/未上报的用量约为 12,345 Token/).waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+  });
+
   await t.test("slow metrics never block project reads and an action supersedes stale responses", async s => {
     const page = await open(s);
     let socket;

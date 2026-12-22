@@ -57,6 +57,18 @@ def _token_count(payload: object, key: str) -> int:
     return value if type(value) is int and value > 0 else 0
 
 
+def _terminal_history(project_id: str):
+    # Estimates are cumulative within a run. Summing intermediate agent
+    # snapshots would count earlier calls multiple times.
+    return select(Event.id, Event.type, Event.ts, Event.payload).where(
+        Event.project_id == project_id, Event.type.in_((PROJECT_COMPLETED, PROJECT_FAILED, PROJECT_CANCELLED)),
+    )
+
+
+def _estimated_tokens(history) -> int:
+    return sum(_token_count(row.payload, "estimated_tokens") for row in history)
+
+
 async def _with_usage(db: AsyncSession, project_id: str, runs, *, page=False) -> list[AgentRunOut]:
     """Use the provider's billed total, even when input/output were not broken down."""
     if not runs:
@@ -111,13 +123,7 @@ async def export_project_report(project_id: str, format: str = "markdown", db: A
     project = await require_project(db, project_id)
     tasks = list(await db.scalars(select(Task).where(Task.project_id == project_id).order_by(Task.created_at)))
     runs = list(await db.scalars(select(AgentRun).where(AgentRun.project_id == project_id).order_by(AgentRun.started_at)))
-    # Estimates are cumulative per project run. Count only terminal snapshots.
-    history = (await db.execute(select(
-        Event.id, Event.type, Event.ts, Event.payload,
-    ).where(
-        Event.project_id == project_id, Event.type.in_((PROJECT_COMPLETED, PROJECT_FAILED, PROJECT_CANCELLED)),
-    ).order_by(Event.id))).all()
-    estimated = sum(_token_count(row.payload, "estimated_tokens") for row in history)
+    history = (await db.execute(_terminal_history(project_id).order_by(Event.id))).all()
     # Agent attempts include retries and parallel tasks. Count project starts independently.
     starts, latest = (await db.execute(select(func.count(), func.max(Event.id)).where(
         Event.project_id == project_id, Event.type == PROJECT_STARTED,
@@ -133,7 +139,7 @@ async def export_project_report(project_id: str, format: str = "markdown", db: A
                     loaded_skills = set()
                 loaded_skills.update(name for name in ids if isinstance(name, str))
     content = build_project_report(
-        project, tasks, await _with_usage(db, project_id, runs), estimated=estimated,
+        project, tasks, await _with_usage(db, project_id, runs), estimated=_estimated_tokens(history),
         starts=starts, loaded_skills=loaded_skills, history=history,
     )
     return Response(
@@ -162,6 +168,7 @@ async def get_project_metrics(project_id: str, db: AsyncSession = Depends(get_db
         total_prompt_tokens=prompt_tokens,
         total_completion_tokens=completion_tokens,
         total_tokens=sum(run.total_tokens for run in runs),
+        estimated_tokens=_estimated_tokens(await db.execute(_terminal_history(project_id))),
         total_duration_ms=duration_ms,
         runs=runs,
     )

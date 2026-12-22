@@ -70,6 +70,19 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from app.llm.openai_compat import OpenAICompatProvider
 
 
+@pytest.mark.parametrize("timeout, read, connect", [(None, 200.0, 15.0), (3.0, 3.0, 3.0), (240.0, 240.0, 15.0)])
+async def test_review_timeout_does_not_delay_connection_failure(timeout, read, connect):
+    def respond(request):
+        assert request.extensions["timeout"]["read"] == read
+        assert request.extensions["timeout"]["connect"] == connect
+        return httpx.Response(200, json={"choices": [{"message": {"content": "OK"}}]})
+
+    provider = OpenAICompatProvider("https://test.invalid", "test")
+    async with httpx.AsyncClient(base_url="https://test.invalid", transport=httpx.MockTransport(respond)) as client:
+        provider._client = client
+        await provider.generate([ChatMessage(role="user", content="test")], timeout=timeout)
+
+
 class TestOpenAICompatProvider:
     @pytest.mark.asyncio
     async def test_generate_success(self):

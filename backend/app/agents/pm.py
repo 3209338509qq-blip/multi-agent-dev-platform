@@ -39,6 +39,7 @@ PM_SYSTEM_PROMPT = """你是一个资深产品经理（PM Agent）。你的任�
 - task 角色必须是以下之一：architect, backend, frontend, test, review, git。debug 在测试失败时自动触发，不能作为独立任务
 - 必须包含 architect/backend/frontend/test/review/git，且每个角色只能有一个任务
 - 第一个 task 必须是 architect（架构设计）
+- 每项任务的 title 是 1 到 512 字的短标题，description 是字符串
 - backend 和 frontend 可以并行（都依赖 architect）
 - test 依赖 backend 和 frontend
 - review 依赖 test
@@ -71,7 +72,10 @@ def _validate_plan(result: dict) -> None:
         invalid.append("acceptance_criteria")
     if invalid:
         raise SchemaValidationError("需求计划字段为空或格式错误：" + "、".join(invalid), fields=tuple(invalid))
-    validate_task_plan(result["tasks"])
+    try:
+        validate_task_plan(result["tasks"])
+    except ValueError as exc:
+        raise SchemaValidationError(str(exc), fields=("tasks",)) from exc
 
 
 class PMAgent(BaseAgent):

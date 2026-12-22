@@ -22,11 +22,19 @@ def validate_task_plan(tasks: list[dict], *, legacy: bool = False) -> list[dict]
             raise ValueError("任务必须是 JSON 对象")
         role = task.get("role")
         if not isinstance(role, str) or role not in {*REQUIRED_DEPENDENCIES, "debug"}:
-            raise ValueError(f"未知任务角色：{role}")
+            raise ValueError("未知任务角色")
         if role == "debug" and not legacy:
             raise ValueError("debug 由测试失败自动触发，不允许作为独立任务")
         if role in graph:
             raise ValueError(f"任务角色重复：{role}；当前每个角色只支持一个任务")
+        # The PM result and all downstream tasks share a database transaction.
+        # Reject unpersistable fields here, while the PM attempt can still retry.
+        title = task.get("title", f"{role} task")
+        description = task.get("description", "")
+        if not isinstance(title, str) or not title.strip() or len(title) > 512 or "\x00" in title:
+            raise ValueError(f"{role} 的 title 应为 1 至 512 个字符的有效文本")
+        if not isinstance(description, str) or "\x00" in description:
+            raise ValueError(f"{role} 的 description 应为有效文本")
         deps = task.get("depends_on", [])
         if not isinstance(deps, list) or any(not isinstance(dep, str) for dep in deps):
             raise ValueError(f"{role} 的 depends_on 必须是角色名列表")
@@ -39,7 +47,7 @@ def validate_task_plan(tasks: list[dict], *, legacy: bool = False) -> list[dict]
     for role, deps in graph.items():
         unknown = deps - graph.keys()
         if unknown:
-            raise ValueError(f"{role} 依赖不存在的角色：{', '.join(sorted(unknown))}")
+            raise ValueError(f"{role} 依赖不存在的角色")
     try:
         tuple(TopologicalSorter(graph).static_order())
     except CycleError as exc:

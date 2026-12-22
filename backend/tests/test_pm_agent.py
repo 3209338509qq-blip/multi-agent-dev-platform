@@ -305,7 +305,35 @@ async def test_pm_rejects_incomplete_plan(field, value):
     assert provider.call_count == 1
 
 
-async def test_pm_uses_existing_retry_for_missing_fields_without_echoing_response(setup_env):
+@pytest.mark.parametrize("field, value", [
+    ("title", None), ("title", " "), ("title", "测" * 513), ("title", "bad\x00title"),
+    ("description", []), ("description", None), ("description", "bad\x00description"),
+    ("role", "bad\x00role"), ("depends_on", ["bad\x00dependency"]),
+])
+async def test_pm_rejects_unpersistable_tasks_before_commit(field, value):
+    from copy import deepcopy
+    from app.agents import AgentContext
+
+    output = deepcopy(PM_OUTPUT)
+    output["tasks"][0][field] = value
+    result = await PMAgent(FakeProvider({"text": json.dumps(output)})).run(
+        AgentContext("t", "p", AgentRole.PM, "需求", "测试"),
+    )
+    assert result.status == TaskStatus.FAILED
+    assert result.output_data == {"retry_fields": ["tasks"]}
+    assert result.error and "\x00" not in result.error
+
+
+def test_pm_task_columns_support_defaults_and_full_length_titles():
+    from app.orchestrator.task_plan import validate_task_plan
+
+    tasks = [{"role": t["role"], "depends_on": t["depends_on"]} for t in PM_OUTPUT["tasks"]]
+    tasks[0]["title"] = "测" * 512
+    assert validate_task_plan(tasks)[0]["title"] == tasks[0]["title"]
+
+
+@pytest.mark.parametrize("field", ["acceptance_criteria", "tasks"])
+async def test_pm_uses_existing_retry_for_missing_fields_without_echoing_response(setup_env, field):
     ctx = setup_env
     pid = await _create_project_with_pm(ctx["tmp_path"], ctx["ws_root"])
 
@@ -313,7 +341,10 @@ async def test_pm_uses_existing_retry_for_missing_fields_without_echoing_respons
         async def generate_json(self, messages, schema, **options):
             response = dict(PM_OUTPUT)
             if not self.call_count:
-                del response["acceptance_criteria"]
+                if field == "tasks":
+                    response["tasks"] = [{**task, "title": "x" * 513} for task in response["tasks"]]
+                else:
+                    del response[field]
                 response["description"] = "sentinel-do-not-echo"
             self._script["text"] = json.dumps(response)
             return await super().generate_json(messages, schema, **options)
@@ -327,6 +358,6 @@ async def test_pm_uses_existing_retry_for_missing_fields_without_echoing_respons
     orch = Orchestrator(pid, registry, bus, MemoryService(ctx["ws_root"]), ctx["settings"])
     assert await orch.run() == ProjectStatus.COMPLETED
     assert provider.call_count == 2
-    assert "acceptance_criteria" in provider.last_messages[-1].content
+    assert field in provider.last_messages[-1].content
     assert "sentinel-do-not-echo" not in str(provider.last_messages)
     assert sum(e.type == "task_retrying" for e in bus.get_project_events(pid)) == 1

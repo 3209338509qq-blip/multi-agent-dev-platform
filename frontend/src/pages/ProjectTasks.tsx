@@ -38,11 +38,19 @@ function formatMs(ms: number): string {
 }
 
 export function ProjectMetricsBar({ metrics }: { metrics: ProjectMetrics }) {
+  const estimated = metrics.estimated_tokens ?? 0;
+  const unreported = metrics.total_tokens === 0 && metrics.runs.some(run => !!run.model);
   return (
     <div className="metrics metrics-mini" aria-label="运行指标">
       <div><span>Agent 执行次数</span><strong>{metrics.total_runs}</strong></div>
       <div><span title="各 Agent 执行耗时之和，含并行任务">累计耗时</span><strong>{formatMs(metrics.total_duration_ms)}</strong></div>
-      <div><span>累计 Token</span><strong>{metrics.total_tokens.toLocaleString("zh-CN")}</strong></div>
+      <div>
+        <span>服务商上报 Token</span>
+        <strong>{unreported ? "未提供" : metrics.total_tokens.toLocaleString("zh-CN")}</strong>
+      </div>
+      {estimated > 0 && <small className="usage-estimate">
+        已结束运行中，未上报的用量约为 {estimated.toLocaleString("zh-CN")} Token。此估算仅用于预算管理。
+      </small>}
     </div>
   );
 }

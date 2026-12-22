@@ -10,6 +10,7 @@ from dotenv import dotenv_values
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BASE_DIR = Path(__file__).resolve().parent.parent  # backend/
+DEFAULT_LLM_TIMEOUT_SECONDS = 200.0
 IN_COMPOSE = os.getenv("MADP_COMPOSE") == "1"
 ENV_FILE = BASE_DIR / "data" / "settings.env" if IN_COMPOSE else BASE_DIR.parent / ".env"
 _EDITABLE_SETTINGS = {
@@ -32,7 +33,7 @@ class Settings(BaseSettings):
     llm_model: str = "deepseek-chat"
     llm_max_tokens: int = 4096
     llm_temperature: float = 0.2
-    llm_timeout_seconds: float = 120.0
+    llm_timeout_seconds: float = DEFAULT_LLM_TIMEOUT_SECONDS
     llm_max_retries: int = 3
 
     # ---- 数据库 ----

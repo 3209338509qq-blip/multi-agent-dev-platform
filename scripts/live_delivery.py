@@ -50,29 +50,34 @@ async def run(root: Path):
     async with app.router.lifespan_context(app), httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://localhost"
     ) as client:
-        created = await client.post("/api/projects", json={
-            "name": "折扣计算器", "requirement": GOAL, "config": {"skill_ids": []},
-        })
-        project = created.raise_for_status().json()
-        path = "/api/projects/" + project["id"]
-        print("Workspace:", project["workspace_path"], flush=True)
-        (await client.post(path + "/run")).raise_for_status()
-        cursor = 0
-        while True:
-            events = (await client.get(path + "/events", params={"after_seq": cursor})).raise_for_status().json()
-            for event in events:
-                cursor = event["seq"] + 1  # The API includes the requested sequence.
-                payload = event["payload"] or {}
-                print(event["seq"], event["type"], payload.get("role", ""), flush=True)
-                if event["type"] in ("project_failed", "project_cancelled"):
-                    tasks = (await client.get(path)).json()["tasks"]
-                    errors = [t["error"] for t in tasks if t.get("error")]
-                    reason = errors or payload.get("reason")
-                    raise RuntimeError(str(reason)[:600])
-                if event["type"] == "project_completed":
-                    await verify(client, root, path, project, event["seq"], payload)
-                    return
-            await asyncio.sleep(1)
+        project, path, seq, payload = await run_project(client)
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=project["workspace_path"], text=True)
+        await verify(client, root, path, seq, payload, head.strip(), sandbox="docker")
+
+
+async def run_project(client):
+    created = await client.post("/api/projects", json={
+        "name": "折扣计算器", "requirement": GOAL, "config": {"skill_ids": []},
+    })
+    project = created.raise_for_status().json()
+    path = "/api/projects/" + project["id"]
+    print("Project:", project["id"], flush=True)
+    (await client.post(path + "/run")).raise_for_status()
+    cursor = 0
+    while True:
+        events = (await client.get(path + "/events", params={"after_seq": cursor})).raise_for_status().json()
+        for event in events:
+            cursor = event["seq"] + 1  # The API includes the requested sequence.
+            payload = event["payload"] or {}
+            print(event["seq"], event["type"], payload.get("role", ""), flush=True)
+            if event["type"] in ("project_failed", "project_cancelled"):
+                tasks = (await client.get(path)).json()["tasks"]
+                errors = [t["error"] for t in tasks if t.get("error")]
+                reason = errors or payload.get("reason")
+                raise RuntimeError(str(reason)[:600])
+            if event["type"] == "project_completed":
+                return project, path, event["seq"], payload
+        await asyncio.sleep(1)
 
 
 # Independent checks use the exported files, never the generator's test suite.
@@ -126,18 +131,19 @@ async def check_contract(root: Path, data: bytes) -> int:
         return result.output_data["passed"]
 
 
-async def verify(client, root, path, project, seq, payload):
+async def verify(client, root, path, seq, payload, head, *, sandbox):
     runs = (await client.get(path + "/runs")).raise_for_status().json()["items"]
     successful = {r["agent_role"]: r for r in runs if r["status"] == "success"}
+    if not {"test", "git"} <= successful.keys():
+        raise RuntimeError("Delivery has no successful test or Git attempt")
     for role in ("pm", "architect", "backend", "frontend", "review"):
         if not successful.get(role, {}).get("model"):
             raise RuntimeError(f"No successful model invocation for {role}")
     summary = payload["delivery"]
     tests = summary["tests"]
-    if not (tests["sandbox"] == "docker" and tests["report_valid"] and not tests["smoke_only"]
+    if not (tests["sandbox"] == sandbox and tests["report_valid"] and not tests["smoke_only"]
             and tests["passed"] >= 4 and not tests["failed"] and summary["verdict"] == "APPROVE"):
         raise RuntimeError(f"Delivery did not meet acceptance criteria: {tests}")
-    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=project["workspace_path"], text=True).strip()
     if head != summary["commit"]:
         raise RuntimeError("Delivery hash does not match Git HEAD")
     data = (await client.get(f"{path}/deliveries/{seq}/download")).raise_for_status().content
@@ -152,16 +158,18 @@ async def verify(client, root, path, project, seq, payload):
         if archive.testzip():
             raise RuntimeError("Invalid delivery ZIP")
     report = (await client.get(path + "/report")).raise_for_status().text
-    if head not in report or "APPROVE" not in report or "Docker" not in report:
+    label = {"docker": "Docker 容器沙箱", "local": "本地隔离虚拟环境"}[sandbox]
+    if head not in report or "APPROVE" not in report or f"**执行环境**：{label}" not in report:
         raise RuntimeError("Project report does not match the verified delivery")
     (root / "report.md").write_text(report, encoding="utf-8")
     (root / "delivery.zip").write_bytes(data)
     checked = await check_contract(root, data)
-    evidence = {"independent_tests": checked, "project_id": project["id"], "delivery": summary,
+    evidence = {"independent_tests": checked, "project_id": path.rsplit("/", 1)[-1], "delivery": summary,
                 "runs": [{key: r[key] for key in ("agent_role", "model", "duration_ms", "status")} for r in runs],
                 "budget_used": payload["run_tokens"], "estimated": payload.get("estimated_tokens", 0)}
     (root / "evidence.json").write_text(json.dumps(evidence, ensure_ascii=False, indent=2))
     print("Verified:", head, tests, root / "delivery.zip", flush=True)
+    return evidence
 
 
 async def main():

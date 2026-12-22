@@ -1205,6 +1205,7 @@ h2 {
 }
 .checkbox-inline input[type="checkbox"] { width: auto; accent-color: var(--accent); }
 .metrics-mini strong { font-size: 21px; }
+.usage-estimate { grid-column: 1 / -1; color: var(--muted); line-height: 1.5; }
 .task-detail-box {
   margin-top: 8px;
   padding: 10px 12px;

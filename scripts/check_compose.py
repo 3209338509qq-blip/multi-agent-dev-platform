@@ -1,6 +1,7 @@
 """Run a full delivery on disposable Compose volumes, without using the user's model or workspace."""
 import io
 import os
+from contextlib import contextmanager
 from pathlib import Path
 import shlex
 import subprocess
@@ -97,6 +98,7 @@ def check_historical_usage(compose, client, path):
     """)
     metrics = client.get(path + "/metrics").raise_for_status().json()
     assert metrics["total_tokens"] == 2**31 + 4 * 36
+    assert metrics["estimated_tokens"] == 0
     assert f"{metrics['total_tokens']:,}" in client.get(path + "/report").raise_for_status().text
     print("PostgreSQL large and malformed historical counters verified")
 
@@ -129,7 +131,8 @@ def check_stack(compose):
         check_historical_usage(compose, client, path)
 
 
-def main():
+@contextmanager
+def isolated_stack(settings=""):
     if not __debug__:
         raise RuntimeError("Do not disable assertions for acceptance tests")
     project = "madp-check-" + uuid4().hex[:12]
@@ -137,21 +140,22 @@ def main():
         override = Path(directory) / "override.yml"
         override.write_text("services:\n  backend:\n    volumes:\n      - test-workspace:/workspace\n"
                             "volumes:\n  test-workspace:\n", encoding="utf-8")
-        blank = Path(directory) / "empty.env"
-        blank.touch()
-        env = dict(os.environ, MADP_COMPOSE_ENV=str(blank), MADP_WEB_PORT="0", MADP_BACKEND_PORT="0")
+        bootstrap = Path(directory) / "acceptance.env"
+        bootstrap.write_text(settings, encoding="utf-8")
+        env = dict(os.environ, MADP_COMPOSE_ENV=str(bootstrap), MADP_WEB_PORT="0", MADP_BACKEND_PORT="0")
         command = [*shlex.split(os.getenv("COMPOSE", "docker compose")), "--project-name", project,
-                   "--env-file", str(blank), "-f", "docker-compose.yml", "-f", str(override)]
+                   "--env-file", str(bootstrap), "-f", "docker-compose.yml", "-f", str(override)]
 
-        def compose(*args):
+        def compose(*args, capture=False):
             return subprocess.run([*command, *args], cwd=ROOT, env=env, check=True, text=True,
-                                  stdout=subprocess.PIPE if args[0] == "port" else None).stdout
+                                  stdout=subprocess.PIPE if capture or args[0] == "port" else None).stdout
 
         try:
-            check_stack(compose)
+            yield compose, command, env
         finally:
             compose("down", "--volumes", "--rmi", "local")
 
 
 if __name__ == "__main__":
-    main()
+    with isolated_stack() as (compose, _, _):
+        check_stack(compose)
