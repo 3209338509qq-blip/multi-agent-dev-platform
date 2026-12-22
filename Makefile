@@ -1,7 +1,9 @@
 SHELL := /bin/bash
 # Select the installed CLI once per command. A failed operation must not run twice.
 COMPOSE ?= $(shell if docker compose version >/dev/null 2>&1; then echo docker compose; else echo docker-compose; fi)
-.PHONY: help install backend-install frontend-install dev test check test-backend test-frontend build compose-config compose-up down demo clean start macos-app sandbox-image test-model test-docker test-live
+MADP_COMPOSE_ENV ?= $(if $(wildcard .env),.env,.env.example)
+compose-config compose-up down: export MADP_COMPOSE_ENV := $(MADP_COMPOSE_ENV)
+.PHONY: help install backend-install frontend-install dev test check test-backend test-frontend build compose-config compose-up down demo clean start macos-app sandbox-image test-model test-docker test-live test-compose
 
 help: ## 列出所有命令
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -44,10 +46,14 @@ sandbox-image: ## 构建离线 pytest 沙箱镜像
 	docker build -t madp-test:local -f docker/test.Dockerfile docker
 
 compose-config: ## 校验 compose 文件（无需 daemon）
-	MADP_COMPOSE_ENV="$(if $(wildcard .env),.env,.env.example)" $(COMPOSE) config --quiet
+	$(COMPOSE) config --quiet
+
+test-compose: ## 隔离验收四服务、项目交付、故障恢复和 Chromium
+	cd backend && COMPOSE="$(COMPOSE)" uv run --frozen python -u ../scripts/check_compose.py
 
 compose-up: ## 一键启动 backend+frontend+postgres+redis
-	$(COMPOSE) up --build -d
+	$(COMPOSE) up --build -d --wait --wait-timeout 120
+	COMPOSE="$(COMPOSE)" python3 scripts/compose_ports.py
 
 down: ## 停止 compose 服务
 	$(COMPOSE) down

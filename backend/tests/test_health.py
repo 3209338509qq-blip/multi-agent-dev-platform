@@ -4,6 +4,7 @@ from httpx import ASGITransport, AsyncClient
 
 from app.config import Settings, get_settings
 from app.main import app
+from app.services import readiness
 
 
 @pytest.mark.asyncio
@@ -29,6 +30,40 @@ def test_settings_defaults():
 
 def test_settings_cached_singleton():
     assert get_settings() is get_settings()
+
+
+@pytest.mark.parametrize("redis_url,db_ok,redis_ok,code", [
+    ("", True, None, 200),
+    ("redis://redis", True, True, 200),
+    ("redis://redis", False, True, 503),
+    ("redis://redis", True, False, 503),
+])
+async def test_readiness(monkeypatch, redis_url, db_ok, redis_ok, code):
+    async def database_probe():
+        if not db_ok:
+            raise RuntimeError("sensitive connection details")
+        return True
+
+    async def redis_probe():
+        if redis_ok is None:
+            pytest.fail("Redis is optional")
+        return redis_ok
+
+    monkeypatch.setattr(get_settings(), "redis_url", redis_url)
+    monkeypatch.setattr(readiness, "_database_ready", database_probe)
+    monkeypatch.setattr(readiness, "_redis_ready", redis_probe)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        resp = await client.get("/health/ready")
+        assert (await client.get("/health")).status_code == 200
+    assert resp.status_code == code
+    assert resp.headers["cache-control"] == "no-store"
+    assert resp.json() == {
+        "status": "ready" if code == 200 else "unavailable",
+        "checks": {
+            "database": "ok" if db_ok else "error",
+            "redis": "disabled" if not redis_url else "ok" if redis_ok else "error",
+        },
+    }
 
 
 async def test_preview_origin_cannot_run_platform_commands():

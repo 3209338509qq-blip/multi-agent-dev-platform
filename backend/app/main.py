@@ -3,6 +3,7 @@ import logging
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, HTTPException, WebSocketException
+from fastapi.responses import JSONResponse
 from starlette.requests import HTTPConnection
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -10,6 +11,7 @@ from app import __version__
 from app.config import get_settings
 from app.database import init_db
 from app.services.event_bus import event_bus
+from app.services.readiness import check_dependencies
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 logger = logging.getLogger("madp")
@@ -89,3 +91,14 @@ async def health() -> dict:
         "version": __version__,
         "sandbox_backend": get_settings().sandbox_backend,
     }
+
+
+@app.get("/health/ready", tags=["system"])
+async def readiness() -> JSONResponse:
+    checks = await check_dependencies()
+    ready = "error" not in checks.values()
+    return JSONResponse(
+        {"status": "ready" if ready else "unavailable", "checks": checks},
+        status_code=200 if ready else 503,
+        headers={"Cache-Control": "no-store"},
+    )

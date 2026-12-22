@@ -70,6 +70,9 @@ function LocalPreview({ projectId, projectStatus, revision }: Props & { revision
 
   const generating = ["architecting", "coding", "testing", "reviewing"].includes(projectStatus ?? "");
   const available = modes.filter(mode => status?.available_modes?.includes(mode));
+  if (!status?.running && status?.disabled_reason && !statusError && !error) {
+    return <p className="subtle" role="status">{status.disabled_reason}</p>;
+  }
   if (!status?.running && !available.length && !statusError && !error) return null;
   return (
     <div className="artifact-runner">

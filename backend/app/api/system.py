@@ -210,6 +210,7 @@ async def system_status() -> dict[str, object]:
 async def get_system_config() -> dict[str, object]:
     settings = get_settings()
     return {
+        "compose_mode": config_module.IN_COMPOSE,
         "llm_provider": settings.llm_provider.strip(),
         "llm_base_url": settings.llm_base_url.strip(),
         "llm_model": settings.llm_model.strip(),
@@ -223,6 +224,8 @@ async def get_system_config() -> dict[str, object]:
 
 @router.put("/config")
 async def update_system_config(body: SystemConfigUpdate) -> dict[str, object]:
+    if config_module.IN_COMPOSE and body.sandbox_backend == "docker":
+        raise HTTPException(422, "Compose 后端未连接宿主 Docker，请在本机启动平台使用 Docker 沙箱")
     base_url = _validate_base_url(body.llm_base_url)
     model = _validate_model(body.llm_model)
     _require_key_for_new_endpoint(base_url, body.llm_api_key)
@@ -241,11 +244,12 @@ async def update_system_config(body: SystemConfigUpdate) -> dict[str, object]:
     try:
         _write_env_updates(config_module.ENV_FILE, updates)
     except (OSError, UnicodeError):
-        raise HTTPException(500, "无法保存 .env，请检查文件编码和目录写入权限") from None
+        raise HTTPException(500, f"无法保存 {config_module.ENV_FILE.name}，请检查文件编码和目录写入权限") from None
     # 同步热更新环境变量覆盖（若启动进程时外部环境注入过同名变量）
-    for name in list(os.environ):
-        if name.upper() in updates:
-            os.environ[name] = updates[name.upper()]
+    if not config_module.IN_COMPOSE:
+        for name in list(os.environ):
+            if name.upper() in updates:
+                os.environ[name] = updates[name.upper()]
 
     get_settings.cache_clear()
     registry_module._registry = None

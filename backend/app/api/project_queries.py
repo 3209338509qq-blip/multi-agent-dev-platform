@@ -50,21 +50,27 @@ async def list_tasks(project_id: str, db: AsyncSession = Depends(get_db)):
     return await _tasks(db, project_id)
 
 
+def _token_count(payload: object, key: str) -> int:
+    # Read the JSON object intact. SQLite extracts booleans as integers and
+    # PostgreSQL's .as_integer() rejects malformed or >32-bit historical totals.
+    value = payload.get(key) if isinstance(payload, dict) else None
+    return value if type(value) is int and value > 0 else 0
+
+
 async def _with_usage(db: AsyncSession, project_id: str, runs, *, page=False) -> list[AgentRunOut]:
     """Use the provider's billed total, even when input/output were not broken down."""
     if not runs:
         return []
-    query = select(Event.run_id, Event.payload["total_tokens"].as_integer()).where(
+    query = select(Event.run_id, Event.payload).where(
         Event.project_id == project_id, Event.type.in_((AGENT_COMPLETED, AGENT_FAILED)),
     )
     if page:
         query = query.where(Event.run_id.in_([run.id for run in runs]))
-    totals = dict((await db.execute(query)).all())
+    totals = {run_id: _token_count(payload, "total_tokens") for run_id, payload in await db.execute(query)}
     result = []
     for run in runs:
         item = AgentRunOut.model_validate(run)
-        total = totals.get(run.id)
-        item.total_tokens = max(item.prompt_tokens + item.completion_tokens, total if isinstance(total, int) else 0)
+        item.total_tokens = max(item.prompt_tokens + item.completion_tokens, totals.get(run.id, 0))
         result.append(item)
     return result
 
@@ -107,12 +113,11 @@ async def export_project_report(project_id: str, format: str = "markdown", db: A
     runs = list(await db.scalars(select(AgentRun).where(AgentRun.project_id == project_id).order_by(AgentRun.started_at)))
     # Estimates are cumulative per project run. Count only terminal snapshots.
     history = (await db.execute(select(
-        Event.id, Event.type, Event.ts, Event.payload["estimated_tokens"].as_integer().label("estimate"),
-        Event.payload["delivery"].label("delivery"),
+        Event.id, Event.type, Event.ts, Event.payload,
     ).where(
         Event.project_id == project_id, Event.type.in_((PROJECT_COMPLETED, PROJECT_FAILED, PROJECT_CANCELLED)),
     ).order_by(Event.id))).all()
-    estimated = sum(row.estimate for row in history if type(row.estimate) is int and row.estimate > 0)
+    estimated = sum(_token_count(row.payload, "estimated_tokens") for row in history)
     # Agent attempts include retries and parallel tasks. Count project starts independently.
     starts, latest = (await db.execute(select(func.count(), func.max(Event.id)).where(
         Event.project_id == project_id, Event.type == PROJECT_STARTED,

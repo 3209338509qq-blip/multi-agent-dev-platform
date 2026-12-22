@@ -20,8 +20,11 @@ def resolve_database_url(database_url: str):
     return url
 
 
+database_url = resolve_database_url(settings.database_url)
 engine = create_async_engine(
-    resolve_database_url(settings.database_url),
+    database_url,
+    # Discard stale pooled connections after a Compose PostgreSQL restart.
+    pool_pre_ping=database_url.get_backend_name() == "postgresql",
     echo=False,
     future=True,
 )

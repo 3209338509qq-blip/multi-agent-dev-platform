@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import "./DeliveryHistory.css";
-import { forkDelivery, downloadArtifacts, restoreDeliveryFile, type DeliveryVersion as Version, type Event, type Project } from "../api";
+import { request, forkDelivery, downloadArtifacts, restoreDeliveryFile, type DeliveryVersion as Version, type Event, type Project } from "../api";
 import { projectStatus } from "../status";
 import ProjectArtifacts, { FileDownload } from "./ProjectArtifacts";
 
@@ -64,15 +64,6 @@ type Change = {
   truncated: boolean;
 };
 const changes = { added: "新增", deleted: "删除", modified: "修改" };
-
-async function request(url: string, signal: AbortSignal) {
-  const response = await fetch(url, { signal, cache: "no-store" });
-  if (!response.ok) {
-    const body = await response.json().catch(() => null);
-    throw new Error(typeof body?.detail === "string" ? body.detail : `请求失败 (${response.status})`);
-  }
-  return response;
-}
 
 function errorMessage(error: unknown) {
   if (error instanceof DOMException && error.name === "TimeoutError") return "请求超时，请重试。";
@@ -145,7 +136,7 @@ function Comparison({ url, onRestored, ...sides }: Sides & { url: string; onRest
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30000)]);
     async function load() {
       try {
-        const data = await (await request(url, signal)).json();
+        const data = await request<{ files: Change[] }>(url, { signal, cache: "no-store" });
         if (!Array.isArray(data.files)) throw new Error("缺少变更清单");
         if (!controller.signal.aborted) setFiles(data.files);
       } catch (err) {
@@ -233,7 +224,7 @@ function VersionTools({ project, version, previous, workspaceRevision, onRestore
   const [restored, setRestored] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const root = `/api/projects/${encodeURIComponent(projectId)}/deliveries/${version.seq}`;
+  const root = `/projects/${encodeURIComponent(projectId)}/deliveries/${version.seq}`;
   const selected = base ?? String(previous[0]?.seq ?? "");
   const url = root + "/diff" + (selected ? "?base_seq=" + selected : "");
   async function download() {

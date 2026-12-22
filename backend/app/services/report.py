@@ -82,7 +82,9 @@ def _test_summary(data: Any) -> str:
 
 
 def _history_row(row: Any) -> str:
-    delivery = row.delivery if isinstance(row.delivery, dict) else {}
+    delivery = row.payload.get("delivery") if isinstance(row.payload, dict) else None
+    if not isinstance(delivery, dict):
+        delivery = {}
     status = STATUS_LABELS.get(row.type.removeprefix("project_"), "未知")
     test = _test_summary(delivery.get("tests"))
     if delivery.get("retest_reason") == "source_changed":

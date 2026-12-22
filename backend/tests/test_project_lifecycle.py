@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app import database
+from app import config, database
 from app.agents import AgentResult, BaseAgent, ScriptedAgent
 from app.agents import registry as registry_module
 from app.config import get_settings
@@ -46,6 +46,16 @@ async def project_path(client):
     response = await client.post("/api/projects", json={"name": "fixture", "requirement": "fixture"})
     assert response.status_code == 201, response.text
     return f"/api/projects/{response.json()['id']}"
+
+
+async def test_compose_does_not_advertise_unreachable_preview_ports(client, monkeypatch):
+    monkeypatch.setattr(config, "IN_COMPOSE", True)
+    path = await project_path(client)
+    status = (await client.get(path + "/preview/status")).json()
+    assert not status["running"] and status["available_modes"] == []
+    assert "Compose" in status["disabled_reason"]
+    denied = await client.post(path + "/preview/start")
+    assert denied.status_code == 409 and denied.json()["detail"] == status["disabled_reason"]
 
 
 async def wait_for_status(client, path, expected):

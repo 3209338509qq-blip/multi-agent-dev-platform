@@ -18,17 +18,34 @@ export interface Event {
   seq: number; type: string; task_id: string | null; payload: Record<string, unknown> | null; ts: string;
 }
 
-async function request<T>(path: string, options?: RequestInit): Promise<T> {
-  const timeout = path.includes("/preview/") ? 270_000 : options?.method ? 65_000 : 15_000;
-  const response = await fetch(BASE + path, { signal: AbortSignal.timeout(timeout), ...options });
+async function checkedFetch(path: string, expected: string, options: RequestInit): Promise<Response> {
+  const response = await fetch(BASE + path, options);
   if (!response.ok) {
     const body = await response.json().catch(() => null);
     const detail = body?.detail;
     if (Array.isArray(detail)) {
       throw new Error(detail.map(item => [item.loc?.at(-1), item.msg].filter(Boolean).join(" · ")).join("，"));
     }
-    throw new Error(typeof detail === "string" ? detail : `请求失败 (${response.status})`);
+    if (typeof detail === "string") throw new Error(detail);
+    if ([502, 503, 504].includes(response.status)) {
+      throw new Error(`后端暂时不可用（HTTP ${response.status}），请稍后重试。`);
+    }
+    throw new Error(`请求失败 (${response.status})`);
   }
+  // A misconfigured SPA fallback can return 200 and the workbench HTML for any endpoint.
+  const type = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+  if (type !== expected) {
+    if (expected === "application/octet-stream" && type === "application/zip") {
+      throw new Error("服务器没有返回单个文件，请检查后端版本。");
+    }
+    throw new Error("服务器返回的内容格式不正确，请检查后端或反向代理配置。");
+  }
+  return response;
+}
+
+export async function request<T>(path: string, options?: RequestInit): Promise<T> {
+  const timeout = options?.method ? (path.includes("/preview/") ? 270_000 : 65_000) : 15_000;
+  const response = await checkedFetch(path, "application/json", { signal: AbortSignal.timeout(timeout), ...options });
   return response.json();
 }
 
@@ -161,6 +178,7 @@ export function getSystemStatus(): Promise<SystemStatus> {
 }
 
 export interface SystemConfig {
+  compose_mode?: boolean;
   llm_provider: string;
   llm_base_url: string;
   llm_model: string;
@@ -217,6 +235,7 @@ export interface PreviewStatus {
   port: number | null;
   url: string | null;
   available_modes?: string[];
+  disabled_reason?: string;
 }
 
 export function getPreviewStatus(id: string): Promise<PreviewStatus> {
@@ -299,11 +318,8 @@ export function getEvents(id: string, afterSeq = 0, lifetime?: AbortSignal): Pro
 }
 
 export async function fetchProjectReport(id: string): Promise<string> {
-  const response = await fetch(`${BASE}/projects/${encodeURIComponent(id)}/report?format=markdown`);
-  if (!response.ok) {
-    const body = await response.json().catch(() => null);
-    throw new Error(typeof body?.detail === "string" ? body.detail : `导出报告失败 (${response.status})`);
-  }
+  const response = await checkedFetch(`/projects/${encodeURIComponent(id)}/report?format=markdown`, "text/markdown",
+    { cache: "no-store", signal: AbortSignal.timeout(60000) });
   return response.text();
 }
 
@@ -420,16 +436,10 @@ export const previewArtifact = (id: string, path: string, version?: DeliveryVers
     { cache: "no-store", signal: AbortSignal.timeout(35000) });
 
 export async function downloadArtifacts(id: string, version?: DeliveryVersion, path?: string): Promise<void> {
-  const root = BASE + artifactRoot(id, version) + (version ? "" : "/artifacts");
+  const root = artifactRoot(id, version) + (version ? "" : "/artifacts");
   const query = path === undefined ? "" : "?path=" + encodeURIComponent(path);
-  const r = await fetch(root + "/download" + query, { cache: "no-store", signal: AbortSignal.timeout(60000) });
-  if (!r.ok) {
-    const body = await r.json().catch(() => ({}));
-    throw new Error(body.detail || `下载失败 (${r.status})`);
-  }
-  if (path !== undefined && r.headers.get("content-type")?.split(";")[0] !== "application/octet-stream") {
-    throw new Error("服务器没有返回单个文件，请检查后端版本。");
-  }
+  const type = path === undefined ? "application/zip" : "application/octet-stream";
+  const r = await checkedFetch(root + "/download" + query, type, { cache: "no-store", signal: AbortSignal.timeout(60000) });
   const url = URL.createObjectURL(await r.blob());
   const a = document.createElement("a");
   a.href = url;

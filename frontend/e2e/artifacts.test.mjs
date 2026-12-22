@@ -78,6 +78,12 @@ test("artifact browser keeps source, clipboard and local preview scoped to their
   await click("停止试跑");
   await region.getByRole("button", { name: "试跑全栈" }).waitFor();
 
+  // A Compose backend disables the host process launcher, not the in-browser HTML sandbox.
+  status = { ...stopped, available_modes: [], disabled_reason: "容器中无法启动本机试跑。" };
+  await click("刷新文件");
+  await region.getByText(status.disabled_reason).waitFor();
+  assert.equal(await region.getByRole("button", { name: /^试跑/ }).count(), 0);
+
   const request = page.waitForRequest(r => new URL(r.url()).searchParams.get("path") === slow);
   await click(slow);
   await request;

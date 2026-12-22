@@ -135,3 +135,30 @@ async def test_report_keeps_run_counts_and_loaded_skills_separate_from_current_c
             db.add(Event(project_id="counts", type="agent_started", payload={"skill_ids": []}))
             await db.commit()
         assert "最近一次运行加载的技能**：无" in (await client.get(url)).text
+
+
+@pytest.mark.asyncio
+async def test_usage_preserves_large_totals_and_ignores_invalid_event_counts():
+    large = 2**31 + 1
+    counts = [True, "unknown", "12", [], -1, None, large]
+    async with db_mod.async_session_factory() as db:
+        db.add(Project(id="usage", name="历史用量", workspace_path="workspace/projects/usage"))
+        await db.flush()
+        db.add(Task(id="task", project_id="usage", agent_role=AgentRole.BACKEND, title="开发"))
+        await db.flush()
+        for i, count in enumerate(counts):
+            db.add(AgentRun(id=str(i), project_id="usage", task_id="task", agent_role=AgentRole.BACKEND,
+                            status=RunStatus.SUCCESS))
+            db.add(Event(project_id="usage", type="agent_completed", run_id=str(i), payload={"total_tokens": count}))
+            db.add(Event(project_id="usage", type="project_failed", payload={"estimated_tokens": count}))
+        await db.commit()
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        url = "/api/projects/usage"
+        page = (await client.get(f"{url}/runs")).raise_for_status().json()
+        assert sorted(run["total_tokens"] for run in page["items"]) == [0] * (len(counts) - 1) + [large]
+        metrics = (await client.get(f"{url}/metrics")).raise_for_status().json()
+        assert metrics["total_tokens"] == large
+        report = (await client.get(f"{url}/report")).raise_for_status().text
+        assert f"0 / 0 / {large:,}" in report
+        assert f"{large:,} Token" in report
