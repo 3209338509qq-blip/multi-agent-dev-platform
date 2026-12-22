@@ -23,13 +23,13 @@ test("delivery history downloads snapshots and compares only successful versions
   let failDiff = true, failDownload = true, failFile = true;
   await page.routeWebSocket(/\/ws\/projects\//, socket => {
     const tests = {
-      2: { report_valid: true, passed: 1, total: 1, skipped: 0, failed: 0 },
+      2: { sandbox: "docker", image_id: "sha256:" + "a".repeat(64), report_valid: true, passed: 1, total: 1, skipped: 0, failed: 0 },
       4: { report_valid: false, passed: 1, total: 1 },
       6: { status: "success", reused: true, report_valid: true, passed: 1, total: 2, failed: 0, skipped: 1 },
       8: { status: "failed", report_valid: true, passed: 0, total: 2, failed: 0, skipped: 2 },
     };
     const send = (seq, type, commit) => socket.send(JSON.stringify({
-      type, seq, ts: new Date().toISOString(), payload: { delivery: { commit, tests: tests[seq] } },
+      type, seq, ts: new Date().toISOString(), payload: { delivery: { commit, tests: tests[seq], retest_reason: seq === 2 ? "environment_changed" : undefined } },
     }));
     for (let i = 1; i <= 5; i++) {
       send(i * 2 - 1, "project_started");
@@ -88,6 +88,8 @@ test("delivery history downloads snapshots and compares only successful versions
   await history.getByText("测试未通过 0 / 2 · 跳过 2", { exact: true }).waitFor();
   await history.getByText("测试报告缺失或无效", { exact: true }).waitFor();
   await history.getByText("通过用例 1 / 1", { exact: true }).waitFor();
+  await history.getByText("测试环境已变化或无法确认，旧验证结果已失效").waitFor();
+  await history.getByText("Docker · aaaaaaaaaaaa", { exact: true }).waitFor();
   const row = history.getByRole("article").first();
   const click = name => row.getByRole("button", { name }).click();
   await click("对比版本");

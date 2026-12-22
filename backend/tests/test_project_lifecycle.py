@@ -631,8 +631,8 @@ async def test_stale_iteration_and_publish_do_not_start_work(client, monkeypatch
     assert (await client.delete(path, params={"expected_updated_at": saved.json()["updated_at"]})).status_code == 200
 
 
-@pytest.mark.parametrize("change", ["unchanged", "edited", "deleted", "added", "legacy"])
-async def test_delivery_evidence_distinguishes_retry_from_retest(client, isolated_project_db, change):
+@pytest.mark.parametrize("change", ["unchanged", "edited", "deleted", "added", "legacy", "docker"])
+async def test_delivery_evidence_distinguishes_retry_from_retest(client, isolated_project_db, change, monkeypatch):
     from pathlib import Path
     registry = isolated_project_db
     roles = ["architect", "backend", "frontend", "test", "review", "git"]
@@ -642,7 +642,7 @@ async def test_delivery_evidence_distinguishes_retry_from_retest(client, isolate
     for role in (AgentRole.ARCHITECT, AgentRole.BACKEND, AgentRole.FRONTEND):
         registry.register(ScriptedAgent(role))
     tester = ScriptedAgent(AgentRole.TEST, {"output": {
-        "passed": 2, "total": 3, "failed": 0, "skipped": 1, "report_valid": True, "exit_code": 0,
+        "passed": 2, "total": 3, "failed": 0, "skipped": 1, "report_valid": True, "exit_code": 0, "sandbox": "local",
     }})
     reviewer = ScriptedAgent(AgentRole.REVIEW, {"output": {"verdict": "APPROVE"}})
     registry.register(tester)
@@ -663,9 +663,34 @@ async def test_delivery_evidence_distinguishes_retry_from_retest(client, isolate
     src.mkdir()
     target = src / "main.py"
     target.write_text("before")
+    if change == "docker":
+        tests = src / "backend/tests"
+        tests.mkdir(parents=True)
+        (tests / "test_demo.py").write_text("def test_add(): assert 1 + 1 == 2")
     first = await run("run", "failed")
     assert first["tests"]["status"] == "success" and not first["tests"]["reused"]
     registry.register(ScriptedAgent(AgentRole.GIT, {"output": {"head": "a" * 40}}))
+    if change == "docker":
+        from app.agents import test_agent as runner
+        registry.register(runner.TestAgent(sandbox_backend="docker"))
+        image = "sha256:" + "a" * 64
+        async def command(args, cwd, **kwargs):
+            if args[1] == "image":
+                return 0, image
+            assert args[1] == "run" and image in args
+            out = next(v.removesuffix(":/out:rw") for v in args if v.endswith(":/out:rw"))
+            (Path(out) / "report.xml").write_text("<testsuite><testcase/></testsuite>")
+            return 0, ""
+        monkeypatch.setattr(runner, "which", lambda name: "/bin/docker")
+        monkeypatch.setattr(runner, "_run_command", command)
+        retry = await run("run", "completed")
+        assert not retry["tests"]["reused"] and retry["tests"]["sandbox"] == "docker"
+        assert retry["tests"]["image_id"] == image
+        assert retry["retest_reason"] == "environment_changed" and reviewer.run_count == 2
+        assert registry.get(AgentRole.BACKEND).run_count == 1
+        report = (await client.get(path + "/report")).text
+        assert "测试环境已变化" in report and image in report
+        return
     if change == "edited":
         target.write_text("edited")
     elif change == "deleted":

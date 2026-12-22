@@ -87,8 +87,18 @@ def _history_row(row: Any) -> str:
     test = _test_summary(delivery.get("tests"))
     if delivery.get("retest_reason") == "source_changed":
         test = "源码已变化 · " + test
+    elif delivery.get("retest_reason") == "environment_changed":
+        test = "测试环境已变化或无法确认 · " + test
     elif delivery.get("retest_reason") == "missing_revision":
         test = "缺少源码版本 · " + test
+    checks = delivery.get("tests")
+    if isinstance(checks, dict) and checks.get("sandbox") == "docker":
+        image = checks.get("image_id")
+        test += " · Docker"
+        if isinstance(image, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", image):
+            test += f" `{image}`"
+    elif isinstance(checks, dict) and checks.get("sandbox") == "local":
+        test += " · 本地"
     verdict = {"APPROVE": "通过", "REQUEST_CHANGES": "要求修改"}.get(str(delivery.get("verdict")), "—")
     if delivery.get("review_reused") and verdict != "—":
         verdict = "沿用上次结果 · " + verdict

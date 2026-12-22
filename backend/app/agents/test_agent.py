@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+from hashlib import sha256
+import re
 import logging
 import os
 import signal
@@ -73,16 +75,29 @@ class TestAgent(BaseAgent):
         self._sandbox = sandbox_backend
         self._python = python or sys.executable
 
-    async def preflight(self) -> None:
-        if self._sandbox == "local":
-            return
-        if self._sandbox != "docker":
-            raise RuntimeError("未知的测试沙箱配置")
+    def _local_revision(self) -> str | None:
+        # Do not persist machine paths. A uv selector such as "3.12" may resolve
+        # differently next time, so never reuse it without an identifiable binary.
+        try:
+            digest = sha256()
+            for executable in (self._python, "uv"):
+                resolved = which(executable)
+                if not resolved:
+                    return None
+                path = Path(resolved).resolve(strict=True)
+                info = path.stat()
+                digest.update(repr((executable, str(path), info.st_dev, info.st_ino,
+                                    info.st_size, info.st_mtime_ns)).encode())
+            return digest.hexdigest()
+        except (OSError, RuntimeError):
+            return None
+
+    async def _docker_image(self) -> tuple[str, str]:
         docker = which("docker")
         if not docker:
             raise RuntimeError("未找到 Docker，请先安装并启动 Docker 或修改测试设置")
         try:
-            code, _ = await _run_command(
+            code, output = await _run_command(
                 [docker, "image", "inspect", "--format", "{{.Id}}", DOCKER_TEST_IMAGE],
                 Path.cwd(), timeout=4,
             )
@@ -90,6 +105,31 @@ class TestAgent(BaseAgent):
             raise RuntimeError("无法连接 Docker，请确认 Docker 正在运行") from None
         if code:
             raise RuntimeError("Docker 或测试镜像不可用，请启动 Docker 并执行 make sandbox-image")
+
+        ids = [line.strip() for line in output.splitlines() if re.fullmatch(r"sha256:[0-9a-f]{64}", line.strip())]
+        if len(ids) != 1:
+            raise RuntimeError("无法确认 Docker 测试镜像 ID，请检查镜像后重试")
+        return docker, ids[0]
+
+    async def preflight(self) -> None:
+        if self._sandbox == "docker":
+            await self._docker_image()
+        elif self._sandbox != "local":
+            raise RuntimeError("未知的测试沙箱配置")
+
+    async def can_reuse_result(self, previous: dict) -> bool:
+        if previous.get("sandbox") != self._sandbox:
+            return False
+        if self._sandbox == "local":
+            revision = self._local_revision()
+            return bool(revision and revision == previous.get("runtime_revision"))
+        if self._sandbox != "docker" or not previous.get("image_id"):
+            return False
+        try:
+            _, image = await self._docker_image()
+        except RuntimeError:
+            return False  # Invalidate the old result. Preflight will report an unavailable engine.
+        return image == previous["image_id"]
 
     async def run(self, ctx: AgentContext) -> AgentResult:
         phase = "创建测试环境"
@@ -128,13 +168,12 @@ class TestAgent(BaseAgent):
                     )
                 if self._sandbox == "docker":
                     phase = "Docker 测试"
-                    docker = which("docker")
-                    if not docker:
-                        return self._environment_error("未找到 Docker，请安装并启动 Docker 或修改测试设置")
+                    docker, image = await self._docker_image()
+                    environment = {"image_id": image}
                     name = f"madp-test-{uuid4().hex}"
                     args = build_docker_pytest_command(
                         docker, backend_dir, Path(temp_dir),
-                        "/out/test_smoke.py" if smoke_only else "tests", name=name,
+                        "/out/test_smoke.py" if smoke_only else "tests", name=name, image=image,
                     )
                     if ignore:
                         args.append("--ignore=tests/test_smoke.py")
@@ -150,6 +189,7 @@ class TestAgent(BaseAgent):
                             "Docker 测试未生成报告，请检查 Docker 并执行 make sandbox-image", output, code,
                         )
                 elif self._sandbox == "local":
+                    environment = {"runtime_revision": self._local_revision()}
                     uv = which("uv")
                     if uv is None:
                         return self._environment_error("未找到 uv，无法创建项目测试环境")
@@ -195,7 +235,9 @@ class TestAgent(BaseAgent):
                     )
                 else:
                     return self._environment_error("未知的测试沙箱配置")
-                return self._report(report_path, code, output, smoke_only)
+                result = self._report(report_path, code, output, smoke_only)
+                result.output_data = {**(result.output_data or {}), **environment}
+                return result
         except asyncio.TimeoutError:
             return self._environment_error(f"{phase}超时")
         except Exception as exc:
