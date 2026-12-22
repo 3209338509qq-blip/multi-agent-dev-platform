@@ -3,50 +3,38 @@ import DeliveryHistory from "./DeliveryHistory";
 import RunHistory from "./RunHistory";
 import QualityPanel from "./QualityPanel";
 import ProjectArtifacts from "./ProjectArtifacts";
-import TaskDag from "../components/TaskDag";
-import { useEffect, useState, useCallback, useRef } from "react";
+import ProjectTasks, { ProjectMetricsBar } from "./ProjectTasks";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import useProjectSync from "./useProjectSync";
 import {
-  getProject, runProject, cancelProject, connectWS, getProjectMetrics,
+  runProject, cancelProject, type Event,
   deleteProject, iterateProject, publishToGitHub, updateProject,
-  type Connection, type Project, type Task, type Event, type ProjectMetrics,
 } from "../api";
 import { projectStatus } from "../status";
 
-const TASK_STATUS: Record<string, string> = {
-  pending: "等待", running: "执行中", success: "成功", failed: "失败",
-  retrying: "重试中", blocked: "阻塞", cancelled: "已取消",
-};
-
-const ROLES: Record<string, { name: string; code: string }> = {
-  pm: { name: "需求分析", code: "PM" }, architect: { name: "架构设计", code: "AR" },
-  backend: { name: "后端开发", code: "BE" }, frontend: { name: "前端开发", code: "FE" },
-  test: { name: "自动测试", code: "QA" }, review: { name: "代码审查", code: "CR" },
-  debug: { name: "问题修复", code: "DB" }, git: { name: "Git 交付", code: "GT" },
-};
-
-const eventNames: Record<string, string> = {
-  project_created: "创建项目", project_started: "开始运行", project_completed: "交付完成",
-  project_cancelled: "运行已取消", project_failed: "运行失败", agent_started: "开始执行",
-  agent_completed: "执行完成", agent_failed: "执行失败", task_started: "任务启动",
-  task_completed: "任务完成", task_failed: "任务失败", task_blocked: "任务阻塞",
-  task_retrying: "准备重试", task_cancelled: "任务取消",
-};
-const connectionLabels = { live: "实时同步", connecting: "连接中", polling: "定时同步", offline: "已断开，正在重连" };
-
 const ACTIVE_STATUSES = new Set(["architecting", "coding", "testing", "reviewing"]);
 
-function formatDuration(start: string | null, end: string | null): string | null {
-  if (!start || !end) return null;
-  const ms = new Date(end).getTime() - new Date(start).getTime();
-  if (!Number.isFinite(ms) || ms < 0) return null;
-  return formatMs(ms);
-}
+type ProjectAction = "run" | "cancel" | "delete" | "iterate" | "publish" | "edit";
 
-function formatMs(ms: number): string {
-  if (ms < 1000) return `${ms}ms`;
-  const sec = ms / 1000;
-  const seconds = Math.round(sec);
-  return sec < 60 ? `${sec.toFixed(1)}s` : `${Math.floor(seconds / 60)}m${seconds % 60}s`;
+function summarizeRun(events: Event[]) {
+  const activeSkills = new Map<string, string[]>();
+  let usage: { used: number; limit: number; estimated: number } | undefined;
+  // Only the latest run contributes to the live counters and task badges.
+  for (let i = events.length - 1; i >= 0; i--) {
+    const event = events[i];
+    const { run_tokens, token_budget, estimated_tokens } = event.payload ?? {};
+    if (!usage && typeof run_tokens === "number" && typeof token_budget === "number") {
+      usage = { used: run_tokens, limit: token_budget, estimated: typeof estimated_tokens === "number" ? estimated_tokens : 0 };
+    }
+    const ids = event.payload?.skill_ids;
+    if (event.type === "agent_started" && event.task_id && !activeSkills.has(event.task_id) && Array.isArray(ids)) {
+      activeSkills.set(event.task_id, ids.filter((id): id is string => typeof id === "string"));
+    }
+    if (event.type === "project_started") break;
+  }
+  const terminal = events[events.length - 1];
+  const failure = terminal?.type === "project_failed" ? terminal.payload?.reason : undefined;
+  return { activeSkills, usage, failure };
 }
 
 function suggestRepoName(name: string, id: string): string {
@@ -57,14 +45,10 @@ function suggestRepoName(name: string, id: string): string {
 export default function ProjectDetail({ projectId, onBack, dirty, onDirtyChange }: {
   projectId: string; onBack: () => void; dirty: boolean; onDirtyChange: (dirty: boolean) => void;
 }) {
-  const [project, setProject] = useState<(Project & { tasks: Task[] }) | null>(null);
-  const [metrics, setMetrics] = useState<ProjectMetrics | null>(null);
-  const [connection, setConnection] = useState<Connection>("connecting");
-  const [events, setEvents] = useState<Event[]>([]);
-  const [pendingAction, setPendingAction] = useState<"run" | "cancel" | "delete" | "iterate" | "publish" | "edit" | null>(null);
+  const { project, setProject, metrics, connection, events, loadError, load, isCurrent } = useProjectSync(projectId);
+  const [pendingAction, setPendingAction] = useState<ProjectAction | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [expandedTaskId, setExpandedTaskId] = useState<string | null>(null);
   const [deleteVersion, setDeleteVersion] = useState<string>();
 
   // 编辑项目面板状态
@@ -91,68 +75,32 @@ export default function ProjectDetail({ projectId, onBack, dirty, onDirtyChange 
     onDirtyChange(filesDirty || editDirty || !!feedback.trim());
   }, [onDirtyChange, filesDirty, editDirty, feedback]);
 
-  const [loadError, setLoadError] = useState("");
   const [saved, setSaved] = useState(0);
   const [restored, setRestored] = useState(0);
   const [view, setView] = useState("任务协作");
   const [selectedId, setSelectedId] = useState("");
-  const [eventFilter, setEventFilter] = useState("");
-  const [follow, setFollow] = useState(true);
-  const logRef = useRef<HTMLDivElement>(null);
-  const requestId = useRef(0);
+  const onShowRuns = useCallback(() => setView("运行历史"), []);
+  const { usage, activeSkills, failure } = useMemo(() => summarizeRun(events), [events]);
 
-  const load = useCallback(async () => {
-    const id = ++requestId.current;
-    try {
-      const [updated, stats] = await Promise.all([
-        getProject(projectId),
-        getProjectMetrics(projectId).catch(() => null),
-      ]);
-      if (id === requestId.current) {
-        setProject(updated);
-        setLoadError("");
-        if (stats) setMetrics(stats);
-      }
-    } catch (err) {
-      if (id === requestId.current) setLoadError(String(err));
-    }
-  }, [projectId]);
-
-  useEffect(() => {
-    let refresh: number | undefined;
-    void load();
-    const close = connectWS(projectId, (event) => {
-      setEvents(previous => [...previous, event]);
-      if (event.type.startsWith("task_") || event.type.startsWith("project_") || event.type.startsWith("agent_")) {
-        window.clearTimeout(refresh);
-        refresh = window.setTimeout(load, 100);
-      }
-    }, load, setConnection);
-    return () => {
-      close();
-      window.clearTimeout(refresh);
-      requestId.current++;
-    };
-  }, [projectId, load]);
-
-  useEffect(() => {
-    if (follow) logRef.current?.scrollTo({ top: logRef.current.scrollHeight });
-  }, [events, selectedId, eventFilter, view, follow]);
-
-  const handleAction = async (action: "run" | "cancel") => {
-    if (!project) return;
-    if (action === "run" && editDirty && !window.confirm("有未保存的项目信息。仍按上次保存的配置运行？")) return;
+  async function runAction(action: Exclude<ProjectAction, "delete">, request: () => Promise<unknown>) {
+    if (pendingAction) return;
     setPendingAction(action);
     setError("");
     setNotice("");
     try {
-      await (action === "run" ? runProject(projectId, project.updated_at) : cancelProject(projectId));
+      await request();
     } catch (err) {
       setError(String(err));
     } finally {
       await load();
       setPendingAction(null);
     }
+  }
+
+  const handleAction = (action: "run" | "cancel") => {
+    if (!project) return;
+    if (action === "run" && editDirty && !window.confirm("有未保存的项目信息。仍按上次保存的配置运行？")) return;
+    return runAction(action, () => action === "run" ? runProject(projectId, project.updated_at) : cancelProject(projectId));
   };
 
   const handleDelete = async () => {
@@ -161,6 +109,7 @@ export default function ProjectDetail({ projectId, onBack, dirty, onDirtyChange 
     setError("");
     try {
       await deleteProject(projectId, deleteVersion);
+      if (!isCurrent()) return;
       onDirtyChange(false);
       onBack();
     } catch (err) {
@@ -172,23 +121,15 @@ export default function ProjectDetail({ projectId, onBack, dirty, onDirtyChange 
     }
   };
 
-  const handleIterate = async () => {
+  const handleIterate = () => {
     if (!feedback.trim() || !project || project.updated_at !== iterationVersion) return;
     if (editDirty && !window.confirm("有未保存的项目信息。仍按上次保存的配置迭代？")) return;
-    setPendingAction("iterate");
-    setError("");
-    setNotice("");
-    try {
+    return runAction("iterate", async () => {
       const res = await iterateProject(projectId, feedback.trim(), iterationVersion);
       setFeedback("");
       setShowIterate(false);
       setNotice(`已启动第 ${res.iteration} 轮增量迭代`);
-    } catch (err) {
-      setError(String(err));
-    } finally {
-      await load();
-      setPendingAction(null);
-    }
+    });
   };
 
   const openEdit = () => {
@@ -205,12 +146,9 @@ export default function ProjectDetail({ projectId, onBack, dirty, onDirtyChange 
     setNotice("");
   };
 
-  const handleEdit = async () => {
+  const handleEdit = () => {
     if (!project || !draft || draft.base.updated_at !== project.updated_at || pendingAction) return;
-    setPendingAction("edit");
-    setError("");
-    setNotice("");
-    try {
+    return runAction("edit", async () => {
       if (editDirty) {
         const updated = await updateProject(projectId, draft.base.updated_at, changedFields(draft));
         setProject(prev => prev && { ...prev, ...updated });
@@ -218,20 +156,12 @@ export default function ProjectDetail({ projectId, onBack, dirty, onDirtyChange 
       setShowEdit(false);
       setDraft(undefined);
       setNotice(editDirty ? "项目信息已更新" : "项目信息没有变化");
-    } catch (err) {
-      setError(String(err));
-    } finally {
-      await load();
-      setPendingAction(null);
-    }
+    });
   };
 
-  const handlePublish = async () => {
+  const handlePublish = () => {
     if (!repoName.trim() || !project || project.updated_at !== publishVersion) return;
-    setPendingAction("publish");
-    setError("");
-    setNotice("");
-    try {
+    return runAction("publish", async () => {
       const res = await publishToGitHub(projectId, publishVersion, {
         repo_name: repoName.trim(),
         private: repoPrivate,
@@ -239,12 +169,7 @@ export default function ProjectDetail({ projectId, onBack, dirty, onDirtyChange 
       });
       setShowPublish(false);
       setNotice(res.repo_url ? `已成功推送至 GitHub：${res.repo_url}` : "已成功推送至 GitHub");
-    } catch (err) {
-      setError(String(err));
-    } finally {
-      await load();
-      setPendingAction(null);
-    }
+    });
   };
 
   if (!project) {
@@ -259,35 +184,6 @@ export default function ProjectDetail({ projectId, onBack, dirty, onDirtyChange 
 
   const tasks = project.tasks || [];
   const selected = tasks.find(t => t.id === selectedId);
-  const taskMap = new Map(tasks.map(t => [t.id, t.agent_role]));
-  const search = eventFilter.toLowerCase().trim();
-  const visibleEvents = events.filter(e => !selected || e.task_id === selected.id).map(e => {
-    const role = typeof e.payload?.role === "string" ? e.payload.role : taskMap.get(e.task_id ?? "");
-    const label = [role && ROLES[role]?.name, eventNames[e.type]].filter(Boolean).join(" · ");
-    const error = e.payload?.error ?? e.payload?.reason;
-    const detail = typeof error === "string" ? error : "";
-    return { e, label, detail };
-  }).filter(({ e, label, detail }) => !search || [e.type, label, detail].join(" ").toLowerCase().includes(search));
-  const activeSkills = new Map<string, string[]>();
-  let usage: { used: number; limit: number; estimated: number } | undefined;
-  for (const event of events) {
-    if (event.type === "project_started") {
-      usage = undefined;
-      activeSkills.clear();
-    }
-    const { run_tokens, token_budget, estimated_tokens } = event.payload ?? {};
-    if (typeof run_tokens === "number" && typeof token_budget === "number") {
-      usage = { used: run_tokens, limit: token_budget, estimated: typeof estimated_tokens === "number" ? estimated_tokens : 0 };
-    }
-    const ids = event.payload?.skill_ids;
-    if (event.type === "agent_started" && event.task_id && Array.isArray(ids)) {
-      activeSkills.set(event.task_id, ids.filter((id): id is string => typeof id === "string"));
-    }
-  }
-  const terminal = events[events.length - 1];
-  const failure = terminal?.type === "project_failed" ? terminal.payload?.reason : undefined;
-  const doneCount = tasks.filter(t => t.status === "success").length;
-  const percent = tasks.length ? Math.round(doneCount / tasks.length * 100) : 0;
   const isActive = ACTIVE_STATUSES.has(project.status);
   const canIterate = ["completed", "failed", "cancelled"].includes(project.status);
   const origin = project.config?.forked_from as { project_id?: string; commit?: string } | undefined;
@@ -461,13 +357,7 @@ export default function ProjectDetail({ projectId, onBack, dirty, onDirtyChange 
         </form>
       )}
 
-      {metrics && metrics.total_runs > 0 && (
-        <div className="metrics metrics-mini" aria-label="运行指标">
-          <div><span>Agent 执行次数</span><strong>{metrics.total_runs}</strong></div>
-          <div><span title="各 Agent 执行耗时之和，含并行任务">累计耗时</span><strong>{formatMs(metrics.total_duration_ms)}</strong></div>
-          <div><span>累计 Token</span><strong>{metrics.total_tokens.toLocaleString("zh-CN")}</strong></div>
-        </div>
-      )}
+      {metrics && metrics.total_runs > 0 && <ProjectMetricsBar metrics={metrics} />}
 
       <nav className="filter-tabs work-views" aria-label="项目视图">
         {["任务协作", "运行历史", "测试与审查", "交付记录"].map(name => (
@@ -480,138 +370,9 @@ export default function ProjectDetail({ projectId, onBack, dirty, onDirtyChange 
       {view === "交付记录" && <DeliveryHistory events={events} project={project}
         workspaceRevision={saved + restored} onRestore={() => setRestored(n => n + 1)} />}
       {view === "测试与审查" && <QualityPanel tasks={tasks} projectId={projectId} />}
-      {view === "任务协作" && <div className="detail-grid">
-        <section className="panel">
-          <div className="section-head">
-            <h2>任务进度</h2>
-            <span className="mono subtle">{doneCount}/{tasks.length} 已完成</span>
-          </div>
-          <div className="progress-track" role="progressbar" aria-label="任务完成度" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
-            <div className="progress-fill" style={{ width: `${percent}%` }} />
-          </div>
-          {tasks.length > 1 && (
-            <TaskDag
-              tasks={tasks}
-              selectedId={selectedId}
-              onSelect={setSelectedId}
-              roles={ROLES}
-              taskStatus={TASK_STATUS}
-            />
-          )}
-          <ul className="task-list">
-            {tasks.map(t => {
-              const role = ROLES[t.agent_role] ?? { name: t.agent_role, code: "··" };
-              const skills = activeSkills.get(t.id) ?? [];
-              const diagnostic = t.agent_role === "test" ? t.output_data?.output : undefined;
-              const duration = formatDuration(t.started_at, t.finished_at);
-              const isExpanded = expandedTaskId === t.id;
-              const taskRuns = metrics?.runs.filter(r => r.task_id === t.id) ?? [];
-              const hasOutput = t.output_data && Object.keys(t.output_data).length > 0;
-              return (
-                <li key={t.id} className="task-row">
-                  <span className="role-mark" data-status={t.status} aria-hidden="true">{role.code}</span>
-                  <div className="task-copy">
-                    <button className="task-open" aria-pressed={selectedId === t.id}
-                      onClick={() => setSelectedId(selectedId === t.id ? "" : t.id)}>{role.name} ›</button>
-                    <small>{t.title} · {t.dependency_ids.length ? t.dependency_ids.length + " 个依赖" : "入口任务"}</small>
-                    {skills.length > 0 && <small className="task-skills">技能 · {skills.join(" · ")}</small>}
-                    {t.error && <p className="task-error">{t.error}</p>}
-                    {t.error && typeof diagnostic === "string" && diagnostic && (
-                      <details className="task-diagnostic">
-                        <summary>查看测试诊断</summary>
-                        <pre>{diagnostic}</pre>
-                      </details>
-                    )}
-                    {isExpanded && (hasOutput || taskRuns.length > 0) && (
-                      <div className="task-detail-box">
-                        {taskRuns.length > 0 && (
-                          <div className="run-chips">
-                            {taskRuns.map((run, idx) => (
-                              <span key={run.id} className="run-chip">
-                                #{idx + 1} {run.agent_role.toUpperCase()} · {run.status} · {formatMs(run.duration_ms)}
-                                {(run.total_tokens ?? run.prompt_tokens + run.completion_tokens) > 0 && ` · ${(run.total_tokens ?? run.prompt_tokens + run.completion_tokens)} tok`}
-                              </span>
-                            ))}
-                          </div>
-                        )}
-                        {hasOutput && (
-                          <pre>{JSON.stringify(t.output_data, null, 2).slice(0, 3000)}</pre>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                  <div className="task-meta">
-                    {duration && <span className="task-duration">{duration}</span>}
-                    <span className="status-pill" data-status={t.status}>{TASK_STATUS[t.status] ?? t.status}</span>
-                    {t.retry_count > 0 && <small className="subtle mono">×{t.retry_count}</small>}
-                    {(hasOutput || taskRuns.length > 0) && (
-                      <button
-                        type="button"
-                        className="button compact ghost"
-                        onClick={() => setExpandedTaskId(isExpanded ? null : t.id)}
-                      >
-                        {isExpanded ? "收起" : "详情"}
-                      </button>
-                    )}
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-          {tasks.length === 0 && <p className="empty">等待 PM 创建任务</p>}
-        </section>
-
-        <div className="task-inspector">
-          {selected && <section className="panel" aria-label="任务详情">
-            <div className="section-head">
-              <h2>{selected.title}</h2>
-              <button className="button compact" onClick={() => setSelectedId("")}>取消筛选</button>
-            </div>
-            <div className="inspect-body">
-              {selected.description && <p>{selected.description}</p>}
-              <div>上游任务 · {selected.dependency_ids.length ? selected.dependency_ids.map(id => {
-                const parent = tasks.find(task => task.id === id);
-                return parent ? <button className="task-open" key={id} onClick={() => setSelectedId(id)}>
-                  {parent.title}（{TASK_STATUS[parent.status]}）
-                </button> : id;
-              }) : "无"}</div>
-              <div>已重试 {selected.retry_count} / {selected.max_retries} 次</div>
-              {selected.output_data ? <details className="task-diagnostic" key={selected.id}>
-                <summary>查看任务产出</summary>
-                <pre>{JSON.stringify(selected.output_data, null, 2)}</pre>
-              </details> : <p className="subtle">暂无任务产出</p>}
-              <button className="button compact" onClick={() => setView("运行历史")}>查看该任务的执行记录</button>
-            </div>
-          </section>}
-          <section className="panel">
-          <div className="section-head">
-            <h2>{selected ? "任务事件" : "实时事件"}</h2>
-            <span className="subtle" role="status">{connectionLabels[connection]} · {visibleEvents.length} 条</span>
-          </div>
-          <div className="event-filter">
-            <input className="search-input" type="search" aria-label="筛选事件类型"
-              placeholder="搜索角色、事件或错误信息" value={eventFilter} onChange={e => setEventFilter(e.target.value)} />
-          </div>
-          <div ref={logRef} onScroll={event => {
-            const el = event.currentTarget;
-            setFollow(el.scrollHeight - el.clientHeight - el.scrollTop < 30);
-          }} role="log" aria-label="实时事件" className="event-log">
-            {visibleEvents.map(({ e, label, detail }) => (
-              <div key={e.seq} data-event-seq={e.seq} className="event-row" data-event-kind={e.type.includes("fail") ? "failed" : e.type.includes("complete") ? "success" : "neutral"}>
-                <time dateTime={e.ts}>{new Date(e.ts).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</time>
-                <div>
-                  {label && <span>{label}</span>}
-                  <small>{e.type}</small>
-                  {detail && <p>{detail}</p>}
-                </div>
-              </div>
-            ))}
-            {visibleEvents.length === 0 && <p className="empty">{eventFilter ? "没有匹配的事件" : "暂无事件"}</p>}
-          </div>
-          {!follow && <button className="button compact resume-events" onClick={() => setFollow(true)}>回到最新事件 ↓</button>}
-        </section>
-        </div>
-      </div>}
+      <ProjectTasks visible={view === "任务协作"} tasks={tasks} metrics={metrics} connection={connection}
+        events={events} activeSkills={activeSkills} selectedId={selectedId} setSelectedId={setSelectedId}
+        onShowRuns={onShowRuns} />
 
       <ProjectArtifacts key={projectId} projectId={projectId} projectStatus={project.status}
         restored={restored} onDirtyChange={setFilesDirty} onSave={() => setSaved(n => n + 1)} />

@@ -12,6 +12,7 @@ WORKSPACE_GUIDE = """
 - 后端仅在 src/backend 内生成 API、依赖和 tests/。ASGI 入口为 app.py、main.py 或 app/main.py 的 app 实例。
 - 后端在独立目录中测试，不依赖前端文件或挂载 static 目录。无状态功能无需数据库或 ORM。
 - 生成文件时 path 相对于本角色目录，不能再带 src/backend/ 或 src/frontend/ 前缀。
+- 前端工程师只返回前端文件，不要附加 backend/ 目录。后端工程师只返回后端文件，不要附加 frontend/ 目录。
 """
 
 
@@ -27,6 +28,7 @@ def write_generated_files(
         raise ValueError("模型未返回可写入的文件")
 
     target_dir = subdir if subdir is not None else ctx.agent_role.value
+    other_role = {"frontend": "backend", "backend": "frontend"}.get(target_dir)
     workspace = Path(ctx.workspace_path)
     base = workspace.resolve()
     root = base / "src" / target_dir
@@ -44,6 +46,10 @@ def write_generated_files(
         if ("\\" in name or "\x00" in name or relative.is_absolute() or PureWindowsPath(name).drive
                 or any(part.casefold() in {"", ".", "..", ".git", ".agent"} for part in parts)):
             raise ValueError("生成文件的路径必须是工作区内的相对路径")
+        # Reject the whole batch before writing a second, untested implementation
+        # inside the other role's tree. A frontend src/ directory is legitimate.
+        if other_role and portable_name.startswith((f"{other_role}/", f"src/{other_role}/")):
+            raise ValueError(f"{target_dir} 角色不应生成 {other_role}/ 下的文件，请仅返回本角色文件")
         target = root.joinpath(*parts)
         if portable_name in relative_paths:
             raise ValueError("生成文件路径重复")

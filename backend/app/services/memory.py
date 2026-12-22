@@ -28,8 +28,14 @@ class MemoryService:
         path = self._memory_path(project_id)
         if path.exists():
             try:
-                return json.loads(path.read_text(encoding="utf-8"))
-            except (json.JSONDecodeError, OSError):
+                data = json.loads(path.read_text(encoding="utf-8"))
+                if not isinstance(data, dict):
+                    raise ValueError("expected a memory object")
+                for key in ("project", "agents", "tasks"):
+                    if not isinstance(data.get(key), dict):
+                        data[key] = {}
+                return data
+            except (ValueError, RecursionError):
                 logger.warning("corrupt memory file: %s", path)
         return {"project": {}, "tasks": {}, "agents": {}}
 
@@ -49,14 +55,29 @@ class MemoryService:
                 pass
             raise
 
+    def context(self, project_id: str, task_id: str, role: str) -> dict[str, Any]:
+        """Read one snapshot per attempt, so all three scopes reflect the same write."""
+        with _LOCK:
+            data = self._load(project_id)
+            agent = data["agents"].get(role)
+            task = data["tasks"].get(task_id)
+            return {
+                "project_memory": data["project"],
+                "agent_memory": agent[-5:] if isinstance(agent, list) else [],
+                "task_memory": task if isinstance(task, dict) else {},
+            }
+
     def get_project_memory(self, project_id: str) -> dict[str, Any]:
         with _LOCK:
             return self._load(project_id).get("project", {})
 
     def set_project_memory(self, project_id: str, key: str, value: Any) -> None:
+        self.update_project_memory(project_id, {key: value})
+
+    def update_project_memory(self, project_id: str, values: dict[str, Any]) -> None:
         with _LOCK:
             data = self._load(project_id)
-            data.setdefault("project", {})[key] = value
+            data["project"].update(values)
             self._save(project_id, data)
 
     def get_task_memory(self, project_id: str, task_id: str) -> dict[str, Any]:
@@ -77,5 +98,7 @@ class MemoryService:
     def append_agent_memory(self, project_id: str, role: str, entry: dict[str, Any]) -> None:
         with _LOCK:
             data = self._load(project_id)
-            data.setdefault("agents", {}).setdefault(role, []).append(entry)
+            if not isinstance(data["agents"].get(role), list):
+                data["agents"][role] = []
+            data["agents"][role].append(entry)
             self._save(project_id, data)

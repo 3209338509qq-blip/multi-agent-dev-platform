@@ -4,12 +4,10 @@
 输出结构化 JSON，自动创建后续任务到数据库。
 """
 from __future__ import annotations
-import json
 import logging
-from typing import Any
 
 from app.agents import AgentContext, AgentResult, BaseAgent
-from app.llm import ChatMessage, LLMProvider
+from app.llm import ChatMessage, LLMProvider, SchemaValidationError
 from app.models import AgentRole, TaskStatus
 from app.orchestrator.task_plan import validate_task_plan
 
@@ -48,6 +46,34 @@ PM_SYSTEM_PROMPT = """你是一个资深产品经理（PM Agent）。你的任�
 """
 
 
+PLAN_SCHEMA = {
+    "type": "object",
+    "required": ["project_name", "requirements", "tasks", "acceptance_criteria"],
+    "properties": {
+        "project_name": {"type": "string"},
+        "description": {"type": "string"},
+        "requirements": {"type": "array", "minItems": 1},
+        "acceptance_criteria": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+        "tasks": {"type": "array"},
+    },
+}
+
+
+def _validate_plan(result: dict) -> None:
+    invalid = []
+    if not isinstance(result["project_name"], str) or not result["project_name"].strip():
+        invalid.append("project_name")
+    requirements = result["requirements"]
+    if not isinstance(requirements, list) or not requirements:
+        invalid.append("requirements")
+    criteria = result["acceptance_criteria"]
+    if not isinstance(criteria, list) or not criteria or not all(isinstance(c, str) and c.strip() for c in criteria):
+        invalid.append("acceptance_criteria")
+    if invalid:
+        raise SchemaValidationError("需求计划字段为空或格式错误：" + "、".join(invalid), fields=tuple(invalid))
+    validate_task_plan(result["tasks"])
+
+
 class PMAgent(BaseAgent):
     role = AgentRole.PM
     supports_skills = True
@@ -58,32 +84,27 @@ class PMAgent(BaseAgent):
     async def run(self, ctx: AgentContext) -> AgentResult:
         try:
             requirement = (ctx.input_data or {}).get("requirement", ctx.description)
-            messages = [
-                self.system_message(ctx, PM_SYSTEM_PROMPT),
-                ChatMessage(role="user", content=f"请分析以下软件需求：\n\n{requirement}"),
-            ]
+            fields = (ctx.input_data or {}).get("retry_fields") or []
+            corrections = [field for field in PLAN_SCHEMA["required"] if field in fields]
+            request = f"请分析以下软件需求：\n\n{requirement}"
+            if corrections:
+                request += ("\n\n上次输出缺少或未正确填写以下字段：" + "、".join(corrections)
+                            + "。请核对字段名、类型和非空内容，重新输出完整 JSON。")
+            messages = [self.system_message(ctx, PM_SYSTEM_PROMPT), ChatMessage(role="user", content=request)]
+            result = await self._llm.generate_json(messages, schema=PLAN_SCHEMA, max_tokens=8000)
 
-            schema = {
-                "type": "object",
-                "required": ["project_name", "requirements", "tasks", "acceptance_criteria"],
-                "properties": {
-                    "project_name": {"type": "string"},
-                    "description": {"type": "string"},
-                    "requirements": {"type": "array"},
-                    "acceptance_criteria": {"type": "array"},
-                    "tasks": {"type": "array"},
-                },
-            }
-
-            result = await self._llm.generate_json(messages, schema=schema, max_tokens=8000)
-
-            validate_task_plan(result.get("tasks"))
+            _validate_plan(result)
 
             return AgentResult(
                 status=TaskStatus.SUCCESS,
                 output_data=result,
             )
 
+        except SchemaValidationError as exc:
+            return AgentResult(
+                status=TaskStatus.FAILED, error=str(exc),
+                output_data={"retry_fields": list(exc.fields)} if exc.fields else None,
+            )
         except Exception as e:
             logger.exception("PM Agent failed")
             return AgentResult(status=TaskStatus.FAILED, error=str(e))

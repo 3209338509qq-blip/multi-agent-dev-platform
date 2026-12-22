@@ -280,14 +280,11 @@ async def test_retry_delay_does_not_hold_up_independent_branch(setup_db):
         {"id": "check", "role": "review", "title": "Review", "deps": ["ui"]},
     ], ctx["ws_root"])
     retrying = asyncio.Event()
-    original_emit = ctx["event_bus"].emit
-
-    async def observe(event):
-        await original_emit(event)
+    def observe(event):
         if event.type == "task_retrying":
             retrying.set()
 
-    ctx["event_bus"].emit = observe
+    ctx["event_bus"].subscribe(observe)
     order = []
 
     class Branch(ScriptedAgent):

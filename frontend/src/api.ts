@@ -34,6 +34,7 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
 
 export interface AgentSkill {
   name: string; title: string; description: string; roles: string[]; source: string; builtin?: boolean;
+  revision?: string;
 }
 
 export interface AgentSkillDetail extends AgentSkill {
@@ -41,11 +42,11 @@ export interface AgentSkillDetail extends AgentSkill {
 }
 
 export function listSkills(): Promise<AgentSkill[]> {
-  return request("/skills");
+  return request("/skills", { cache: "no-store" });
 }
 
 export function getSkillDetail(name: string): Promise<AgentSkillDetail> {
-  return request("/skills/" + encodeURIComponent(name));
+  return request("/skills/" + encodeURIComponent(name), { cache: "no-store" });
 }
 
 export function createSkill(data: {
@@ -60,6 +61,7 @@ export function createSkill(data: {
 
 export function updateSkill(name: string, data: {
   title: string; description: string; roles: string[]; instructions: string;
+  expected_revision?: string;
 }): Promise<AgentSkillDetail> {
   return request("/skills/" + encodeURIComponent(name), {
     method: "PUT",
@@ -68,16 +70,23 @@ export function updateSkill(name: string, data: {
   });
 }
 
-export function deleteSkill(name: string): Promise<{ status: string; name: string }> {
-  return request("/skills/" + encodeURIComponent(name), { method: "DELETE" });
+export function deleteSkill(name: string, revision?: string): Promise<{ status: string; name: string }> {
+  const query = revision ? "?expected_revision=" + encodeURIComponent(revision) : "";
+  return request("/skills/" + encodeURIComponent(name) + query, { method: "DELETE" });
 }
 
 export function listProjects(): Promise<Project[]> {
   return request("/projects");
 }
 
-export function getProject(id: string): Promise<Project & { tasks: Task[] }> {
-  return request("/projects/" + encodeURIComponent(id), { cache: "no-store" });
+// Only stale reads are cancelled on navigation. A submitted mutation must finish.
+function projectRead<T>(path: string, lifetime?: AbortSignal): Promise<T> {
+  const signal = AbortSignal.timeout(15_000);
+  return request(path, { cache: "no-store", signal: lifetime ? AbortSignal.any([lifetime, signal]) : signal });
+}
+
+export function getProject(id: string, lifetime?: AbortSignal): Promise<Project & { tasks: Task[] }> {
+  return projectRead("/projects/" + encodeURIComponent(id), lifetime);
 }
 
 export function createProject(data: { name: string; requirement: string; description?: string; config?: { skill_ids: string[] } }): Promise<Project> {
@@ -226,8 +235,8 @@ export function stopPreview(id: string): Promise<PreviewStatus> {
   });
 }
 
-export function getProjectMetrics(id: string): Promise<ProjectMetrics> {
-  return request("/projects/" + encodeURIComponent(id) + "/metrics");
+export function getProjectMetrics(id: string, lifetime?: AbortSignal): Promise<ProjectMetrics> {
+  return projectRead("/projects/" + encodeURIComponent(id) + "/metrics", lifetime);
 }
 
 export function deleteProject(id: string, updatedAt: string): Promise<{ status: string; project_id: string }> {
@@ -285,8 +294,8 @@ export function restoreDeliveryFile(
   });
 }
 
-export function getEvents(id: string, afterSeq = 0): Promise<Event[]> {
-  return request("/projects/" + encodeURIComponent(id) + "/events?after_seq=" + afterSeq);
+export function getEvents(id: string, afterSeq = 0, lifetime?: AbortSignal): Promise<Event[]> {
+  return projectRead("/projects/" + encodeURIComponent(id) + "/events?after_seq=" + afterSeq, lifetime);
 }
 
 export async function fetchProjectReport(id: string): Promise<string> {
@@ -325,6 +334,7 @@ export function connectWS(
   let closed = false;
   let online = false;
   let polling = false;
+  const replay = new AbortController();
 
   function accept(event: Event) {
     if (closed || !event || !Number.isSafeInteger(event.seq) || event.seq < nextSeq ||
@@ -340,7 +350,7 @@ export function connectWS(
     try {
       while (!closed && !online) {
         const from = nextSeq;
-        const page = await getEvents(projectId, from);
+        const page = await getEvents(projectId, from, replay.signal);
         if (closed || online) return;
         page.forEach(accept);
         onStatus?.("polling");
@@ -390,6 +400,7 @@ export function connectWS(
     closed = true;
     window.clearTimeout(timer);
     window.clearInterval(fallback);
+    replay.abort();
     socket?.close();
   };
 }

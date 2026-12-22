@@ -273,3 +273,19 @@ async def test_frontend_blocks_docs_only_retry_but_accepts_large_existing_page(t
     (base / "index.html").write_text("<p>" + "x" * 65000 + "</p>")
     assert (await FrontendAgent(llm).run(ctx)).status == TaskStatus.SUCCESS
     assert (base / "style.css").exists()
+
+
+@pytest.mark.parametrize("agent,path", [
+    (FrontendAgent, "backend/app.py"), (FrontendAgent, "src/BACKEND/tests/test_api.py"),
+    (BackendAgent, "frontend/index.html"), (BackendAgent, "src/Frontend/scripts/main.js"),
+])
+async def test_mixed_role_manifest_is_rejected_before_any_file_is_written(tmp_path, agent, path):
+    entry = "index.html" if agent is FrontendAgent else "app.py"
+    llm = FakeProvider({"text": json.dumps({"files": [
+        {"path": entry, "content": "valid"},
+        {"path": path, "content": "wrong owner"},
+    ]})})
+    ctx = AgentContext("t", "p", agent.role, "开发", "", workspace_path=tmp_path)
+    result = await agent(llm).run(ctx)
+    assert result.status == TaskStatus.FAILED and result.retryable
+    assert "角色" in result.error and not (tmp_path / "src").exists()

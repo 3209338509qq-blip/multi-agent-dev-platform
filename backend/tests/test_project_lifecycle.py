@@ -87,6 +87,60 @@ def fault_terminal_event(monkeypatch):
     return blocked
 
 
+async def test_failed_creation_event_leaves_no_project_or_workspace(client, fault_terminal_event):
+    from pathlib import Path
+
+    fault_terminal_event.add("project_created")
+    result = await client.post("/api/projects", json={"name": "fixture", "requirement": "fixture"})
+    assert result.status_code == 503
+    assert (await client.get("/api/projects")).json() == []
+    assert not list((Path(get_settings().workspace_root) / "projects").iterdir())
+    async with database.async_session_factory() as db:
+        assert await db.scalar(select(Task.id)) is None
+        assert await db.scalar(select(StoredEvent.id)) is None
+
+
+async def test_slow_preview_cleanup_does_not_block_other_projects(client, isolated_project_db, monkeypatch):
+    from app.services.preview_runner import preview_runner
+
+    path, other = await project_path(client), await project_path(client)
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def slow_stop(project_id):
+        entered.set()
+        await release.wait()
+
+    monkeypatch.setattr(preview_runner, "stop", slow_stop)
+    isolated_project_db.register(ScriptedAgent(AgentRole.PM))
+    start = asyncio.create_task(client.post(path + "/run"))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        assert (await client.patch(path, json={"name": "busy"})).status_code == 409
+        edit = await asyncio.wait_for(client.patch(other, json={"name": "available"}), timeout=1)
+        assert edit.status_code == 200
+    finally:
+        release.set()
+        assert (await start).status_code == 200
+    await wait_for_status(client, path, "completed")
+
+
+async def test_worker_cancellation_without_project_cancel_is_a_failure(client, isolated_project_db):
+    class InterruptedPM(BaseAgent):
+        role = AgentRole.PM
+
+        async def run(self, ctx):
+            raise asyncio.CancelledError
+
+    isolated_project_db.register(InterruptedPM())
+    path = await project_path(client)
+    assert (await client.post(path + "/run")).status_code == 200
+    _, run = app.state.project_runs[path.rsplit("/", 1)[1]]
+    assert await asyncio.wait_for(asyncio.shield(run), timeout=1) == ProjectStatus.FAILED
+    task = (await client.get(path)).json()["tasks"][0]
+    assert task["status"] == "failed" and task["error"]
+    assert (await client.get(path + "/runs")).json()["items"][0]["status"] == "failed"
+
+
 async def test_cancel_unstarted_rolls_back_status_and_events(client, fault_terminal_event):
     path = await project_path(client)
     initial_events = (await client.get(path + "/events")).json()
@@ -723,3 +777,102 @@ async def test_delivery_evidence_distinguishes_retry_from_retest(client, isolate
     assert "沿用上次结果 · 通过 | " + "a" * 40 in report
     assert "失败 | 暂无有效统计" in report
     assert report.count("a" * 40) == 1
+
+
+@pytest.mark.parametrize("failure,attempts", [
+    ("project_started", 0), ("agent_started", 0), ("agent_completed", 1), ("task_completed", 1),
+])
+async def test_unrecorded_attempt_never_completes_or_repeats(
+    client, isolated_project_db, fault_terminal_event, failure, attempts,
+):
+    pm = ScriptedAgent(AgentRole.PM)
+    isolated_project_db.register(pm)
+    path = await project_path(client)
+    async with database.async_session_factory() as db:
+        task = await db.scalar(select(Task))
+        task.max_retries = 2
+        await db.commit()
+    fault_terminal_event.add(failure)
+    assert (await client.post(path + "/run")).status_code == 200
+    project = await wait_for_status(client, path, "failed")
+    assert pm.run_count == attempts
+    assert project["tasks"][0]["status"] != "success"
+    history = [event["type"] for event in (await client.get(path + "/events")).json()]
+    assert history[-1] == "project_failed" and failure not in history
+    attempts_saved = (await client.get(path + "/runs")).json()["items"]
+    if failure in {"project_started", "agent_started"}:
+        assert not attempts_saved and "task_started" not in history
+    elif failure == "agent_completed":
+        assert attempts_saved[0]["status"] == "failed"
+    else:
+        assert attempts_saved[0]["status"] == "success"
+
+
+async def test_cached_agent_history_failure_does_not_duplicate_work(client, isolated_project_db, monkeypatch):
+    from app.services.memory import MemoryService
+
+    def out_of_space(*args):
+        raise OSError("out of space")
+
+    monkeypatch.setattr(MemoryService, "append_agent_memory", out_of_space)
+    pm = ScriptedAgent(AgentRole.PM)
+    isolated_project_db.register(pm)
+    path = await project_path(client)
+    assert (await client.post(path + "/run")).status_code == 200
+    project = await wait_for_status(client, path, "completed")
+    assert pm.run_count == 1 and project["tasks"][0]["status"] == "success"
+    assert (await client.get(path + "/metrics")).json()["total_tokens"] == 80
+
+
+async def test_delete_project_cleans_auxiliary_rows_and_preserves_neighbours(client):
+    from app.models import GitCommit, TestResult
+
+    paths = [await project_path(client) for _ in range(2)]
+    ids = [path.rsplit("/", 1)[1] for path in paths]
+    async with database.async_session_factory() as db:
+        for pid in ids:
+            db.add(TestResult(project_id=pid, suite="suite"))
+            db.add(GitCommit(project_id=pid, hash="a" * 40, branch="main", message="delivery"))
+        await db.commit()
+    assert (await client.delete(paths[0])).status_code == 200
+    async with database.async_session_factory() as db:
+        for model in (GitCommit, TestResult, StoredEvent, Task):
+            assert list(await db.scalars(select(model.project_id))) == [ids[1]]
+
+
+async def test_project_and_task_timestamps_are_utc_and_tasks_match_detail(client, isolated_project_db):
+    from datetime import datetime, timedelta
+
+    isolated_project_db.register(ScriptedAgent(AgentRole.PM))
+    path = await project_path(client)
+    assert (await client.post(path + "/run")).status_code == 200
+    detail = await wait_for_status(client, path, "completed")
+    tasks = (await client.get(path + "/tasks")).json()
+    assert detail["tasks"] == tasks
+    for row in [detail, tasks[0], (await client.get("/api/projects")).json()[0]]:
+        for field, value in row.items():
+            if field.endswith("_at"):
+                assert datetime.fromisoformat(value).utcoffset() == timedelta(0)
+
+
+@pytest.mark.parametrize("action", ["run", "iterate"])
+async def test_change_during_preview_stop_never_claims_stale_input(client, monkeypatch, isolated_project_db, action):
+    from app.services.preview_runner import preview_runner
+
+    path = await project_path(client)
+    if action == "iterate":
+        assert (await client.post(path + "/cancel")).status_code == 200
+    before = (await client.get(path)).json()
+
+    async def change_while_waiting(pid):
+        async with database.async_session_factory() as db:
+            (await db.get(Project, pid)).name = "newer"
+            await db.commit()
+
+    monkeypatch.setattr(preview_runner, "stop", change_while_waiting)
+    response = await client.post(path + "/" + action, json={"feedback": "feedback"})
+    assert response.status_code == 409
+    after = (await client.get(path)).json()
+    assert after["name"] == "newer" and after["status"] == before["status"]
+    assert after["config"] == before["config"] and after["requirement"] == before["requirement"]
+    assert after["id"] not in app.state.project_runs

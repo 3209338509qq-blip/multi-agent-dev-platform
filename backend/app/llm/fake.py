@@ -8,7 +8,7 @@ import json, re
 from typing import Any
 
 from app.llm import (
-    ChatMessage, LLMProvider, LLMResponse, SchemaValidationError,
+    ChatMessage, LLMProvider, LLMResponse, SchemaValidationError, require_json_fields,
 )
 from app.llm.usage import check_budget, record_usage
 
@@ -50,12 +50,8 @@ class FakeProvider(LLMProvider):
             result = json.loads(text)
         except json.JSONDecodeError as e:
             raise SchemaValidationError(f"FakeProvider script not valid JSON: {e}")
-        required = schema.get("required", [])
-        if required and isinstance(result, dict):
-            missing = [k for k in required if k not in result]
-            if missing:
-                raise SchemaValidationError(f"FakeProvider JSON missing required fields: {missing}")
-        return result
+        return require_json_fields(result, schema)
+
 
     def count_tokens(self, text: str) -> int:
         return len(re.findall(r"\S+", text))

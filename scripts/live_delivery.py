@@ -17,6 +17,7 @@ GOAL = """创建中文单页应用「折扣计算器」。输入原价（元，�
 显示实付金额和节省金额，展示两位小数。前端使用独立 index.html，原价和优惠输入框 id 分别为 price 和 discount，
 点击“计算”通过相对地址调用后端，展示错误。后端入口 app.py 的 app，FastAPI + Pydantic v2。
 POST /api/discount 接受 JSON 整数 price_cents（0 至 100000000）和 discount（0 至 100），
+严格校验 JSON 整数，数字字符串、布尔值和浮点数（含 1.0）均返回 422。
 返回整数 pay_cents 和 saved_cents。实付按四舍五入到分，节省=原价-实付。非法输入返回 422。
 无状态计算，不需要存储、登录或第三方网络。使用 TestClient 编写至少 4 个独立 pytest 用例，
 覆盖 1999 分优惠 15% 实付 1699 分、半分进位、优惠 100%、非法输入。实现简洁，文档简短。"""
@@ -75,13 +76,18 @@ async def run(root: Path):
 
 
 # Independent checks use the exported files, never the generator's test suite.
+VALID_CASES = [(0, 0), (1999, 15), (1, 50), (125, 10), (9999, 100), (100000000, 0)]
+INVALID_CASES = [
+    (-1, 10), (100000001, 20), (1, -1), (1, 101), (5, 1.5),
+    ("100", 5), (100, "5"), (True, 5), (100, False), (100.0, 5), (100, 5.0),
+]
 CONTRACT = """from fastapi.testclient import TestClient
 import pytest
 from app import app
 
 client = TestClient(app)
 
-@pytest.mark.parametrize("price,rate", [(0,0),(1999,15),(1,50),(125,10),(9999,100),(100000000,0)])
+@pytest.mark.parametrize("price,rate", VALID_CASES)
 def test_pay(price, rate):
     response = client.post("/api/discount", json={"price_cents": price, "discount": rate})
     assert response.status_code == 200
@@ -90,7 +96,7 @@ def test_pay(price, rate):
     assert type(data["pay_cents"]) is int and data["pay_cents"] == pay
     assert type(data["saved_cents"]) is int and data["saved_cents"] == price-pay
 
-@pytest.mark.parametrize("price,rate", [(-1,10),(100000001,20),(1,-1),(1,101),(5,1.5)])
+@pytest.mark.parametrize("price,rate", INVALID_CASES)
 def test_invalid(price, rate):
     assert client.post("/api/discount", json={"price_cents": price, "discount": rate}).status_code == 422
 """
@@ -108,10 +114,13 @@ async def check_contract(root: Path, data: bytes) -> int:
         for name in archive.namelist():
             if name.startswith("src/backend/") and not name.startswith("src/backend/tests/") and allowed(name.split("/")):
                 create_binary(base, Path(name), archive.read(name))
-        create_binary(base, Path("src/backend/tests/test_contract.py"), CONTRACT.encode())
+        cases = f"VALID_CASES = {VALID_CASES!r}\nINVALID_CASES = {INVALID_CASES!r}\n"
+        create_binary(base, Path("src/backend/tests/test_contract.py"), (cases + CONTRACT).encode())
         ctx = AgentContext("contract", "live", AgentRole.TEST, "独立接口验收", "", workspace_path=folder)
         result = await TestAgent(sandbox_backend="docker").run(ctx)
-        if result.status != TaskStatus.SUCCESS or result.output_data["passed"] != 11:
+        expected = len(VALID_CASES) + len(INVALID_CASES)
+        if (result.status != TaskStatus.SUCCESS or result.output_data["passed"] != expected
+                or result.output_data["total"] != expected):
             (root / "contract.log").write_text((result.output_data or {}).get("output", result.error or ""))
             raise RuntimeError(f"Independent checks failed. See {root / 'contract.log'}")
         return result.output_data["passed"]
@@ -133,6 +142,10 @@ async def verify(client, root, path, project, seq, payload):
         raise RuntimeError("Delivery hash does not match Git HEAD")
     data = (await client.get(f"{path}/deliveries/{seq}/download")).raise_for_status().content
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        nested_roles = ("src/frontend/backend/", "src/frontend/src/backend/",
+                        "src/backend/frontend/", "src/backend/src/frontend/")
+        if any(name.casefold().startswith(nested_roles) for name in archive.namelist()):
+            raise RuntimeError("Delivery includes a second implementation inside the wrong role directory")
         for file in ("src/backend/app.py", "src/frontend/index.html", "docs/review_report.md"):
             if file not in archive.namelist() or not archive.read(file).strip():
                 raise RuntimeError(f"Empty delivery file: {file}")

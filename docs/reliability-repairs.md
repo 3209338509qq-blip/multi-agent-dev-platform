@@ -16,7 +16,7 @@
 | 调度器静默忽略不存在的依赖，环形依赖只能等待超时 | 构建任务图时拒绝无效依赖和环；已有无效图立即使项目失败 | `tests/test_scheduler.py`、`tests/test_orchestrator.py` |
 | RUNNING 只在内存里更新，页面查数据库看不到 | 执行前持久化 RUNNING 和开始时间 | `tests/test_orchestrator.py` |
 | 超时失败被最终汇总覆盖成 completed | 记录项目级失败原因，最终状态保留 failed | `tests/test_orchestrator.py` |
-| 重复启动、运行中取消和服务中断 | 原子领取项目，取消后等待 Worker 退出，重跑时复用成功任务 | `tests/test_project_lifecycle.py` |
+| 重复启动、运行中取消和服务中断 | 原子领取项目，取消后等待执行任务退出，重跑时复用成功任务 | `tests/test_project_lifecycle.py` |
 | 实时事件断线丢失 | REST 和 WebSocket 使用同一持久化事件游标，连接建立后可重放 | `tests/test_project_lifecycle.py` |
 | 终态写入成功但事件丢失 | 项目终态及对应事件一次提交，提交后通知。取消事件写入失败时可重试，重启可恢复尚未提交终态的运行 | `tests/test_project_lifecycle.py` |
 
@@ -33,9 +33,9 @@
 3. **SQL 与持久化**：项目、任务、一次执行分别是什么；主键、外键、查询、事务。读 `app/models/__init__.py`，理解 `Project → Task → AgentRun`，以及 `TaskDependency`。
 4. **模型调用与结构化输出**：Prompt、API 请求、JSON 解析、字段校验、重试、Token。读 `app/llm/openai_compat.py` 和 `app/agents/pm.py`。同一模型可以通过不同 Prompt 承担不同角色；不是必须训练八个模型。
 5. **任务图与状态机**：为什么前后端能并行、测试必须等待二者、审查失败为何不能提交。读 `scheduler.py`、`state_machine.py`、`task_plan.py`，手画 PM → Architect → (Backend/Frontend) → Test → Review → Git。
-6. **异步编程**：`async/await`、任务队列、Worker、Future、超时和取消。最后读 `orchestrator.py`，理解 `await` 允许其他工作推进；在 async 函数里调用同步阻塞命令仍会阻塞事件循环。
+6. **异步编程**：`async/await`、信号量、任务等待、延迟重试、超时和取消。最后读 `orchestrator.py`，理解 `await` 允许其他工作推进；在 async 函数里调用同步阻塞命令仍会阻塞事件循环。
 7. **测试与调试**：退出码、断言、正常路径、异常路径、集成测试和模型替身。先运行 `tests/test_test_agent.py`，解释为什么“未发现 FAILED 字样”不能证明成功。
-8. **前端与实时事件**：TypeScript 类型、React state/effect、fetch、WebSocket。读 `frontend/src/api.ts` 和 `pages/ProjectDetail.tsx`，追踪任务状态如何显示到页面。
+8. **前端与实时事件**：TypeScript 类型、React state/effect、fetch、WebSocket。读 `frontend/src/api.ts` 和 `pages/useProjectSync.ts`、`pages/ProjectTasks.tsx`，追踪任务状态如何显示到页面。
 
 Git、Docker、部署在读懂以上链路之后再加深。当前无需先学模型训练、微调或复杂 Agent 框架。
 

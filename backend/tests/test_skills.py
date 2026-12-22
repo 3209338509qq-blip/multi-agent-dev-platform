@@ -27,7 +27,7 @@ async def test_invalid_skill_selection_never_creates_project(client, selection):
 
 
 async def test_role_specific_skills_and_failure_diagnostics(client, isolated_project_db):
-    plan = {"project_name": "回归", "requirements": [], "acceptance_criteria": [],
+    plan = {"project_name": "回归", "requirements": [{"id": "FR-1"}], "acceptance_criteria": ["支持中文"],
             "tasks": [
                 {"role": "architect"},
                 {"role": "backend", "depends_on": ["architect"]},

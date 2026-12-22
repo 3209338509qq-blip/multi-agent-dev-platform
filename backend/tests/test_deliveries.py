@@ -6,6 +6,7 @@ import zipfile
 from urllib.parse import unquote
 
 import pytest
+from fastapi import HTTPException
 from httpx import AsyncClient, ASGITransport
 
 from app import database
@@ -78,6 +79,89 @@ async def test_snapshot_excludes_later_changes_private_files_and_links(history):
     assert len(rows) == 4
     assert (await client.get(f"{path}/deliveries/{last}/diff?base_seq={last}")).status_code == 422
     assert (await client.get(f"{path}/deliveries/{2**63}/download")).status_code == 422
+
+
+@pytest.fixture
+def requested_blobs(monkeypatch):
+    requested = []
+    git = deliveries._git
+
+    async def observe(repo, *args, **kwargs):
+        if args[0] == "cat-file":
+            requested.extend(kwargs["data"].splitlines())
+        return await git(repo, *args, **kwargs)
+
+    monkeypatch.setattr(deliveries, "_git", observe)
+    return requested
+
+
+async def test_diff_reads_only_changed_objects_and_checks_both_versions(history, requested_blobs, monkeypatch):
+    client, path, ws, (first, last) = history
+    async with database.async_session_factory() as db:
+        before, after = [await deliveries.delivery_commit(db, ws.name, seq) for seq in (first, last)]
+    old, new = [await deliveries.snapshot(ws, commit) for commit in (before, after)]
+    unchanged = (await deliveries.inventory(ws, before))["src/empty.txt"][0]
+    requested_blobs.clear()
+    url = f"{path}/deliveries/{last}/diff"
+    response = await client.get(url, params={"base_seq": first})
+    assert response.json() == deliveries.compare(old, new)
+    assert requested_blobs and unchanged not in requested_blobs
+    requested_blobs.clear()
+    assert await deliveries.compare_commits(ws, after, after) == {"files": []}
+    assert requested_blobs == []
+    assert (await client.get(url)).json() == deliveries.compare({}, new)
+    assert (await client.get(url, params={"base_seq": 1})).status_code == 404
+    # Even unchanged files count against the size limits of each complete version.
+    monkeypatch.setattr(artifacts, "MAX_FILES", 3)
+    assert (await client.get(url, params={"base_seq": first})).status_code == 413
+
+
+async def test_missing_git_blob_is_a_history_conflict(history):
+    client, path, ws, (first, last) = history
+    async with database.async_session_factory() as db:
+        commit = await deliveries.delivery_commit(db, ws.name, first)
+    oid = (await deliveries.inventory(ws, commit))["src/remove.py"][0].decode()
+    (ws / ".git" / "objects" / oid[:2] / oid[2:]).unlink()
+    for suffix in (f"{first}/download", f"{first}/artifacts", f"{last}/diff?base_seq={first}"):
+        assert (await client.get(f"{path}/deliveries/{suffix}")).status_code == 409
+
+
+async def test_equal_git_objects_are_loaded_once_across_paths_and_versions(history, requested_blobs):
+    _, _, ws, (_, last) = history
+    async with database.async_session_factory() as db:
+        before = await deliveries.delivery_commit(db, ws.name, last)
+    (ws / "src/added.txt").rename(ws / "src/moved.txt")
+    (ws / "src/copy.txt").write_bytes((ws / "src/moved.txt").read_bytes())
+    ctx = AgentContext("git", ws.name, AgentRole.GIT, "commit", "", workspace_path=ws)
+    result = await GitAgent().run(ctx)
+    after = result.output_data["hash"]
+    oid = (await deliveries.inventory(ws, before))["src/added.txt"][0]
+    requested_blobs.clear()
+    files = await deliveries.snapshot(ws, after)
+    assert files["src/moved.txt"] == files["src/copy.txt"] == b"new"
+    assert requested_blobs.count(oid) == 1
+    requested_blobs.clear()
+    changes = await deliveries.compare_commits(ws, after, before)
+    assert requested_blobs.count(oid) == 1
+    statuses = {row["path"]: row["status"] for row in changes["files"]}
+    assert statuses["src/added.txt"] == "deleted"
+    assert statuses["src/moved.txt"] == statuses["src/copy.txt"] == "added"
+
+
+async def test_unreadable_evidence_does_not_publish_unverified_workspace(history):
+    _, _, ws, (_, last) = history
+    async with database.async_session_factory() as db:
+        event = await db.get(Event, last)
+        for malformed in (["bad payload"], {"delivery": None}, {"delivery": {"commit": "bad"}}):
+            event.payload = malformed
+            await db.flush()
+            for seq in (last, None):
+                with pytest.raises(HTTPException) as error:
+                    await deliveries.delivery_commit(db, ws.name, seq)
+                assert error.value.status_code == 409
+        event.payload = {"legacy": True}
+        await db.flush()
+        assert await deliveries.delivery_commit(db, ws.name, None) is None
 
 
 async def test_browse_and_download_individual_versions(history):
