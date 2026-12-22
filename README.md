@@ -85,7 +85,7 @@ make demo
 
 ### Docker Compose
 
-先从 `.env.example` 创建 `.env` 并配置模型，再运行 `make compose-up`，打开 [localhost](http://localhost/)。Compose 启动 Nginx、FastAPI、PostgreSQL 和 Redis。使用 `make down` 停止。Compose 默认未挂载主机 Docker 套接字或 GitHub CLI，容器中的回环试跑端口也未映射到主机。需要这些功能时推荐本机启动。
+可先运行 `make compose-config` 静默校验，缺少 `.env` 时仅校验步骤使用 `.env.example`。实际启动前从 `.env.example` 创建 `.env` 并配置模型，再运行 `make compose-up`，打开 [localhost](http://localhost/)。Compose 启动 Nginx、FastAPI、PostgreSQL 和 Redis。使用 `make down` 停止。Compose 默认未挂载主机 Docker 套接字或 GitHub CLI，容器中的回环试跑端口也未映射到主机。需要这些功能时推荐本机启动。
 
 ## 开发与验收
 
@@ -116,7 +116,7 @@ make test-frontend
 1. 先完成 `make install` 和 Chromium 安装，确认 `docker info` 与 `docker buildx version` 均可用。macOS 上使用 Colima 时，确保当前 Docker 上下文对应正在运行的虚拟机，并向它共享仓库的 `workspace` 和 `dist/live` 两个目录（可写）。首次启动虚拟机前可用 `mkdir -p workspace dist/live` 创建目录。Docker 测试报告临时写在项目目录下，在测试后清理，不依赖虚拟机访问 macOS 私有临时目录。
 2. 执行 `make test-docker` 构建本机镜像并执行隔离测试。通过后，在当前终端提供上文三项 `MADP_SMOKE_*` 模型配置，运行 `make test-live`。此命令会向模型发送示例需求及生成的代码，产生多次真实调用，可能计费。它不会使用现有项目数据或自动发布仓库。
 3. 验收会创建独立 SQLite 数据库和项目工作区，调用平台的项目创建、运行、事件和交付 API。单并发执行需求分析、架构、前后端生成、Docker 测试、审查和 Git 提交。要求模型审查通过并至少通过 4 项业务测试。
-4. 脚本核对 Git 提交和 ZIP，再在另一个无外网容器中对导出的折扣计算器执行 11 项独立接口检查。Chromium 使用生成的 HTML，通过请求拦截将计算请求交给 Docker 内的真实 FastAPI 应用，核对金额和手机宽度下的布局。无需对外开放端口。
+4. 脚本核对 Git 提交和 ZIP，再在另一个无外网容器中对导出的折扣计算器执行 17 项独立接口检查，覆盖金额边界、半分进位及错误类型，包含易被自动转换的字符串、布尔值和浮点数。Chromium 使用生成的 HTML，通过请求拦截将计算请求交给 Docker 内的真实 FastAPI 应用，核对金额和手机宽度下的布局。无需对外开放端口。
 
 每次运行的输出保存在 `dist/live/delivery-*/`。其中 `report.md` 为 Markdown 报告，`evidence.json` 为交付记录，`delivery.zip` 为成果，`mobile.png` 和 `desktop.png` 为浏览器截图。单独复验页面时可运行 `node frontend/scripts/check-live-delivery.mjs <验收输出目录>`。
 

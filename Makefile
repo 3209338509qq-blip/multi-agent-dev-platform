@@ -1,4 +1,6 @@
 SHELL := /bin/bash
+# Select the installed CLI once per command. A failed operation must not run twice.
+COMPOSE ?= $(shell if docker compose version >/dev/null 2>&1; then echo docker compose; else echo docker-compose; fi)
 .PHONY: help install backend-install frontend-install dev test check test-backend test-frontend build compose-config compose-up down demo clean start macos-app sandbox-image test-model test-docker test-live
 
 help: ## 列出所有命令
@@ -42,13 +44,13 @@ sandbox-image: ## 构建离线 pytest 沙箱镜像
 	docker build -t madp-test:local -f docker/test.Dockerfile docker
 
 compose-config: ## 校验 compose 文件（无需 daemon）
-	docker compose config 2>/dev/null || docker-compose config
+	MADP_COMPOSE_ENV="$(if $(wildcard .env),.env,.env.example)" $(COMPOSE) config --quiet
 
 compose-up: ## 一键启动 backend+frontend+postgres+redis
-	docker compose up --build -d 2>/dev/null || docker-compose up --build -d
+	$(COMPOSE) up --build -d
 
 down: ## 停止 compose 服务
-	docker compose down 2>/dev/null || docker-compose down
+	$(COMPOSE) down
 
 start: ## 一键启动本地工作台并自动打开浏览器
 	./scripts/start.sh
