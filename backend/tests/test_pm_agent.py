@@ -283,7 +283,8 @@ async def test_real_agents_receive_upstream_json(setup_env):
     for llm in (arch_llm, backend_llm, frontend_llm):
         assert "src/frontend/index.html" in llm.last_messages[0].content
         assert "src/backend" in llm.last_messages[0].content
-    assert "FR-1" in arch_llm.last_messages[-1].content
+    assert arch_llm.last_messages[-1].content.count('"FR-1"') == 1
+    assert "upstream_outputs" not in arch_llm.last_messages[-1].content
     assert "/api/members" in backend_llm.last_messages[-1].content
     assert '"table": "members"' in backend_llm.last_messages[-1].content
     assert "/api/members" in frontend_llm.last_messages[-1].content
@@ -292,6 +293,35 @@ async def test_real_agents_receive_upstream_json(setup_env):
     assert (workspace / "architecture.md").is_file()
     assert (workspace / "src/backend/app.py").is_file()
     assert (workspace / "src/frontend/index.html").is_file()
+
+
+async def test_architect_retry_retains_requirements_without_replaying_rejected_output(setup_env):
+    from app.agents.architect import ArchitectAgent
+
+    project_id = await _create_project_with_pm(setup_env["tmp_path"], setup_env["ws_root"])
+    prompts = []
+
+    class InvalidOnce(FakeProvider):
+        async def generate_json(self, messages, *args, **kwargs):
+            prompts.append(messages[-1].content)
+            self._script["text"] = json.dumps({
+                "tech_stack": {}, "database_schema": [], "api_design": [],
+                "architecture_doc": ["untrusted-output"] if len(prompts) == 1 else "Design",
+            })
+            return await super().generate_json(messages, *args, **kwargs)
+
+    registry = AgentRegistry()
+    registry.register(PMAgent(FakeProvider({"text": json.dumps(PM_OUTPUT)})))
+    registry.register(ArchitectAgent(InvalidOnce()))
+    for role in (AgentRole.BACKEND, AgentRole.FRONTEND, AgentRole.TEST, AgentRole.REVIEW, AgentRole.GIT):
+        registry.register(ScriptedAgent(role))
+    orch = Orchestrator(project_id, registry, EventBus(), MemoryService(setup_env["ws_root"]), setup_env["settings"])
+    assert await orch.run() == ProjectStatus.COMPLETED
+    assert len(prompts) == 2 and all(prompt.count('"FR-1"') == 1 for prompt in prompts)
+    assert all(prompt.count("设计系统架构") == 1 for prompt in prompts)
+    assert "需要修正的字段为 architecture_doc" in prompts[1]
+    assert "上次未生成" not in prompts[0] and "上次未生成" in prompts[1]
+    assert "untrusted-output" not in prompts[1]
 
 
 @pytest.mark.parametrize("failed_role", [AgentRole.TEST, AgentRole.REVIEW])

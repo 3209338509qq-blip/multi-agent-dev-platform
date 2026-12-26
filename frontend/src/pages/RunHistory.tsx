@@ -1,5 +1,7 @@
-import { useEffect, useRef, useState } from "react";
-import { listRuns, type Task } from "../api";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { listRuns, type Event, type Task } from "../api";
+import { projectStatus } from "../status";
+import { runTimeline } from "./runTimeline";
 import "./RunHistory.css";
 
 const PAGE_SIZE = 10;
@@ -7,18 +9,23 @@ const labels: Record<string, string> = {
   "": "全部状态", running: "执行中", success: "成功", failed: "失败", timeout: "超时", cancelled: "已取消",
 };
 
-type Query = { taskId: string; status: string; offset: number };
+type Query = { taskId: string; status: string; offset: number; startSeq?: number };
 type Page = Awaited<ReturnType<typeof listRuns>>;
 
 type Props = {
   projectId: string;
   tasks: Task[];
   initialTask: string;
-  revision: number;
+  events: Event[];
+  startSeq?: number;
+  onScope: (seq?: number) => void;
 };
 
-function useRuns(projectId: string, initialTask: string, revision: number) {
-  const [query, setQuery] = useState<Query>({ taskId: initialTask, status: "", offset: 0 });
+function useRuns(projectId: string, initialTask: string, revision: number, startSeq?: number) {
+  const [query, setQuery] = useState<Query>({ taskId: initialTask, status: "", offset: 0, startSeq });
+  // Back/Forward can change only the run. Reset pagination before showing any
+  // result and keep the user's task/status filters for comparing runs.
+  if (query.startSeq !== startSeq) setQuery({ ...query, startSeq, offset: 0 });
   const [result, setResult] = useState<{ query: Query; page?: Page; error?: string }>();
   const [loading, setLoading] = useState(true);
   const refresh = useRef<(immediate?: boolean) => void>(null);
@@ -29,7 +36,7 @@ function useRuns(projectId: string, initialTask: string, revision: number) {
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    const { taskId, status, offset } = query;
+    const { offset } = query;
     let timer: number | undefined;
     let busy = false;
     let queued = false;
@@ -49,7 +56,7 @@ function useRuns(projectId: string, initialTask: string, revision: number) {
       queued = false;
       setLoading(true);
       try {
-        const page = await listRuns(projectId, taskId, offset, PAGE_SIZE, status, signal);
+        const page = await listRuns(projectId, { ...query, limit: PAGE_SIZE }, signal);
         if (signal.aborted) return;
         // Finishing runs can remove the last page of the "running" filter.
         if (offset && offset >= page.total) {
@@ -99,11 +106,40 @@ function RunError({ message }: { message: string }) {
   );
 }
 
-export default function RunHistory({ projectId, tasks, initialTask, revision }: Props) {
-  const { query, setQuery, page, error, loading, refresh } = useRuns(projectId, initialTask, revision);
+function RunScope({ events, startSeq, onScope }: Pick<Props, "events" | "startSeq" | "onScope">) {
+  const rows = useMemo(() => runTimeline(events).filter(row => row.start), [events]);
+  if (!rows.length && !startSeq) return null;
+  const selected = rows.find(row => row.start?.seq === startSeq);
+  const payload = selected?.end?.payload;
+  const summary = payload?.delivery as { repairs?: number; commit?: string; failure?: string } | undefined;
+  const date = selected?.start && new Date(selected.start.ts);
+  const failure = selected?.end?.type === "project_failed" ? summary?.failure || payload?.reason : undefined;
+  return <div className="run-scope">
+    <label>运行轮次
+      <select value={startSeq ?? ""} onChange={e => onScope(Number(e.target.value) || undefined)}>
+        <option value="">全部运行</option>
+        {startSeq && !selected && <option value={startSeq}>运行起点 #{startSeq}</option>}
+        {rows.map(({ start, end, incomplete, number }) =>
+          <option key={start!.seq} value={start!.seq}>第 {number} 次运行 · {
+            end ? projectStatus(end.type.slice("project_".length)) : incomplete ? "未记录结果" : "执行中"
+          }</option>)}
+      </select>
+    </label>
+    {!startSeq && <span>选择一次运行，单独查看其中的任务和重试。</span>}
+    {date && Number.isFinite(date.getTime()) && <time dateTime={date.toISOString()}>{date.toLocaleString("zh-CN")} 开始</time>}
+    {typeof summary?.repairs === "number" && <span>自动修复 {summary.repairs} 轮</span>}
+    {typeof payload?.run_tokens === "number" && <span>本轮用量 {payload.run_tokens.toLocaleString("zh-CN")} Token
+      {Number(payload.estimated_tokens) > 0 && "（含估算）"}</span>}
+    {typeof summary?.commit === "string" && <code>Git {summary.commit.slice(0, 10)}</code>}
+    {typeof failure === "string" && <p className="task-error">{failure}</p>}
+  </div>;
+}
+
+export default function RunHistory({ projectId, tasks, initialTask, events, startSeq, onScope }: Props) {
+  const { query, setQuery, page, error, loading, refresh } = useRuns(projectId, initialTask, events.length, startSeq);
   const heading = useRef<HTMLHeadingElement>(null);
   const { taskId, status, offset } = query;
-  const filtered = !!(taskId || status);
+  const filtered = !!(taskId || status || startSeq);
 
   function move(next: Query) {
     // The pager may disappear on the next page. Keep keyboard focus with the results.
@@ -118,11 +154,14 @@ export default function RunHistory({ projectId, tasks, initialTask, revision }: 
         <div className="run-title">
           <h2 ref={heading} tabIndex={-1} aria-live="polite">Agent 执行记录{page && ` · ${page.total} 次`}</h2>
           {filtered && <button className="button compact ghost"
-            onClick={() => move({ taskId: "", status: "", offset: 0 })}>清除筛选</button>}
+            onClick={() => {
+              if (startSeq) onScope();
+              move({ taskId: "", status: "", offset: 0 });
+            }}>清除筛选</button>}
         </div>
         <div className="actions">
           <select aria-label="按任务筛选运行记录" value={taskId}
-            onChange={e => setQuery({ taskId: e.target.value, status, offset: 0 })}>
+            onChange={e => setQuery({ ...query, taskId: e.target.value, offset: 0 })}>
             <option value="">全部任务</option>
             {taskId && !tasks.some(t => t.id === taskId) && <option value={taskId}>原任务已移除</option>}
             {tasks.map(t => <option key={t.id} value={t.id}>{t.agent_role} · {t.title}</option>)}
@@ -132,10 +171,11 @@ export default function RunHistory({ projectId, tasks, initialTask, revision }: 
           </button>
         </div>
       </div>
+      <RunScope events={events} startSeq={startSeq} onScope={onScope} />
       <div role="group" aria-label="按执行状态筛选" className="run-statuses">
         {Object.entries(labels).map(([value, label]) => (
           <button key={value} className="filter-tab" aria-pressed={status === value}
-            onClick={() => status !== value && setQuery({ taskId, status: value, offset: 0 })}>
+            onClick={() => status !== value && setQuery({ ...query, status: value, offset: 0 })}>
             {label}
           </button>
         ))}

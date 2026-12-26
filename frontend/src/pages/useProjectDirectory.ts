@@ -1,14 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
-import { searchProjects, type ProjectPage, type ProjectCategory, type ProjectSort } from "../api";
+import { searchProjects, type ProjectPage, type ProjectSearch } from "../api";
 
-export interface Filters {
-  query: string;
-  category: ProjectCategory;
-  sort: ProjectSort;
-  page: number;
-}
+export type Filters = Required<Omit<ProjectSearch, "limit">>;
 
-export const defaultFilters: Filters = { query: "", category: "all", sort: "updated", page: 1 };
+export const defaultFilters: Filters = { query: "", scope: "all", category: "all", sort: "updated", page: 1 };
 export const PAGE_SIZE = 12;
 
 type Result = { key: string; data: ProjectPage };

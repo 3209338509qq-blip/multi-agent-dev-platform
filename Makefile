@@ -32,7 +32,15 @@ test-model: ## 用当前终端显式提供的临时配置测试真实模型
 test-live: ## 真实模型 + 本机 Docker 全流程验收（会调用模型）
 	cd backend && uv run --frozen python ../scripts/live_delivery.py
 
-.PHONY: test-compose-live test-inventory-live resume-inventory-live verify-inventory
+.PHONY: test-compose-live test-inventory-live resume-inventory-live verify-inventory test-booking-live verify-booking
+test-booking-live: ## 从零开发活动预约系统并独立部署验收（调用真实模型，不允许续跑）
+	cd backend && COMPOSE="$(COMPOSE)" uv run --frozen python -u ../scripts/live_compose.py --scenario booking
+
+verify-booking: ## 重新部署活动预约系统并验收已有 ZIP（指定 RUN_DIR，不调用模型）
+	@test -n "$$RUN_DIR" || { echo '请指定 RUN_DIR=dist/live/compose-booking-...'; exit 2; }
+	@case "$$RUN_DIR" in /*) ;; *) RUN_DIR="$$PWD/$$RUN_DIR" ;; esac; \
+	cd backend && COMPOSE="$(COMPOSE)" uv run --frozen python -u ../scripts/verify_booking.py "$$RUN_DIR"
+
 test-inventory-live: ## 用真实模型开发库存台账，独立部署并验收（会调用模型）
 	cd backend && COMPOSE="$(COMPOSE)" uv run --frozen python -u ../scripts/live_compose.py --scenario inventory
 

@@ -80,17 +80,37 @@ GET /api/items/{sku}/moves 直接返回该 SKU 的流水数组，按自增序号
 仅实现上述功能。后端保持紧凑，路由和模型可放 app.py，数据库逻辑可放 db.py，不需要额外分层或长篇文档。前端直接用 textContent 安全展示名称，切换筛选和变动后保持列表同步。超额领用时明确提示库存不足，持续可见至用户下一次操作，后台刷新不得清除。""", 6)
 
 
+BOOKING = Scenario("有席 · 活动预约", """开发中文单页应用「有席 · 活动预约」，为多个活动场次管理限额报名、候补队列和取消递补。严格按下面的 HTTP 和页面契约，保持实现、文档和测试简洁，不需要登录或外部资源。
+后端 Python 3.12，FastAPI + Pydantic v2，入口 app.py 的 app。标准库 sqlite3，DB_PATH 环境变量指定数据库文件，默认 booking.db。自动建表，重启保留。每请求独立连接，参数化 SQL，写操作在同一个 BEGIN IMMEDIATE 事务中先检查再修改，支持多进程并发，避免超订和重复报名。
+POST /api/sessions 接收 {code,title,capacity}，创建场次返回 201 场次对象，重复 code 返回 409。code 为 1 到 16 位大写英文字母或数字。capacity 是 1 到 50 的严格 JSON 整数，拒绝布尔值、浮点数、字符串。title 和报名的 user 均为字符串，去掉首尾空白后不能为空，存储、比较和返回都使用去空白后的值。非法输入返回 422。
+GET /api/sessions 直接返回场次数组，每个场次含 code,title,capacity,confirmed,waiting，后两项分别是已确认人数和候补人数，不计已取消。
+POST /api/sessions/{code}/bookings 接收 {user}，201 返回报名对象 {id,user,status}。id 是全局自增整数。未满时 status 为 confirmed，满员为 waiting。同一场次同名用户已有未取消记录返回 409，跨场次允许，取消后可以重新报名生成新 id。
+GET /api/sessions/{code}/bookings 直接返回该场次全部报名对象数组（含已取消），按 id 升序。
+DELETE /api/sessions/{code}/bookings/{id} 返回 200，将记录改为 cancelled。取消已确认时，同场最早且仍在候补的一个人自动转 confirmed。取消候补不递补。重复取消返回 409，不改变任何记录。所有报名接口场次不存在、取消时 id 不存在或不属于该场次均返回 404。
+示例：名额 1，甲乙丙丁依次报名，仅甲确认。取消乙后丙丁仍候补。取消甲后丙确认，丁候补。再次取消甲返回 409。甲重新报名排在丁之后。并发时仍按报名 id 先后分配名额。
+前端单文件 index.html，精致中文管理面板，手机 390px 无横向溢出。相对 URL，安全使用 textContent。新建输入 #code #title #capacity 和按钮 #create，#sessions 展示场次及人数。#session 是 option 值为 code 的场次选择框，#user 输入姓名、#book 按钮报名。#bookings 逐行显示所选场次的所有报名姓名和中文状态（已确认、候补中、已取消），每条未取消记录有按钮 button[data-cancel] 属性值为该 id，点击直接取消。首次加载、切换和每次操作后同步数据。#error 显示可见中文错误，重复报名提示“请勿重复报名”，持续到下次用户操作，不用弹窗。
+后端只需 app.py、requirements.txt（fastapi、pydantic>=2、uvicorn、httpx）、tests/test_app.py。用 TestClient 和每个测试独立临时数据库写至少 8 个简短独立 pytest 测试，覆盖非法输入、重复、满员、候补取消、顺序递补、重复取消、重新报名和场次隔离。""", 8)
+
+
 async def run_project(client, scenario=DISCOUNT, *, repair_seconds=0, prepare_workspace=None):
+    if scenario == BOOKING and (repair_seconds or prepare_workspace):
+        raise ValueError("Booking requires a fresh run without manual repair")
     created = await client.post("/api/projects", json={
         "name": scenario.name, "requirement": scenario.requirement, "config": {"skill_ids": []},
     })
     project = created.raise_for_status().json()
     path = "/api/projects/" + project["id"]
     print("Project:", project["id"], flush=True)
+    if scenario == BOOKING:
+        files = (await client.get(path + "/artifacts")).raise_for_status().json()["files"]
+        runs = (await client.get(path + "/runs")).raise_for_status().json()["items"]
+        if files or runs:
+            raise RuntimeError("Expected an empty booking workspace and no prior runs")
     if prepare_workspace:
         prepare_workspace(project)
     (await client.post(path + "/run")).raise_for_status()
     cursor = 0
+    starts = 0
     repair_deadline = None
     previous = None
     loop = asyncio.get_running_loop()
@@ -101,6 +121,7 @@ async def run_project(client, scenario=DISCOUNT, *, repair_seconds=0, prepare_wo
             payload = event["payload"] or {}
             print(event["seq"], event["type"], payload.get("role", ""), flush=True)
             if event["type"] == "project_started":
+                starts += 1
                 repair_deadline = None
             if event["type"] == "project_failed" and repair_seconds and previous is None:
                 # A human can inspect and correct the workspace through the normal
@@ -117,6 +138,10 @@ async def run_project(client, scenario=DISCOUNT, *, repair_seconds=0, prepare_wo
                 reason = errors or payload.get("reason") or "no task error was recorded"
                 raise RuntimeError(f"{event['type']} for {project['id']}: {str(reason)[:600]}")
             if event["type"] == "project_completed":
+                if scenario == BOOKING:
+                    if starts != 1:
+                        raise RuntimeError("Expected exactly one project start")
+                    payload = {**payload, "fresh_run": {"initial_files": 0, "initial_runs": 0, "starts": starts}}
                 if previous:
                     payload = {**payload, "previous_failure": previous}
                 return project, path, event["seq"], payload
@@ -219,6 +244,8 @@ async def verify(client, root, path, seq, payload, head, *, sandbox, scenario=DI
         evidence["estimated"] += previous["estimated_tokens"]
     if scenario == DISCOUNT:
         evidence["independent_tests"] = await check_contract(root, data)
+    if scenario == BOOKING:
+        evidence["fresh_run"] = payload["fresh_run"]
     (root / "evidence.json").write_text(json.dumps(evidence, ensure_ascii=False, indent=2))
     print("Verified:", head, tests, root / "delivery.zip", flush=True)
     return evidence

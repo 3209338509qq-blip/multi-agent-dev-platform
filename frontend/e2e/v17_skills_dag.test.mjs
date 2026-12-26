@@ -87,6 +87,7 @@ test("v1.7.0: edit custom skill and inspect layered parallel DAG relations", { t
     server: {
       host: "127.0.0.1",
       port: vitePort,
+      hmr: false,
       strictPort: true,
       proxy: { "/api": { target: backendURL }, "/ws": { target: backendURL } },
     },
@@ -175,7 +176,9 @@ test("v1.7.0: edit custom skill and inspect layered parallel DAG relations", { t
   await page.getByPlaceholder("描述你的软件需求...").fill("验收分层并行 DAG 视图与上下游高亮");
   await page.getByRole("button", { name: "创建项目", exact: true }).click();
   await page.getByRole("button", { name: "运行 Agent" }).click();
-  await page.getByText("7/7 已完成", { exact: true }).waitFor();
+  // This step includes creating a Python environment, running pytest and
+  // committing the delivery. Keep the shorter UI timeout for other actions.
+  await page.getByText("7/7 已完成", { exact: true }).waitFor({ timeout: 30000 });
 
   const dag = page.locator(".dag-flow");
   const order = await page.locator(".task-list .role-mark").allInnerTexts();

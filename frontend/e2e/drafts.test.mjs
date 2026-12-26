@@ -58,6 +58,23 @@ test("project drafts, skill selection and filters survive normal editing on a ph
   const req = page.locator("#project-requirement");
   const stored = () => page.evaluate(() => sessionStorage.getItem("madp:project-draft:v1"));
   const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
+  const card = page.getByRole("article", { name: "工作台3" });
+  async function keepUnsavedDraft(target) {
+    const original = page.url();
+    const values = [await name.inputValue(), await req.inputValue()];
+    await click("收起表单");
+    const [type] = await Promise.all([
+      page.waitForEvent("dialog").then(async dialog => {
+        await dialog.dismiss();
+        return dialog.type();
+      }),
+      target.click(),
+    ]);
+    assert.equal(type, "confirm");
+    await page.waitForURL(original);
+    await click("继续编辑草稿");
+    assert.deepEqual([await name.inputValue(), await req.inputValue()], values);
+  }
 
   await page.goto(base);
   await click("失败");
@@ -120,6 +137,7 @@ test("project drafts, skill selection and filters survive normal editing on a ph
   assert.deepEqual(JSON.parse(await stored()).skillIds, ["alpha"]);
   await req.fill("API_KEY=example-only");
   await page.getByText(/疑似包含凭据/).waitFor();
+  await keepUnsavedDraft(card.getByRole("button"));
   assert.equal(await stored(), null);
   await req.fill("新需求");
   page.once("dialog", d => d.accept());
@@ -174,8 +192,14 @@ test("project drafts, skill selection and filters survive normal editing on a ph
   await click(/新建项目/);
   await click("班费收支管理");
   await page.getByText(/无法暂存草稿/).waitFor();
+  await keepUnsavedDraft(card.getByRole("link", { name: /成果文件/ }));
+  // A successful submission should release the guard before changing the hash.
+  const dialogs = [];
+  page.on("dialog", dialog => { dialogs.push(dialog.type()); return dialog.dismiss(); });
   await click("创建项目");
   await page.waitForURL(url => url.hash === "#/projects/new");
+  await page.getByRole("button", { name: /返回列表/ }).waitFor();
+  assert.deepEqual(dialogs, []);
   assert.equal(requests.length, 3);
   assert.deepEqual(errors, []);
 });

@@ -134,6 +134,25 @@ async def _with_usage(db: AsyncSession, project_id: str, runs, *, page=False) ->
     return result
 
 
+async def _attempt_ids(db: AsyncSession, project_id: str, start_seq: int):
+    # Replay exposes the persisted event ID as seq, including for legacy rows.
+    # Attempts and agent_started events are committed together. A task or a
+    # timestamp alone cannot distinguish retries from subsequent project runs.
+    belongs = Event.project_id == project_id
+    if not await db.scalar(select(Event.id).where(
+        belongs, Event.id == start_seq, Event.type == PROJECT_STARTED,
+    )):
+        raise HTTPException(404, "找不到这次项目运行，请检查链接或选择全部运行")
+    boundary = select(func.min(Event.id)).where(
+        belongs, Event.id > start_seq,
+        Event.type.in_((PROJECT_STARTED, PROJECT_COMPLETED, PROJECT_FAILED, PROJECT_CANCELLED)),
+    ).correlate(None).scalar_subquery()
+    return select(Event.run_id).where(
+        belongs, Event.type == AGENT_STARTED, Event.id > start_seq,
+        func.coalesce(Event.id < boundary, true()),
+    )
+
+
 @router.get("/{project_id}/runs", response_model=AgentRunPage)
 async def list_runs(
     project_id: str,
@@ -142,6 +161,7 @@ async def list_runs(
     offset: int = Query(0, ge=0),
     db: AsyncSession = Depends(get_db),
     status: RunStatus | None = None,
+    start_seq: int | None = Query(None, ge=1, le=2147483647),
 ):
     await require_project(db, project_id)
 
@@ -150,6 +170,8 @@ async def list_runs(
         filters.append(AgentRun.task_id == task_id)
     if status is not None:
         filters.append(AgentRun.status == status)
+    if start_seq is not None:
+        filters.append(AgentRun.id.in_(await _attempt_ids(db, project_id, start_seq)))
     total = await db.scalar(select(func.count()).select_from(AgentRun).where(*filters))
     items = await db.scalars(
         select(AgentRun).where(*filters)

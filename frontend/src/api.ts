@@ -468,8 +468,11 @@ export async function downloadArtifacts(id: string, version?: DeliveryVersion, p
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export function listRuns(id: string, taskId: string, offset: number, limit: number, status = "", lifetime?: AbortSignal) {
+export function listRuns(id: string, filters: {taskId: string; offset: number; limit: number; status: string; startSeq?: number},
+  lifetime?: AbortSignal) {
+  const { taskId, offset, limit, status, startSeq } = filters;
   const params = new URLSearchParams({ offset: String(offset), limit: String(limit) });
+  if (startSeq) params.set("start_seq", String(startSeq));
   if (taskId) params.set("task_id", taskId);
   if (status) params.set("status", status);
   return projectRead<{ total: number; items: AgentRun[] }>(`/projects/${encodeURIComponent(id)}/runs?${params}`, lifetime);

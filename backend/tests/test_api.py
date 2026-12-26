@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 import app.database as db_mod
 from app.config import get_settings
-from app.models import AgentRole, AgentRun, Base, Project, RunStatus, Task
+from app.models import AgentRole, AgentRun, Base, Event, Project, RunStatus, Task
 from app.main import app
 
 
@@ -85,6 +85,41 @@ async def test_list_tasks():
     tasks = resp.json()
     assert len(tasks) == 1
     assert tasks[0]["status"] == "pending"
+
+
+@pytest.mark.asyncio
+async def test_attempts_scoped_to_project_start_and_bounded_before_pagination():
+    async with db_mod.async_session_factory() as db:
+        for pid in ("p1", "p2"):
+            db.add(Project(id=pid, name=pid, workspace_path=pid))
+        db.add(Task(id="shared", project_id="p1", agent_role=AgentRole.PM, title="同一任务"))
+        await db.flush()
+        for key in ("a", "b", "c", "d", "e", "legacy"):
+            db.add(AgentRun(id=key, task_id="shared", project_id="p1", agent_role=AgentRole.PM,
+                            started_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+                            status=RunStatus.SUCCESS if key == "c" else RunStatus.FAILED))
+        # All events have legacy seq=0. ID, not wall time, defines the replay order.
+        for i, (kind, attempt) in enumerate([
+            ("project_started", None), ("agent_started", "a"), ("project_started", None),
+            ("agent_started", "b"), ("agent_started", "c"), ("project_failed", None),
+            ("agent_started", "d"), ("project_started", None), ("agent_started", "e"),
+        ], 1):
+            db.add(Event(id=i, project_id="p2" if i == 3 else "p1", type=kind, run_id=attempt))
+        await db.commit()
+
+    url = "/api/projects/p1/runs"
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        assert (await client.get(url)).json()["total"] == 6
+        page = (await client.get(url, params={"start_seq": 1})).raise_for_status().json()
+        assert [row["id"] for row in page["items"]] == ["c", "b", "a"]
+        filtered = {"start_seq": 1, "task_id": "shared", "status": "failed", "offset": 1, "limit": 1}
+        assert (await client.get(url, params=filtered)).json() == {"total": 2, "items": page["items"][2:]}
+        active = (await client.get(url, params={"start_seq": 8})).raise_for_status().json()
+        assert [row["id"] for row in active["items"]] == ["e"]
+        for seq in (2, 3, 6, 999):
+            assert (await client.get(url, params={"start_seq": seq})).status_code == 404
+        for seq in (0, -1, 2**31, "bad"):
+            assert (await client.get(url, params={"start_seq": seq})).status_code == 422
 
 
 @pytest.mark.asyncio
