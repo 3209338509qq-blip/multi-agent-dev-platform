@@ -177,6 +177,18 @@ def _contents(root, files):
         yield item["path"], data
 
 
+def copy_sources(workspace: Path, destination: Path) -> None:
+    """Materialize only files that contribute to the deliverable source revision."""
+    from app.services.workspace_files import create_binary
+
+    root = os.open(workspace, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for name, data in _contents(root, inventory(root, source_only=True)):
+            create_binary(destination, Path(name), data)
+    finally:
+        os.close(root)
+
+
 def _source_digest(ordered: Iterable[tuple[str, bytes]]) -> str:
     digest = sha256()
     for name, fingerprint in ordered:

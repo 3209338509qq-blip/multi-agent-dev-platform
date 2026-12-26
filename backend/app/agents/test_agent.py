@@ -19,6 +19,7 @@ from app.agents import AgentContext, AgentResult, BaseAgent
 from app.agents.pytest_paths import shadows_pytest
 from app.models import AgentRole, TaskStatus
 from app.sandbox import DOCKER_TEST_IMAGE, build_docker_pytest_command
+from app.services.artifacts import copy_sources
 
 logger = logging.getLogger("madp.agents.test")
 
@@ -69,6 +70,20 @@ def _build_env() -> dict[str, str]:
     return {k: v for k, v in os.environ.items() if k in allowed}
 
 
+async def _prepare_local_sources(workspace: Path, temp: Path) -> Path:
+    # Relative SQLite paths and pytest writes must not touch the user's project.
+    backend = temp / "src/backend"
+    backend.mkdir(parents=True)
+    worker = asyncio.create_task(asyncio.to_thread(copy_sources, workspace, temp))
+    try:
+        await asyncio.shield(worker)
+    except asyncio.CancelledError:
+        # Wait for the worker before the temporary tree is removed.
+        await asyncio.gather(worker, return_exceptions=True)
+        raise
+    return backend
+
+
 class TestAgent(BaseAgent):
     role = AgentRole.TEST
 
@@ -80,7 +95,8 @@ class TestAgent(BaseAgent):
         # Do not persist machine paths. A uv selector such as "3.12" may resolve
         # differently next time, so never reuse it without an identifiable binary.
         try:
-            digest = sha256()
+            # Runs in the original workspace may have depended on a pre-existing database.
+            digest = sha256(b"local-exported-source-v1\0")
             for executable in (self._python, "uv"):
                 resolved = which(executable)
                 if not resolved:
@@ -146,23 +162,30 @@ class TestAgent(BaseAgent):
                 if shadows_pytest(entry.name):
                     return self._environment_error(f"后端顶层名称 {entry.name} 与测试运行环境冲突，请先重命名")
 
-            tests_dir = backend_dir / "tests"
-            old_smoke = tests_dir / "test_smoke.py"
-            ignore = []
-            if (not old_smoke.is_symlink() and old_smoke.is_file()
-                    and old_smoke.stat().st_size == len(SMOKE_TEST.encode())
-                    and old_smoke.read_bytes() == SMOKE_TEST.encode()):
-                # 之前的版本会把诊断文件留在工作区，重跑时仍不能算作业务测试。
-                ignore.append(f"--ignore={old_smoke}")
-            smoke_only = not any(
-                file != old_smoke or not ignore
-                for pattern in ("test_*.py", "*_test.py") for file in tests_dir.rglob(pattern)
-            )
-
             # Colima may share the workspace but not macOS's private TMPDIR.
             # Keep the writable report mount separate from the read-only source tree.
             report_parent = workspace if self._sandbox == "docker" else None
             with tempfile.TemporaryDirectory(prefix=".madp-pytest-", dir=report_parent) as temp_dir:
+                if self._sandbox == "local":
+                    # Install dependencies and run tests on the same fresh copy.
+                    try:
+                        backend_dir = await _prepare_local_sources(workspace, Path(temp_dir))
+                    except Exception as exc:
+                        return self._environment_error(f"复制测试源码失败：{exc}")
+
+                tests_dir = backend_dir / "tests"
+                old_smoke = tests_dir / "test_smoke.py"
+                ignore = []
+                if (not old_smoke.is_symlink() and old_smoke.is_file()
+                        and old_smoke.stat().st_size == len(SMOKE_TEST.encode())
+                        and old_smoke.read_bytes() == SMOKE_TEST.encode()):
+                    # 之前的版本会把诊断文件留在工作区，重跑时仍不能算作业务测试。
+                    ignore.append(f"--ignore={old_smoke}")
+                smoke_only = not any(
+                    file != old_smoke or not ignore
+                    for pattern in ("test_*.py", "*_test.py") for file in tests_dir.rglob(pattern)
+                )
+
                 report_path = Path(temp_dir) / "report.xml"
                 target = tests_dir
                 if smoke_only:

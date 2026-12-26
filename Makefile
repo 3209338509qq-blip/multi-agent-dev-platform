@@ -32,7 +32,20 @@ test-model: ## 用当前终端显式提供的临时配置测试真实模型
 test-live: ## 真实模型 + 本机 Docker 全流程验收（会调用模型）
 	cd backend && uv run --frozen python ../scripts/live_delivery.py
 
-.PHONY: test-compose-live
+.PHONY: test-compose-live test-inventory-live resume-inventory-live verify-inventory
+test-inventory-live: ## 用真实模型开发库存台账，独立部署并验收（会调用模型）
+	cd backend && COMPOSE="$(COMPOSE)" uv run --frozen python -u ../scripts/live_compose.py --scenario inventory
+
+resume-inventory-live: ## 沿用失败目录 RUN_DIR 中的后端源码，重新开发并验收（会调用模型）
+	@test -n "$$RUN_DIR" || { echo '请指定 RUN_DIR=dist/live/compose-inventory-...'; exit 2; }
+	@case "$$RUN_DIR" in /*) ;; *) RUN_DIR="$$PWD/$$RUN_DIR" ;; esac; \
+	cd backend && COMPOSE="$(COMPOSE)" uv run --frozen python -u ../scripts/live_compose.py --scenario inventory --resume-backend "$$RUN_DIR"
+
+verify-inventory: ## 重新部署库存台账并验收已有 ZIP（指定 RUN_DIR，不调用模型）
+	@test -n "$$RUN_DIR" || { echo '请指定 RUN_DIR=dist/live/compose-inventory-...'; exit 2; }
+	@case "$$RUN_DIR" in /*) ;; *) RUN_DIR="$$PWD/$$RUN_DIR" ;; esac; \
+	cd backend && COMPOSE="$(COMPOSE)" uv run --frozen python -u ../scripts/verify_inventory.py "$$RUN_DIR"
+
 test-compose-live: ## 真实模型 + Compose 完整交付与独立 Docker 验收（会调用模型）
 	cd backend && COMPOSE="$(COMPOSE)" uv run --frozen python -u ../scripts/live_compose.py
 

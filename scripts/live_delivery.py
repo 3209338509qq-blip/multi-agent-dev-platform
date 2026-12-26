@@ -1,5 +1,7 @@
 """Run one isolated, billable development cycle with the production API and Docker."""
 import asyncio
+from dataclasses import dataclass
+from hashlib import sha256
 import io
 import json
 import logging
@@ -55,28 +57,70 @@ async def run(root: Path):
         await verify(client, root, path, seq, payload, head.strip(), sandbox="docker")
 
 
-async def run_project(client):
+@dataclass(frozen=True)
+class Scenario:
+    name: str
+    requirement: str
+    minimum_tests: int
+
+
+DISCOUNT = Scenario("折扣计算器", GOAL, 4)
+INVENTORY = Scenario("小仓库 · 库存台账", """实现中文单页应用「小仓库 · 库存台账」，用于单个小仓库的入库、领用和补货提醒。
+接口和 DOM id 必须完全遵守下列约定。后端 Python 3.12 FastAPI + Pydantic v2，app.py 的 app；使用标准库 sqlite3，数据库文件由环境变量 DB_PATH 指定，默认 inventory.db，自动建表，重启保留。使用参数化 SQL。
+商品 JSON 包含 sku、name、minimum 和 stock。sku 是 1 到 32 位大写英文字母、数字或短横线，name 去掉首尾空白后不能为空。
+POST /api/items 接收 {sku,name,minimum}，201 返回商品，初始 stock=0，重复 SKU 返回 409。minimum 为 0 到 1000000 的严格 JSON 整数。
+GET /api/items 直接返回商品数组，?low=true 仅返回 stock<=minimum 的商品。
+POST /api/items/{sku}/moves 接收 {delta}，正数入库、负数领用，200 返回更新后的商品。delta 为 -1000000 至 1000000 的非零严格 JSON 整数。数量字段禁止布尔值、字符串和浮点数，非法请求 422。不存在的合法 SKU 返回 404。
+变动和新增流水在同一事务中完成，使用 BEGIN IMMEDIATE 或原子条件更新，禁止超卖。库存不足返回 409，不改库存也不记流水，支持并发领用。
+GET /api/items/{sku}/moves 直接返回该 SKU 的流水数组，按自增序号倒序，每条含 delta、balance（变动后库存）。未知 SKU 返回 404。
+验收示例：从 0 开始依次入库 10、领用 3、入库 2，每步库存为 10、7、9。倒序流水的 (delta, balance) 必须是 [(2,9),(-3,7),(10,10)]。再领用 10 必须失败并保留这三条记录。
+前端单文件 index.html，无外部资源，使用相对 URL。清晰精致的中文管理面板，手机不横向溢出，安全展示名称。输入框 #sku、#name、#minimum，按钮 #create 新建，列表 #items 显示商品和库存，#low 是低库存筛选复选框。文本框 #move-sku、带符号数字输入框 #delta 和 #apply 按钮提交变动，成功后刷新列表，#history 显示该 SKU 最近流水。#error 显示可见的中文错误，不能只用弹框。加载时读取列表。
+用 TestClient 和独立临时数据库写至少 6 个 pytest 业务测试，覆盖重复建档、出入库、超卖回滚、临界筛选、非法输入、历史顺序。requirements.txt 包含 fastapi、pydantic>=2、uvicorn、httpx。
+仅实现上述功能。后端保持紧凑，路由和模型可放 app.py，数据库逻辑可放 db.py，不需要额外分层或长篇文档。前端直接用 textContent 安全展示名称，切换筛选和变动后保持列表同步。超额领用时明确提示库存不足，持续可见至用户下一次操作，后台刷新不得清除。""", 6)
+
+
+async def run_project(client, scenario=DISCOUNT, *, repair_seconds=0, prepare_workspace=None):
     created = await client.post("/api/projects", json={
-        "name": "折扣计算器", "requirement": GOAL, "config": {"skill_ids": []},
+        "name": scenario.name, "requirement": scenario.requirement, "config": {"skill_ids": []},
     })
     project = created.raise_for_status().json()
     path = "/api/projects/" + project["id"]
     print("Project:", project["id"], flush=True)
+    if prepare_workspace:
+        prepare_workspace(project)
     (await client.post(path + "/run")).raise_for_status()
     cursor = 0
+    repair_deadline = None
+    previous = None
+    loop = asyncio.get_running_loop()
     while True:
         events = (await client.get(path + "/events", params={"after_seq": cursor})).raise_for_status().json()
         for event in events:
             cursor = event["seq"] + 1  # The API includes the requested sequence.
             payload = event["payload"] or {}
             print(event["seq"], event["type"], payload.get("role", ""), flush=True)
+            if event["type"] == "project_started":
+                repair_deadline = None
+            if event["type"] == "project_failed" and repair_seconds and previous is None:
+                # A human can inspect and correct the workspace through the normal
+                # editor. Do not rewrite a failing test or restart automatically.
+                previous = {"seq": event["seq"], "run_tokens": payload["run_tokens"],
+                            "estimated_tokens": payload.get("estimated_tokens", 0)}
+                repair_deadline = loop.time() + repair_seconds
+                print(f"Inspect and restart within {repair_seconds}s: "
+                      f"{client.base_url}#/projects/{project['id']}", flush=True)
+                continue
             if event["type"] in ("project_failed", "project_cancelled"):
                 tasks = (await client.get(path)).json()["tasks"]
                 errors = [t["error"] for t in tasks if t.get("error")]
-                reason = errors or payload.get("reason")
-                raise RuntimeError(str(reason)[:600])
+                reason = errors or payload.get("reason") or "no task error was recorded"
+                raise RuntimeError(f"{event['type']} for {project['id']}: {str(reason)[:600]}")
             if event["type"] == "project_completed":
+                if previous:
+                    payload = {**payload, "previous_failure": previous}
                 return project, path, event["seq"], payload
+        if repair_deadline is not None and loop.time() >= repair_deadline:
+            raise TimeoutError(f"Project {project['id']} was not restarted in the repair window")
         await asyncio.sleep(1)
 
 
@@ -131,7 +175,7 @@ async def check_contract(root: Path, data: bytes) -> int:
         return result.output_data["passed"]
 
 
-async def verify(client, root, path, seq, payload, head, *, sandbox):
+async def verify(client, root, path, seq, payload, head, *, sandbox, scenario=DISCOUNT):
     runs = (await client.get(path + "/runs")).raise_for_status().json()["items"]
     successful = {r["agent_role"]: r for r in runs if r["status"] == "success"}
     if not {"test", "git"} <= successful.keys():
@@ -142,7 +186,7 @@ async def verify(client, root, path, seq, payload, head, *, sandbox):
     summary = payload["delivery"]
     tests = summary["tests"]
     if not (tests["sandbox"] == sandbox and tests["report_valid"] and not tests["smoke_only"]
-            and tests["passed"] >= 4 and not tests["failed"] and summary["verdict"] == "APPROVE"):
+            and tests["passed"] >= scenario.minimum_tests and not tests["failed"] and summary["verdict"] == "APPROVE"):
         raise RuntimeError(f"Delivery did not meet acceptance criteria: {tests}")
     if head != summary["commit"]:
         raise RuntimeError("Delivery hash does not match Git HEAD")
@@ -163,10 +207,17 @@ async def verify(client, root, path, seq, payload, head, *, sandbox):
         raise RuntimeError("Project report does not match the verified delivery")
     (root / "report.md").write_text(report, encoding="utf-8")
     (root / "delivery.zip").write_bytes(data)
-    checked = await check_contract(root, data)
-    evidence = {"independent_tests": checked, "project_id": path.rsplit("/", 1)[-1], "delivery": summary,
+    evidence = {"project_id": path.rsplit("/", 1)[-1], "delivery": summary,
+                "delivery_sha256": sha256(data).hexdigest(),
                 "runs": [{key: r[key] for key in ("agent_role", "model", "duration_ms", "status")} for r in runs],
                 "budget_used": payload["run_tokens"], "estimated": payload.get("estimated_tokens", 0)}
+    previous = payload.get("previous_failure")
+    if previous:
+        evidence["previous_failure"] = previous
+        evidence["budget_used"] += previous["run_tokens"]
+        evidence["estimated"] += previous["estimated_tokens"]
+    if scenario == DISCOUNT:
+        evidence["independent_tests"] = await check_contract(root, data)
     (root / "evidence.json").write_text(json.dumps(evidence, ensure_ascii=False, indent=2))
     print("Verified:", head, tests, root / "delivery.zip", flush=True)
     return evidence

@@ -1,10 +1,11 @@
 """真实执行 pytest，验证 Test Agent 不会把执行错误当作通过。"""
 import asyncio
-from contextlib import suppress
+from contextlib import closing, suppress
 from importlib.util import find_spec
 import os
 from pathlib import Path
 import signal
+import sqlite3
 import sys
 from zipfile import ZipFile
 
@@ -38,6 +39,63 @@ async def test_real_pytest_outcomes(tmp_path, source, expected, passed, failed):
     assert result.status == expected, result.error
     assert result.output_data["passed"] == passed
     assert result.output_data["failed"] == failed
+
+
+async def test_local_pytest_uses_a_clean_exportable_copy_on_every_run(tmp_path):
+    from app.services.artifacts import workspace_revision
+
+    workspace = tmp_path / "projects/project"
+    backend = workspace / "src/backend"
+    (backend / "tests").mkdir(parents=True)
+    (backend.parent / "frontend").mkdir()
+    (backend.parent / "frontend/index.html").write_text("inventory")
+    (backend / ".env").write_text("private")
+    (backend / "cache.pyc").write_bytes(b"stale")
+    (backend / "app.py").write_text("SKU = 'A-1'\n")
+    db = backend / "inventory.sqlite3"
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("CREATE TABLE stock (sku TEXT)")
+        conn.execute("INSERT INTO stock VALUES ('existing')")
+    (backend / "tests/test_stock.py").write_text("""
+from pathlib import Path
+import sqlite3
+from app import SKU
+
+def test_stock():
+    with sqlite3.connect('inventory.sqlite3') as db:
+        db.execute('CREATE TABLE stock (sku TEXT)')
+        db.execute('INSERT INTO stock VALUES (?)', (SKU,))
+        assert db.execute('SELECT sku FROM stock').fetchall() == [('A-1',)]
+    assert Path('../frontend/index.html').read_text() == 'inventory'
+    assert not Path('.env').exists() and not Path('cache.pyc').exists()
+    Path('report.json').write_text('{}')
+""")
+    before = workspace_revision(tmp_path, "project")
+    ctx = AgentContext("t", "project", AgentRole.TEST, "测试", "", workspace_path=str(workspace))
+    for _ in range(2):
+        result = await PipelineTestAgent().run(ctx)
+        assert result.status == TaskStatus.SUCCESS, result.output_data
+        assert result.output_data["passed"] == 1
+        assert workspace_revision(tmp_path, "project") == before
+        assert not (backend / ".pytest_cache").exists()
+        assert not (backend / "report.json").exists()
+    with closing(sqlite3.connect(db)) as conn:
+        assert conn.execute("SELECT sku FROM stock").fetchall() == [("existing",)]
+
+
+async def test_local_copy_failure_stops_before_install_or_execution(tmp_path, monkeypatch):
+    from app.agents import test_agent
+    from app.services import artifacts
+
+    async def no_command(*args, **kwargs):
+        pytest.fail("must not fall back to the original project")
+
+    monkeypatch.setattr(test_agent, "_run_command", no_command)
+    monkeypatch.setattr(artifacts, "MAX_FILE_BYTES", 1)
+    result = await run_suite(tmp_path, "def test_example():\n    assert True\n")
+    assert result.status == TaskStatus.FAILED and not result.retryable
+    assert result.output_data["phase"] == "environment"
+    assert "复制测试源码失败" in result.error
 
 
 async def test_smoke_checks_python_syntax(tmp_path):
@@ -143,8 +201,9 @@ async def test_project_dependency_is_installed_only_in_temporary_environment(tmp
             archive.writestr(path, content)
         archive.writestr(record, "".join(f"{path},,\n" for path in [*entries, record]))
     (backend / "requirements.txt").write_text(str(wheel) + "\n")
+    marker = tmp_path / "test-venv-path"
     (tests / "test_dependencies.py").write_text(
-        """import os
+        f"""import os
 from pathlib import Path
 import sys
 import madp_isolation_fixture
@@ -153,7 +212,7 @@ def test_dependency():
     assert madp_isolation_fixture.VALUE == 42
     assert sys.prefix == os.environ["VIRTUAL_ENV"]
     assert sys.prefix != sys.base_prefix
-    Path("test-venv-path").write_text(sys.prefix)
+    Path({str(marker)!r}).write_text(sys.prefix)
 """
     )
     assert find_spec(name) is None
@@ -163,7 +222,7 @@ def test_dependency():
     ))
     assert result.status == TaskStatus.SUCCESS, result.output_data
     assert find_spec(name) is None
-    assert not Path((backend / "test-venv-path").read_text()).exists()
+    assert not Path(marker.read_text()).exists()
 
 
 @pytest.mark.skipif(os.name != "posix", reason="独立进程组回收仅在 POSIX 上验证")
