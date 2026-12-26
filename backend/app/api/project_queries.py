@@ -1,14 +1,17 @@
 """Project details, task graphs, paginated activity and delivery reports."""
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.api.project_access import require_project
 from app.database import get_db
-from app.models import AgentRun, Event, Project, Task
-from app.schemas import AgentRunOut, AgentRunPage, EventOut, ProjectDetailOut, ProjectMetricsOut, ProjectOut, TaskOut
+from app.models import ACTIVE_PROJECT_STATUSES, AgentRun, Event, Project, ProjectStatus, Task, TaskStatus
+from app.schemas import (
+    AgentRunOut, AgentRunPage, EventOut, ProjectDetailOut, ProjectMetricsOut, ProjectOut,
+    ProjectPage, ProjectSearch, TaskOut,
+)
 from app.services.event_bus import read_project_events
 from app.services.event_types import (
     AGENT_COMPLETED, AGENT_FAILED, AGENT_STARTED, PROJECT_CANCELLED, PROJECT_COMPLETED, PROJECT_FAILED, PROJECT_STARTED,
@@ -22,6 +25,50 @@ router = APIRouter()
 async def list_projects(db: AsyncSession = Depends(get_db)):
     result = await db.execute(select(Project).order_by(Project.created_at.desc()))
     return list(result.scalars().all())
+
+
+@router.post("/search", response_model=ProjectPage)
+async def search_projects(body: ProjectSearch, db: AsyncSession = Depends(get_db)):
+    """The search text may include requirements. Keep it out of access log URLs."""
+    active = Project.status.in_(ACTIVE_PROJECT_STATUSES)
+    matches = []
+    if body.category == "active":
+        matches.append(active)
+    elif body.category != "all":
+        matches.append(Project.status == ProjectStatus(body.category))
+    if body.query:
+        text = Project.name.icontains(body.query, autoescape=True)
+        if body.scope == "all":
+            text |= Project.requirement.icontains(body.query, autoescape=True)
+        matches.append(text)
+    predicate = and_(true(), *matches)
+    # The counters describe the whole workspace, including when the page is empty.
+    counts = (await db.execute(select(
+        func.count(Project.id).label("total"),
+        func.count().filter(active).label("active"),
+        func.count().filter(Project.status == ProjectStatus.COMPLETED).label("completed"),
+        func.count().filter(Project.status == ProjectStatus.FAILED).label("failed"),
+        func.count().filter(predicate).label("matched"),
+    ))).mappings().one()
+    page = min(body.page, max(1, (counts["matched"] + body.limit - 1) // body.limit))
+    items = []
+    if counts["matched"]:
+        order = {"updated": Project.updated_at.desc(), "created": Project.created_at.desc(),
+                 "name": func.lower(Project.name)}[body.sort]
+        # Only aggregate task rows for visible projects. No configs, paths or task payloads.
+        rows = (await db.execute(select(
+            Project.id, Project.name, Project.status, Project.created_at, Project.updated_at,
+            func.substr(Project.requirement, 1, 160).label("requirement"),
+        ).where(predicate).order_by(order, Project.id)
+            .offset((page - 1) * body.limit).limit(body.limit))).mappings().all()
+        tasks = await db.execute(select(
+            Task.project_id, func.count(), func.count().filter(Task.status == TaskStatus.SUCCESS),
+        ).where(Task.project_id.in_([row["id"] for row in rows])).group_by(Task.project_id))
+        progress = {key: (total, done) for key, total, done in tasks}
+        for row in rows:
+            total, done = progress.get(row["id"], (0, 0))
+            items.append(dict(row, task_count=total, completed_tasks=done))
+    return dict(counts, page=page, items=items)
 
 
 async def _tasks(db: AsyncSession, project_id: str) -> list[TaskOut]:
