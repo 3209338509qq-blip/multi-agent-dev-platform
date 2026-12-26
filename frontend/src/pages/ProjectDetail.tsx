@@ -228,7 +228,7 @@ export default function ProjectDetail({ projectId, onBack, dirty, onDirtyChange 
         <div>
           <p className="eyebrow">研发工作台 / 项目详情</p>
           <h1>{project.name}</h1>
-          <Requirement text={project.requirement} />
+          {project.requirement && <Requirement text={project.requirement} />}
           {typeof origin?.project_id === "string" && typeof origin.commit === "string" && <p className="repo-link-row">
             <a className="repo-link-pill" href={"#/projects/" + encodeURIComponent(origin.project_id)}>
               来源项目 · {origin.commit.slice(0, 10)} ↗

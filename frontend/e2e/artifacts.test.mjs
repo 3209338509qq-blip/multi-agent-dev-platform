@@ -67,6 +67,8 @@ test("artifact browser keeps source, clipboard and local preview scoped to their
     }
   });
   await page.goto("http://127.0.0.1:" + vite.httpServer.address().port + "/#/projects/demo");
+  await page.getByRole("heading", { name: "成果预览" }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "展开完整需求" }).count(), 0);
   const region = page.getByRole("region", { name: "成果文件" });
   const click = name => region.getByRole("button", { name, exact: true }).click();
   await click("试跑后端 API");
