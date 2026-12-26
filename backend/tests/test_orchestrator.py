@@ -367,6 +367,9 @@ async def test_repair_budget_stops_next_request_and_exposes_reason(setup_db):
 
     fake = FakeProvider({"text": '{"root_cause":"bug","fixes":[{"path":"app.py","content":"new"}]}'})
     orch = await _repair_fixture(setup_db, DebugAgent(fake))
+    source = Path(setup_db["ws_root"]) / "projects/test-proj-001/src/backend/app.py"
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.write_text("old")
     assert await orch.run() == ProjectStatus.FAILED
     assert fake.call_count == 1
     async with db_mod.async_session_factory() as db:

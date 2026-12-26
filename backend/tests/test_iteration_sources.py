@@ -57,6 +57,7 @@ async def test_model_response_respects_local_changes(tmp_path, agent, change):
     if agent is FrontendAgent:
         (base / "index.html").write_text("<p>原始页面</p>")
     target = base / "app.py"
+    first = "requirements.txt" if agent is DebugAgent else "first.py"
     if change != "create":
         target.write_bytes(b"x" * 60001 if change == "omitted" else b"old\r\n")
 
@@ -67,7 +68,7 @@ async def test_model_response_respects_local_changes(tmp_path, agent, change):
             elif change == "delete":
                 target.unlink()
             return {"fixes" if agent is DebugAgent else "files": [
-                {"path": "first.py", "content": "other"},
+                {"path": first, "content": "other"},
                 {"path": "app.py", "content": "generated"},
             ]}
 
@@ -77,11 +78,11 @@ async def test_model_response_respects_local_changes(tmp_path, agent, change):
     if change == "unchanged":
         assert result.status == TaskStatus.SUCCESS, result.error
         assert target.read_text() == "generated"
-        assert (base / "first.py").read_text() == "other"
+        assert (base / first).read_text() == "other"
     else:
         assert result.status == TaskStatus.FAILED and not result.retryable
         assert "app.py" in result.error
-        assert not (base / "first.py").exists()
+        assert not (base / first).exists()
         if change == "delete":
             assert not target.exists()
         else:
@@ -119,8 +120,11 @@ async def test_write_rechecks_after_manifest_validation(tmp_path, monkeypatch, e
 async def test_failed_batch_reverts_only_its_own_writes(tmp_path, monkeypatch, agent, failure):
     from app.agents import generated_files
 
-    base = tmp_path / "src" / ("backend" if agent is DebugAgent else agent.role.value)
+    role_dir = tmp_path / "src" / ("backend" if agent is DebugAgent else agent.role.value)
+    base = role_dir / "app" if agent is DebugAgent else role_dir
     base.mkdir(parents=True)
+    if agent is DebugAgent:
+        (base / "__init__.py").touch()
     if agent is FrontendAgent:
         (base / "index.html").write_text("<p>原始页面</p>")
     original, added, local, last = [base / name for name in ("a.py", "b.py", "c.py", "d.py")]
@@ -154,7 +158,8 @@ async def test_failed_batch_reverts_only_its_own_writes(tmp_path, monkeypatch, a
         return write(root, relative, *args, **kwargs)
 
     monkeypatch.setattr(generated_files, "write_text", fail_last)
-    files = [{"path": path.name, "content": "generated"} for path in (original, added, local, last)]
+    files = [{"path": path.relative_to(role_dir).as_posix(), "content": "generated"}
+             for path in (original, added, local, last)]
     payload = {"root_cause": "bug", "fixes": files} if agent is DebugAgent else {"files": files}
     llm = FakeProvider({"text": json.dumps(payload)})
     ctx = AgentContext("t", "p", agent.role, "修改", "", workspace_path=tmp_path)

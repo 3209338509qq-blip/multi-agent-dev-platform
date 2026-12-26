@@ -187,3 +187,28 @@ async def test_cancellation_reaps_subprocess_group(tmp_path):
                     os.kill(int(ready.read_text()), signal.SIGKILL)
             command.cancel()
             await asyncio.gather(command, return_exceptions=True)
+
+
+async def test_local_pytest_disables_cache_provider(tmp_path, monkeypatch):
+    from app.agents import test_agent
+    from app.agents.git import DEFAULT_GITIGNORE
+
+    commands = []
+    run = test_agent._run_command
+
+    async def record(args, *positional, **kwargs):
+        if args[1:3] == ["-m", "pytest"]:
+            commands.append(args)
+        return await run(args, *positional, **kwargs)
+
+    monkeypatch.setattr(test_agent, "_run_command", record)
+    result = await run_suite(tmp_path, (
+        "def test_ok(pytestconfig):\n"
+        "    assert not pytestconfig.pluginmanager.hasplugin('cacheprovider')\n"
+    ))
+    assert result.status == TaskStatus.SUCCESS, result.output_data
+    assert result.output_data["passed"] == 1
+    assert len(commands) == 1
+    assert ("-p", "no:cacheprovider") in zip(commands[0], commands[0][1:])
+    assert not (tmp_path / "src/backend/.pytest_cache").exists()
+    assert ".pytest_cache/" in DEFAULT_GITIGNORE.splitlines()
