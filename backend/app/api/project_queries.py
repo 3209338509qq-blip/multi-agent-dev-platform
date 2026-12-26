@@ -7,7 +7,7 @@ from sqlalchemy.orm import selectinload
 
 from app.api.project_access import require_project
 from app.database import get_db
-from app.models import ACTIVE_PROJECT_STATUSES, AgentRun, Event, Project, ProjectStatus, Task, TaskStatus
+from app.models import ACTIVE_PROJECT_STATUSES, AgentRun, Event, Project, ProjectStatus, RunStatus, Task, TaskStatus
 from app.schemas import (
     AgentRunOut, AgentRunPage, EventOut, ProjectDetailOut, ProjectMetricsOut, ProjectOut,
     ProjectPage, ProjectSearch, TaskOut,
@@ -141,12 +141,15 @@ async def list_runs(
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0),
     db: AsyncSession = Depends(get_db),
+    status: RunStatus | None = None,
 ):
     await require_project(db, project_id)
 
     filters = [AgentRun.project_id == project_id]
     if task_id is not None:
         filters.append(AgentRun.task_id == task_id)
+    if status is not None:
+        filters.append(AgentRun.status == status)
     total = await db.scalar(select(func.count()).select_from(AgentRun).where(*filters))
     items = await db.scalars(
         select(AgentRun).where(*filters)

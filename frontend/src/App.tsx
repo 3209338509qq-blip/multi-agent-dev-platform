@@ -5,6 +5,7 @@ import { defaultFilters } from "./pages/useProjectDirectory";
 import SettingsModal from "./pages/SettingsModal";
 import SkillsModal from "./pages/SkillsModal";
 import CommandPalette from "./components/CommandPalette";
+import useHashRoute from "./useHashRoute";
 import Icon from "./components/Icon";
 
 const ProjectDetail = lazy(() => import("./pages/ProjectDetail").catch(() => ({
@@ -13,42 +14,8 @@ const ProjectDetail = lazy(() => import("./pages/ProjectDetail").catch(() => ({
   </div>,
 })));
 
-type Page = { type: "home" } | { type: "project"; id: string };
-
-function useHashRoute() {
-  const parse = (): Page => {
-    const hash = window.location.hash.replace(/^#\/?/, "");
-    const match = hash.match(/^projects\/([^/]+)$/);
-    return match ? { type: "project", id: match[1] } : { type: "home" };
-  };
-  const [page, setPage] = useState<Page>(parse);
-  const [dirty, setDirty] = useState(false);
-  useEffect(() => {
-    if (!dirty) return;
-    const unload = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = true; };
-    window.addEventListener("beforeunload", unload);
-    return () => window.removeEventListener("beforeunload", unload);
-  }, [dirty]);
-  useEffect(() => {
-    const handler = (event: HashChangeEvent) => {
-      if (dirty && !window.confirm("离开项目将丢失未保存的文件草稿、项目信息或迭代需求，确定离开？")) {
-        window.history.replaceState(null, "", event.oldURL);
-        return;
-      }
-      setDirty(false);
-      setPage(parse());
-    };
-    window.addEventListener("hashchange", handler);
-    return () => window.removeEventListener("hashchange", handler);
-  }, [dirty]);
-  const navigate = useCallback((p: Page) => {
-    window.location.hash = p.type === "home" ? "/" : "/projects/" + p.id;
-  }, []);
-  return { page, navigate, dirty, setDirty };
-}
-
 export default function App() {
-  const { page, navigate, dirty, setDirty } = useHashRoute();
+  const { page, navigate, selectView, dirty, setDirty } = useHashRoute();
   const [filters, setFilters] = useState(defaultFilters);
   const demo = document.querySelector('meta[name="madp-mode"][content="offline-demo"]') !== null;
   const [sysStatus, setSysStatus] = useState<SystemStatus | null>(null);
@@ -147,7 +114,7 @@ export default function App() {
         {page.type === "home" && <ProjectList supportsSkills={!demo} filters={filters} setFilters={setFilters}
           onOpen={(id) => navigate({ type: "project", id })} />}
         {page.type === "project" && <Suspense fallback={<p className="empty" role="status">正在载入项目…</p>}>
-          <ProjectDetail key={page.id} projectId={page.id}
+          <ProjectDetail key={page.id} projectId={page.id} view={page.view ?? "tasks"} onView={selectView}
             dirty={dirty} onDirtyChange={setDirty} onBack={() => navigate({ type: "home" })} />
         </Suspense>}
       </main>

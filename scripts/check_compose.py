@@ -126,7 +126,7 @@ def check_stack(compose):
         compose(*UP, "--no-deps", "--no-build", "--force-recreate", "backend")
         wait_ready(client)
         verify_delivery(client, path, event)
-        subprocess.run(["node", "frontend/scripts/check-compose.mjs", web, path.split("/")[-1], NAME],
+        subprocess.run(["node", "frontend/scripts/check-compose.mjs", web, path.split("/")[-1], NAME, "double"],
                        check=True, cwd=ROOT, timeout=60)
         check_historical_usage(compose, client, path)
 

@@ -185,6 +185,20 @@ def copy_backend(compose, root, project):
     compose("cp", str(root / "starting/src/backend"), "backend:" + path + "/src/")
 
 
+@asynccontextmanager
+async def preserve_failure(client, root, calls):
+    try:
+        yield
+    except (Exception, asyncio.CancelledError):
+        # wait_for cancels the development task on timeout. The disposable
+        # volumes are still available here, but disappear when the stack exits.
+        try:
+            await asyncio.wait_for(save_diagnostics(client, root, calls), timeout=15)
+        except Exception as exc:
+            print("Could not collect project diagnostics:", type(exc).__name__, flush=True)
+        raise
+
+
 async def develop(root, stack, upstream, scenario, repair_seconds=0, starting_sha=None):
     compose, command, env = stack
     web = "http://" + compose("port", "frontend", "80").strip()
@@ -196,13 +210,10 @@ async def develop(root, stack, upstream, scenario, repair_seconds=0, starting_sh
         async with relay(command, env, upstream, calls) as settings:
             response = (await client.put("/api/system/config", json=settings)).raise_for_status()
             assert response.json()["compose_mode"] and response.json()["has_api_key"]
-            try:
+            async with preserve_failure(client, root, calls):
                 prepare = (lambda project: copy_backend(compose, root, project)) if starting_sha else None
                 project, path, seq, payload = await run_project(
                     client, scenario, repair_seconds=repair_seconds, prepare_workspace=prepare)
-            except Exception:
-                await save_diagnostics(client, root, calls)
-                raise
         head = compose("exec", "-T", "backend", "git", "-C", project["workspace_path"],
                        "rev-parse", "HEAD", capture=True).strip()
         evidence = await verify(client, root, path, seq, payload, head, sandbox="local", scenario=scenario)

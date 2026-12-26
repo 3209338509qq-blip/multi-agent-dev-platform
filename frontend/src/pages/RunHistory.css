@@ -1,0 +1,102 @@
+.history .actions,
+.history select {
+  min-width: 0;
+}
+.history .actions .button {
+  min-width: 78px;
+}
+.run-title,
+.run-statuses,
+.run-pager {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+}
+.run-title h2 {
+  scroll-margin-top: calc(var(--nav-offset, 0px) + 90px);
+}
+.run-statuses,
+.run-pager {
+  padding: 10px 18px;
+}
+.run-statuses {
+  justify-content: flex-start;
+  border-bottom: 1px solid var(--line);
+  gap: 4px;
+}
+.run-statuses .filter-tab {
+  min-height: 32px;
+  border: 1px solid transparent;
+}
+.run-statuses .filter-tab[aria-pressed="true"] {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  box-shadow: none;
+}
+.run-pager {
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.history .error-note {
+  margin: 12px 18px;
+}
+.history .error-note .button {
+  margin-inline-start: 8px;
+}
+.history .task-error {
+  min-width: 0;
+  margin-top: 0;
+}
+.history summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.history summary span {
+  display: block;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  font-weight: 400;
+}
+.history details[open] summary span {
+  display: none;
+}
+.history details p {
+  margin-top: 6px;
+}
+
+@media (max-width: 640px) {
+  .history .section-head,
+  .history .run-row,
+  .run-statuses,
+  .run-pager {
+    padding-inline: 12px;
+  }
+  .history .actions {
+    width: 100%;
+    flex-wrap: nowrap;
+  }
+  .run-title {
+    width: 100%;
+    min-height: 40px;
+  }
+  .history select {
+    flex: 1;
+    max-width: none;
+    min-height: 40px;
+  }
+  .run-statuses {
+    display: grid;
+    width: 100%;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .run-statuses .filter-tab,
+  .history .button.compact {
+    padding-inline: 8px;
+    min-height: 40px;
+  }
+}

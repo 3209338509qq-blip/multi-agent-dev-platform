@@ -128,10 +128,18 @@ try {
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "Mobile page overflows");
   await page.screenshot({ path: join(root, "mobile.png"), fullPage: true });
   await move(-8); // Insufficient stock must not change either balance or ledger.
-  const [response] = await Promise.all([
-    page.waitForResponse(r => new URL(r.url()).pathname === "/api/items" && r.request().method() === "GET"),
+  // Observe requests before reload. Waiting for framenavigated first can miss
+  // a fast inline fetch, while matching only responses can pick up a stale GET.
+  let reloading = false;
+  const [request] = await Promise.all([
+    page.waitForRequest(r => {
+      if (r.isNavigationRequest() && r.frame() === page.mainFrame()) reloading = true;
+      return reloading && r.method() === "GET" && new URL(r.url()).pathname === "/api/items";
+    }),
     page.reload(),
   ]);
+  const response = await request.response();
+  assert.ok(response, "Inventory request after reload did not receive a response");
   assert.equal(response.status(), 200);
   assert.equal((await response.json()).find(row => row.sku === sku)?.stock, 7);
   await waitForItem(true);

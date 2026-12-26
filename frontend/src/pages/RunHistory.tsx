@@ -1,10 +1,14 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { listRuns, type Task } from "../api";
+import "./RunHistory.css";
 
 const PAGE_SIZE = 10;
-const labels: Record<string,string> = {
-  running: "执行中", success: "成功", timeout: "超时", failed: "失败", cancelled: "已取消",
+const labels: Record<string, string> = {
+  "": "全部状态", running: "执行中", success: "成功", failed: "失败", timeout: "超时", cancelled: "已取消",
 };
+
+type Query = { taskId: string; status: string; offset: number };
+type Page = Awaited<ReturnType<typeof listRuns>>;
 
 type Props = {
   projectId: string;
@@ -13,61 +17,147 @@ type Props = {
   revision: number;
 };
 
-export default function RunHistory({ projectId, tasks, initialTask, revision }: Props) {
-  const [taskId, setTaskId] = useState(initialTask);
-  const [offset, setOffset] = useState(0);
-  const [page, setPage] = useState<Awaited<ReturnType<typeof listRuns>>>();
-  const [error, setError] = useState("");
-  const [refresh, setRefresh] = useState(0);
+function useRuns(projectId: string, initialTask: string, revision: number) {
+  const [query, setQuery] = useState<Query>({ taskId: initialTask, status: "", offset: 0 });
+  const [result, setResult] = useState<{ query: Query; page?: Page; error?: string }>();
+  const [loading, setLoading] = useState(true);
+  const refresh = useRef<(immediate?: boolean) => void>(null);
+
+  // A burst of live events shares one read and at most one pending refresh.
+  useEffect(() => { refresh.current?.(); }, [revision]);
 
   useEffect(() => {
-    let active = true;
-    const timer = window.setTimeout(async () => {
-      try {
-        const data = await listRuns(projectId, taskId, offset, PAGE_SIZE);
-        if (active) {
-          setPage(data);
-          setError("");
-        }
-      } catch (err) {
-        if (active) setError(String(err));
-      }
-    }, 120);
-    return () => { active = false; window.clearTimeout(timer); };
-  }, [projectId, taskId, offset, revision, refresh]);
+    const controller = new AbortController();
+    const { signal } = controller;
+    const { taskId, status, offset } = query;
+    let timer: number | undefined;
+    let busy = false;
+    let queued = false;
 
-  function move(next: number) {
-    setPage(undefined);
-    setError("");
-    setOffset(next);
+    function schedule(immediate = false) {
+      if (busy) {
+        queued = true;
+      } else if (immediate || timer === undefined) {
+        window.clearTimeout(timer);
+        timer = window.setTimeout(load, immediate ? 0 : 200);
+      }
+    }
+
+    async function load() {
+      timer = undefined;
+      busy = true;
+      queued = false;
+      setLoading(true);
+      try {
+        const page = await listRuns(projectId, taskId, offset, PAGE_SIZE, status, signal);
+        if (signal.aborted) return;
+        // Finishing runs can remove the last page of the "running" filter.
+        if (offset && offset >= page.total) {
+          const last = Math.max(0, Math.ceil(page.total / PAGE_SIZE) - 1) * PAGE_SIZE;
+          setQuery(current => current === query ? { ...query, offset: last } : current);
+          return;
+        }
+        setResult({ query, page });
+      } catch (err) {
+        if (signal.aborted) return;
+        const error = err instanceof Error && err.message ? err.message : String(err);
+        setResult(previous => ({ query, error, page: previous?.query === query ? previous.page : undefined }));
+      } finally {
+        busy = false;
+        if (!signal.aborted) {
+          setLoading(false);
+          if (queued) schedule();
+        }
+      }
+    }
+
+    refresh.current = schedule;
+    schedule(true);
+    return () => {
+      refresh.current = null;
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [projectId, query]);
+
+  const current = result?.query === query ? result : undefined;
+  return {
+    query, setQuery, page: current?.page, error: current?.error,
+    loading: loading || !current, refresh: () => refresh.current?.(true),
+  };
+}
+
+function RunError({ message }: { message: string }) {
+  if (message.length <= 180 && message.split("\n").length <= 3) {
+    return <p className="task-error">{message}</p>;
+  }
+  return (
+    <details className="task-error">
+      <summary>错误详情<span>{message.trim().split("\n", 1)[0]}</span></summary>
+      <p>{message}</p>
+    </details>
+  );
+}
+
+export default function RunHistory({ projectId, tasks, initialTask, revision }: Props) {
+  const { query, setQuery, page, error, loading, refresh } = useRuns(projectId, initialTask, revision);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const { taskId, status, offset } = query;
+  const filtered = !!(taskId || status);
+
+  function move(next: Query) {
+    // The pager may disappear on the next page. Keep keyboard focus with the results.
+    heading.current?.focus({ preventScroll: true });
+    heading.current?.scrollIntoView({ block: "start" });
+    setQuery(next);
   }
 
   return (
     <section className="panel history" aria-label="运行记录">
       <div className="section-head">
-        <h2>Agent 执行记录{page && ` · ${page.total} 次`}</h2>
+        <div className="run-title">
+          <h2 ref={heading} tabIndex={-1} aria-live="polite">Agent 执行记录{page && ` · ${page.total} 次`}</h2>
+          {filtered && <button className="button compact ghost"
+            onClick={() => move({ taskId: "", status: "", offset: 0 })}>清除筛选</button>}
+        </div>
         <div className="actions">
-          <select aria-label="按任务筛选运行记录" value={taskId} onChange={e => {
-            setTaskId(e.target.value);
-            move(0);
-          }}>
+          <select aria-label="按任务筛选运行记录" value={taskId}
+            onChange={e => setQuery({ taskId: e.target.value, status, offset: 0 })}>
             <option value="">全部任务</option>
+            {taskId && !tasks.some(t => t.id === taskId) && <option value={taskId}>原任务已移除</option>}
             {tasks.map(t => <option key={t.id} value={t.id}>{t.agent_role} · {t.title}</option>)}
           </select>
-          <button className="button compact" onClick={() => setRefresh(n => n + 1)}>刷新记录</button>
+          <button className="button compact" disabled={loading} onClick={refresh}>
+            {loading ? "读取中…" : error ? "重试加载" : "刷新记录"}
+          </button>
         </div>
       </div>
-      {error && <p role="alert" className="error-note">记录加载失败，点击刷新记录重试。{error}</p>}
+      <div role="group" aria-label="按执行状态筛选" className="run-statuses">
+        {Object.entries(labels).map(([value, label]) => (
+          <button key={value} className="filter-tab" aria-pressed={status === value}
+            onClick={() => status !== value && setQuery({ taskId, status: value, offset: 0 })}>
+            {label}
+          </button>
+        ))}
+      </div>
+      {error && <div role="alert" className="error-note">
+        {page ? "刷新失败，当前显示上次读取的结果。" : "记录加载失败。"}{error}
+        {!page && offset > 0 && <button className="button compact" onClick={() => move({ ...query, offset: 0 })}>返回第一页</button>}
+      </div>}
       {!page && !error && <p className="empty" role="status">正在读取执行记录…</p>}
-      {page?.total === 0 && <p className="empty">暂无执行记录，任务启动后将在这里显示每次尝试。</p>}
+      {page?.total === 0 && <p className="empty" role="status">
+        {filtered ? "没有符合筛选条件的执行记录。请切换任务或清除筛选。" : "暂无执行记录，任务启动后将在这里显示每次尝试。"}
+      </p>}
       {page?.items.map(run => (
         <article className="run-row" key={run.id}>
           <div>
             <strong>{tasks.find(t => t.id === run.task_id)?.title || run.agent_role}</strong>
             <small>{run.agent_role} · {new Date(run.started_at).toLocaleString("zh-CN")}</small>
           </div>
-          <div>{run.model || "未记录模型"}
-            <small>{run.model && !run.total_tokens && !run.prompt_tokens && !run.completion_tokens
+          <div>{run.model || (run.status === "running" ? "正在执行" : "未记录模型")}
+            <small>{run.status === "running"
+              ? "结束后更新用量"
+              : run.model && !run.total_tokens && !run.prompt_tokens && !run.completion_tokens
               ? "服务商未上报 Token 用量"
               : run.total_tokens && run.total_tokens > run.prompt_tokens + run.completion_tokens
               ? `共 ${run.total_tokens.toLocaleString()} Token · 服务商未提供完整明细`
@@ -78,15 +168,16 @@ export default function RunHistory({ projectId, tasks, initialTask, revision }: 
           <span className="status-pill" data-status={run.status === "timeout" ? "failed" : run.status}>
             {labels[run.status] ?? run.status}
           </span>
-          {run.error && <p className="task-error">{run.error}</p>}
+          {run.error && <RunError message={run.error} />}
         </article>
       ))}
-      {page && page.total > PAGE_SIZE && <div className="section-head">
-        <button className="button compact" disabled={!offset} onClick={() => move(offset - PAGE_SIZE)}>上一页</button>
-        <span>{offset + 1}–{offset + page.items.length} / {page.total}</span>
+      {page && page.total > PAGE_SIZE && <nav className="run-pager" aria-label="执行记录分页">
+        <button className="button compact" disabled={!offset}
+          onClick={() => move({ ...query, offset: offset - PAGE_SIZE })}>上一页</button>
+        <span aria-live="polite">{offset + 1}–{offset + page.items.length} / {page.total}</span>
         <button className="button compact" disabled={offset + PAGE_SIZE >= page.total}
-          onClick={() => move(offset + PAGE_SIZE)}>下一页</button>
-      </div>}
+          onClick={() => move({ ...query, offset: offset + PAGE_SIZE })}>下一页</button>
+      </nav>}
     </section>
   );
 }

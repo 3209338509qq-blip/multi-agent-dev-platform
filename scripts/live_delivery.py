@@ -67,13 +67,14 @@ class Scenario:
 DISCOUNT = Scenario("折扣计算器", GOAL, 4)
 INVENTORY = Scenario("小仓库 · 库存台账", """实现中文单页应用「小仓库 · 库存台账」，用于单个小仓库的入库、领用和补货提醒。
 接口和 DOM id 必须完全遵守下列约定。后端 Python 3.12 FastAPI + Pydantic v2，app.py 的 app；使用标准库 sqlite3，数据库文件由环境变量 DB_PATH 指定，默认 inventory.db，自动建表，重启保留。使用参数化 SQL。
-商品 JSON 包含 sku、name、minimum 和 stock。sku 是 1 到 32 位大写英文字母、数字或短横线，name 去掉首尾空白后不能为空。
+商品 JSON 包含 sku、name、minimum 和 stock。sku 是 1 到 32 位大写英文字母、数字或短横线。name 去掉首尾空白后不能为空，入库和所有接口返回的 name 都使用去掉首尾空白后的值。测试要核对创建响应和列表中的名称。
 POST /api/items 接收 {sku,name,minimum}，201 返回商品，初始 stock=0，重复 SKU 返回 409。minimum 为 0 到 1000000 的严格 JSON 整数。
 GET /api/items 直接返回商品数组，?low=true 仅返回 stock<=minimum 的商品。
 POST /api/items/{sku}/moves 接收 {delta}，正数入库、负数领用，200 返回更新后的商品。delta 为 -1000000 至 1000000 的非零严格 JSON 整数。数量字段禁止布尔值、字符串和浮点数，非法请求 422。不存在的合法 SKU 返回 404。
 变动和新增流水在同一事务中完成，使用 BEGIN IMMEDIATE 或原子条件更新，禁止超卖。库存不足返回 409，不改库存也不记流水，支持并发领用。
 GET /api/items/{sku}/moves 直接返回该 SKU 的流水数组，按自增序号倒序，每条含 delta、balance（变动后库存）。未知 SKU 返回 404。
 验收示例：从 0 开始依次入库 10、领用 3、入库 2，每步库存为 10、7、9。倒序流水的 (delta, balance) 必须是 [(2,9),(-3,7),(10,10)]。再领用 10 必须失败并保留这三条记录。
+并发示例：首次入库 5 后，6 个请求同时各领用 1，应有 5 次成功、1 次返回 409。最后库存为 0，共 6 条流水，含最初入库的 (5,5)。请按倒序核对每条流水，不得遗漏入库或计入失败请求。
 前端单文件 index.html，无外部资源，使用相对 URL。清晰精致的中文管理面板，手机不横向溢出，安全展示名称。输入框 #sku、#name、#minimum，按钮 #create 新建，列表 #items 显示商品和库存，#low 是低库存筛选复选框。文本框 #move-sku、带符号数字输入框 #delta 和 #apply 按钮提交变动，成功后刷新列表，#history 显示该 SKU 最近流水。#error 显示可见的中文错误，不能只用弹框。加载时读取列表。
 用 TestClient 和独立临时数据库写至少 6 个 pytest 业务测试，覆盖重复建档、出入库、超卖回滚、临界筛选、非法输入、历史顺序。requirements.txt 包含 fastapi、pydantic>=2、uvicorn、httpx。
 仅实现上述功能。后端保持紧凑，路由和模型可放 app.py，数据库逻辑可放 db.py，不需要额外分层或长篇文档。前端直接用 textContent 安全展示名称，切换筛选和变动后保持列表同步。超额领用时明确提示库存不足，持续可见至用户下一次操作，后台刷新不得清除。""", 6)

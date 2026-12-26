@@ -31,6 +31,28 @@ async def test_disallowed_repair_rejects_the_whole_batch(tmp_path, name):
         _validate_fixes(fixes, {"app/main.py": "value = 1", "app/__init__.py": ""})
 
 
+@pytest.mark.parametrize("conflict", [True, "false", 0, None])
+async def test_debug_rejects_conflicting_or_ambiguous_repairs_before_writing(tmp_path, conflict):
+    source = tmp_path / "src/backend/db.py"
+    source.parent.mkdir(parents=True)
+    source.write_text("def history(rows): return rows")
+    llm = FakeProvider({"text": json.dumps({
+        "root_cause": "untrusted-diagnosis", "test_conflict": conflict,
+        "fixes": [{"path": "db.py", "content": "def history(rows): return rows[:5]"}],
+    })})
+    result = await DebugAgent(llm).run(AgentContext(
+        "t", "p", AgentRole.DEBUG, "", "", workspace_path=tmp_path,
+        input_data={"requirement": "保留全部流水", "error_output": "assert 6 == 5"},
+    ))
+    assert result.status == TaskStatus.FAILED and not result.retryable
+    assert source.read_text() == "def history(rows): return rows"
+    assert result.error and "untrusted-diagnosis" not in result.error
+    if conflict is True:
+        assert "冲突" in result.error
+    assert "test_conflict" in llm.last_messages[0].content
+    assert "保留全部流水" in llm.last_messages[-1].content
+
+
 def test_existing_shadowing_sources_are_not_repair_targets():
     for path in ("_pytest.py", "pluggy/__init__.py", "pytest/plugin.py", "py.py", "conftest.py"):
         with pytest.raises(ValueError):

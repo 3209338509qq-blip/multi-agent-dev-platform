@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   listArtifacts, previewArtifact, downloadArtifacts, saveArtifactFile,
   getPreviewStatus, startPreview, stopPreview,
@@ -71,7 +71,7 @@ function LocalPreview({ projectId, projectStatus, revision }: Props & { revision
   const generating = ["architecting", "coding", "testing", "reviewing"].includes(projectStatus ?? "");
   const available = modes.filter(mode => status?.available_modes?.includes(mode));
   if (!status?.running && status?.disabled_reason && !statusError && !error) {
-    return <p className="subtle" role="status">{status.disabled_reason}</p>;
+    return <p className="artifact-note" role="status">{status.disabled_reason}</p>;
   }
   if (!status?.running && !available.length && !statusError && !error) return null;
   return (
@@ -176,6 +176,92 @@ function downloadDraft(path: string, text: string) {
   window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
 
+function SourceViewer({ content, wrap }: { content: string; wrap: boolean }) {
+  const input = useRef<HTMLInputElement>(null);
+  const viewport = useRef<HTMLPreElement>(null);
+  const marker = useRef<HTMLElement>(null);
+  const [query, setQuery] = useState("");
+  const [index, setIndex] = useState(0);
+  const offsets = useMemo(() => {
+    if (!query) return [];
+    // Escape the literal query and preserve original offsets across Unicode case folds.
+    const pattern = new RegExp(query.replace(/[.*+?^$()|[\]{}\\]/g, "\\$&"), "giu");
+    const found: number[] = [];
+    let match;
+    while ((match = pattern.exec(content))) found.push(match.index);
+    return found;
+  }, [content, query]);
+  const current = offsets[index] ?? -1;
+  const line = useMemo(() => {
+    const breaks = /\r\n?|\n/g;
+    let count = 1;
+    while (breaks.exec(content) && (current === -1 || breaks.lastIndex <= current)) count++;
+    return count;
+  }, [content, current]);
+
+  useLayoutEffect(() => {
+    // Move only the code pane. Scrolling the whole document can hide the search controls.
+    const pane = viewport.current;
+    const hit = marker.current?.getClientRects()[0];
+    if (!pane || !hit) return;
+    const box = pane.getBoundingClientRect();
+    if (hit.top < box.top || hit.bottom > box.bottom)
+      pane.scrollTop += hit.top - box.top - (pane.clientHeight - hit.height) / 2;
+    if (hit.left < box.left || hit.right > box.right)
+      pane.scrollLeft += hit.left - box.left - Math.max(0, (pane.clientWidth - hit.width) / 2);
+  }, [current, query, wrap]);
+
+  function move(step: number) {
+    if (offsets.length) setIndex(i => (i + step + offsets.length) % offsets.length);
+  }
+
+  return (
+    <div className="artifact-source" onKeyDown={event => {
+      if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "f") {
+        event.preventDefault();
+        input.current?.focus();
+        input.current?.select();
+      } else if (event.key === "Enter" && event.target === input.current) {
+        event.preventDefault();
+        move(event.shiftKey ? -1 : 1);
+      } else if (event.key === "Escape" && query) {
+        event.preventDefault();
+        setQuery("");
+        setIndex(0);
+        input.current?.focus();
+      }
+    }}>
+      <div className="source-find" role="group" aria-label="源码查找">
+        <input type="search" ref={input} aria-label="查找文件内容" placeholder="查找文件内容…"
+          title="在源码中按 ⌘F 或 Ctrl+F 查找，Enter 下一处，Shift+Enter 上一处，Esc 清空"
+          spellCheck={false} autoComplete="off" autoCapitalize="none" enterKeyHint="search"
+          value={query} maxLength={512} onChange={event => {
+            setQuery(event.target.value);
+            setIndex(0);
+          }} />
+        <div className="source-results">
+          <span role="status" aria-atomic="true">
+            {!query ? line + " 行" : !offsets.length ? "无匹配" :
+              "第 " + line + " 行 · " + (index + 1) + "/" + offsets.length}
+          </span>
+          {query && <>
+            <button type="button" className="button compact" aria-label="上一处" title="上一处 (Shift+Enter)"
+              disabled={offsets.length < 2} onClick={() => move(-1)}>↑</button>
+            <button type="button" className="button compact" aria-label="下一处" title="下一处 (Enter)"
+              disabled={offsets.length < 2} onClick={() => move(1)}>↓</button>
+          </>}
+        </div>
+      </div>
+      <pre ref={viewport} tabIndex={0} data-wrap={wrap} aria-label="文件源码"><code>{current < 0 ? content : <>
+        {content.slice(0, current)}
+        <mark ref={marker}>{content.slice(current, current + query.length)}</mark>
+        {content.slice(current + query.length)}
+      </>}</code></pre>
+    </div>
+  );
+}
+
 function FilePreview({
   projectId, path, version, canEdit, onSaved, draft, updateDraft,
 }: Props & {
@@ -186,6 +272,7 @@ function FilePreview({
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
   const [copyState, setCopyState] = useState<"idle" | "pending" | "copied" | "failed">("idle");
+  const copyId = useRef(0);
   const [live, setLive] = useState(false);
   const [wrap, setWrap] = useState(true);
   const conflict = draft && preview && draft.base.revision !== preview.revision;
@@ -217,13 +304,27 @@ function FilePreview({
     return () => window.clearTimeout(timer);
   }, [saveState]);
 
+  function resetCopy() {
+    // A clipboard permission prompt can outlive the originating preview mode.
+    copyId.current++;
+    setCopyState("idle");
+  }
+
+  function switchMode(next: boolean) {
+    if (next === live) return;
+    resetCopy();
+    setLive(next);
+  }
+
   async function copy() {
     if (!preview) return;
+    const current = ++copyId.current;
     setCopyState("pending");
     try {
       await navigator.clipboard.writeText(preview.content);
-      setCopyState("copied");
+      if (current === copyId.current) setCopyState("copied");
     } catch {
+      if (current !== copyId.current) return;
       setCopyState("failed");
       setLive(false);
     }
@@ -259,12 +360,13 @@ function FilePreview({
           {preview && !draft && <>
             {/\.html?$/i.test(path) && (
               <div className="filter-tabs preview-mode-toggle" role="group" aria-label="预览模式">
-                <button type="button" className="filter-tab" aria-pressed={!live} onClick={() => setLive(false)}>源码</button>
-                <button type="button" className="filter-tab" aria-pressed={live} onClick={() => setLive(true)}>沙箱预览</button>
+                <button type="button" className="filter-tab" aria-pressed={!live} onClick={() => switchMode(false)}>源码</button>
+                <button type="button" className="filter-tab" aria-pressed={live} onClick={() => switchMode(true)}>沙箱预览</button>
               </div>
             )}
             {!live && canEdit && preview.revision && (
               <button type="button" className="button compact" onClick={() => {
+                resetCopy();
                 setSaveState("idle");
                 updateDraft({ base: preview, text: preview.content });
               }}>
@@ -331,7 +433,7 @@ function FilePreview({
       </>}
       {preview && !draft && !live && (
         preview.content.length
-          ? <pre tabIndex={0} data-wrap={wrap}><code>{preview.content}</code></pre>
+          ? <SourceViewer content={preview.content} wrap={wrap} />
           : <p className="empty" role="status">空文件</p>
       )}
       {preview && !draft && live && (

@@ -178,6 +178,29 @@ async def test_pm_invalid_output(setup_env):
     assert result == ProjectStatus.FAILED
 
 
+async def test_pm_retries_malformed_json_with_safe_format_guidance(setup_env):
+    project_id = await _create_project_with_pm(setup_env["tmp_path"], setup_env["ws_root"])
+    prompts = []
+
+    class MalformedOnce(FakeProvider):
+        async def generate_json(self, messages, *args, **kwargs):
+            prompts.append("\n".join(m.content for m in messages))
+            self._script["text"] = '{"project_name": "untrusted-output"' if len(prompts) == 1 else json.dumps(PM_OUTPUT)
+            return await super().generate_json(messages, *args, **kwargs)
+
+    registry = AgentRegistry()
+    registry.register(PMAgent(MalformedOnce()))
+    for role in (AgentRole.ARCHITECT, AgentRole.BACKEND, AgentRole.FRONTEND,
+                 AgentRole.TEST, AgentRole.REVIEW, AgentRole.GIT):
+        registry.register(ScriptedAgent(role))
+    orch = Orchestrator(project_id, registry, EventBus(), MemoryService(setup_env["ws_root"]), setup_env["settings"])
+    assert await orch.run() == ProjectStatus.COMPLETED
+    assert len(prompts) == 2
+    assert "上次输出" not in prompts[0]
+    assert "上次输出" in prompts[1] and "转义" in prompts[1]
+    assert "untrusted-output" not in prompts[1]
+
+
 @pytest.mark.asyncio
 async def test_pm_output_saved_to_memory(setup_env):
     """PM 输出应保存到 Project Memory。"""
