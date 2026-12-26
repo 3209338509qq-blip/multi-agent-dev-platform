@@ -1,4 +1,13 @@
-import { useEffectEvent, useLayoutEffect, useRef } from "react";
+import { useEffectEvent, useLayoutEffect, useRef, type MouseEvent } from "react";
+
+// WebKit does not focus a button on pointer activation. Give the dialog the
+// same return target whether the trigger was clicked, tapped or keyboard-driven.
+export function modalTrigger(open: () => void) {
+  return (event: MouseEvent<HTMLButtonElement>) => {
+    event.currentTarget.focus({ preventScroll: true });
+    open();
+  };
+}
 
 function tabStops(dialog: HTMLElement) {
   const controls = dialog.querySelectorAll<HTMLElement>("button, input, textarea, select, a[href], [tabindex]");
@@ -30,14 +39,15 @@ export function useModalDialog(onDismiss: () => void) {
       if (event.key === "Escape") {
         event.preventDefault();
         dismiss();
-      } else if (event.key === "Tab") {
-        // Saving, retries and switches between forms can change the available controls.
+      } else if (event.key === "Tab" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        // Native Tab traversal can skip buttons on macOS. Re-read on every
+        // keystroke since saving or switching forms changes the available stops.
         const stops = tabStops(dialog);
         const index = stops.findIndex(node => node === document.activeElement);
-        if (index < 0 || index === (event.shiftKey ? 0 : stops.length - 1)) {
-          event.preventDefault();
-          (stops[event.shiftKey ? stops.length - 1 : 0] ?? dialog).focus();
-        }
+        const next = event.shiftKey ? (index <= 0 ? stops.length - 1 : index - 1)
+          : (index === stops.length - 1 ? 0 : index + 1);
+        event.preventDefault();
+        (stops[next] ?? dialog).focus();
       }
     }
     document.addEventListener("focusin", onFocusIn);

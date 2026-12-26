@@ -62,6 +62,7 @@ class Scenario:
     name: str
     requirement: str
     minimum_tests: int
+    single_run: bool = False
 
 
 DISCOUNT = Scenario("折扣计算器", GOAL, 4)
@@ -89,26 +90,49 @@ GET /api/sessions/{code}/bookings 直接返回该场次全部报名对象数组�
 DELETE /api/sessions/{code}/bookings/{id} 返回 200，将记录改为 cancelled。取消已确认时，同场最早且仍在候补的一个人自动转 confirmed。取消候补不递补。重复取消返回 409，不改变任何记录。所有报名接口场次不存在、取消时 id 不存在或不属于该场次均返回 404。
 示例：名额 1，甲乙丙丁依次报名，仅甲确认。取消乙后丙丁仍候补。取消甲后丙确认，丁候补。再次取消甲返回 409。甲重新报名排在丁之后。并发时仍按报名 id 先后分配名额。
 前端单文件 index.html，精致中文管理面板，手机 390px 无横向溢出。相对 URL，安全使用 textContent。新建输入 #code #title #capacity 和按钮 #create，#sessions 展示场次及人数。#session 是 option 值为 code 的场次选择框，#user 输入姓名、#book 按钮报名。#bookings 逐行显示所选场次的所有报名姓名和中文状态（已确认、候补中、已取消），每条未取消记录有按钮 button[data-cancel] 属性值为该 id，点击直接取消。首次加载、切换和每次操作后同步数据。#error 显示可见中文错误，重复报名提示“请勿重复报名”，持续到下次用户操作，不用弹窗。
-后端只需 app.py、requirements.txt（fastapi、pydantic>=2、uvicorn、httpx）、tests/test_app.py。用 TestClient 和每个测试独立临时数据库写至少 8 个简短独立 pytest 测试，覆盖非法输入、重复、满员、候补取消、顺序递补、重复取消、重新报名和场次隔离。""", 8)
+后端只需 app.py、requirements.txt（fastapi、pydantic>=2、uvicorn、httpx）、tests/test_app.py。用 TestClient 和每个测试独立临时数据库写至少 8 个简短独立 pytest 测试，覆盖非法输入、重复、满员、候补取消、顺序递补、重复取消、重新报名和场次隔离。""", 8, single_run=True)
 
 
-async def run_project(client, scenario=DISCOUNT, *, repair_seconds=0, prepare_workspace=None):
-    if scenario == BOOKING and (repair_seconds or prepare_workspace):
-        raise ValueError("Booking requires a fresh run without manual repair")
-    created = await client.post("/api/projects", json={
-        "name": scenario.name, "requirement": scenario.requirement, "config": {"skill_ids": []},
-    })
-    project = created.raise_for_status().json()
+TRANSFER = Scenario("衡仓 · 多仓调拨", """开发中文单页应用「衡仓 · 多仓调拨」，仓管员办理入库、调拨预留、收货和撤销。严格遵守以下契约，代码、文档和测试保持简洁。
+Python 3.12 FastAPI + Pydantic v2，入口 app.py 的 app。标准库 sqlite3，数据库路径来自环境变量 DB_PATH，默认 transfer.db，自动建表，重启保留。每次请求独立连接，参数化 SQL。写入使用 BEGIN IMMEDIATE，所有幂等判断、库存校验和更新均在同一个事务内完成。多进程并发时仍不能重复扣减或超卖。
+ref、warehouse、source、target、sku 均为 1 至 16 位大写英文字母或数字，source 不能等于 target。qty 为 1 至 1000 的严格 JSON 整数，拒绝布尔值、字符串和浮点数。非法输入 422。
+GET /api/stock 直接返回库存数组，每个仓库与 SKU 组合仅一行 {warehouse,sku,on_hand,reserved,available}，可用量 available=在库量 on_hand-预留量 reserved，均为非负整数。初始空库，首次入库或收货才建行，即使归零也保留。
+POST /api/receipts 接收并返回 {ref,warehouse,sku,qty}，入库增加在库量，新建返回 201。
+POST /api/transfers 接收 {ref,source,target,sku,qty}，新建返回 201 调拨单对象（以上全部字段加 status，初始 pending）。仅增加来源仓预留量。来源无库存或可用量不足返回 409，detail 为“可用库存不足”，失败不留单、不占用 ref、不改库存。
+入库和调拨的单号 ref 分开唯一。两种创建请求都必须先查重，同一接口同单号同内容重放返回 200 和原单当前状态，不再修改库存，即使已收货或撤销。相同单号不同内容 409。
+POST /api/transfers/{ref}/receive 收货，从来源仓的在库量与预留量都扣减该数量，目标仓在库量增加，状态改为 received。POST /api/transfers/{ref}/cancel 撤销，仅释放预留，状态改为 cancelled。均返回 200 和更新后的调拨单。重复相同操作 200 且不再变动，已结束后执行相反操作 409，未知单号 404。两种操作并发只允许一个终态。
+GET /api/transfers 直接返回全部调拨单数组，按创建先后倒序，状态变化不改变顺序。例：A 入库 10，调往 B 预留 6，A 在库 10 预留 6 可用 4，再调 5 应失败。收货后 A 在库 4 可用 4，B 在库 6 可用 6。
+前端仅 index.html，无外部资源，相对 URL，安全使用 textContent。精致的中文工作台，390px 手机无横向溢出。入库输入框 #receipt-ref #warehouse #receipt-sku #receipt-qty，按钮 #add。调拨输入框 #ref #source #target #sku #qty，按钮 #reserve。#stock 逐行展示仓库、SKU、在库、预留、可用量。#transfers 逐行显示单号和中文状态（待收货、已收货、已撤销），每个待收货单有 button[data-receive] 和 button[data-cancel]，属性值是单号，点击直接收货或撤销。首次加载及每次成功后刷新两张列表，#error 保持可见的中文错误到下次操作，库存不足时显示“可用库存不足”，不用弹窗。
+后端只需 app.py、requirements.txt（fastapi、pydantic>=2、uvicorn、httpx）、tests/test_app.py。用 TestClient 每个测试独立临时数据库编写至少 10 个简短独立 pytest 业务测试，覆盖非法输入、库存变化、重放、冲突、回滚、终态互斥、仓库及 SKU 隔离。""", 10, single_run=True)
+
+
+async def run_project(client, scenario=DISCOUNT, *, repair_seconds=0, prepare_workspace=None, browser=None):
+    if scenario.single_run and (repair_seconds or prepare_workspace):
+        raise ValueError("Scenario requires a fresh run without manual repair")
+    if scenario == TRANSFER and not callable(browser):
+        raise ValueError("Transfer requires a browser launch")
+    spec = {"name": scenario.name, "requirement": scenario.requirement}
+    if browser is not None:
+        project = await browser("create", spec)
+        if (project.get("status") != "planning" or project.get("config", {}).get("skill_ids")
+                or any(project.get(k) != v for k, v in spec.items())):
+            raise RuntimeError("Browser did not create the requested empty project")
+    else:
+        created = await client.post("/api/projects", json={**spec, "config": {"skill_ids": []}})
+        project = created.raise_for_status().json()
     path = "/api/projects/" + project["id"]
     print("Project:", project["id"], flush=True)
-    if scenario == BOOKING:
+    if scenario.single_run:
         files = (await client.get(path + "/artifacts")).raise_for_status().json()["files"]
-        runs = (await client.get(path + "/runs")).raise_for_status().json()["items"]
-        if files or runs:
-            raise RuntimeError("Expected an empty booking workspace and no prior runs")
+        runs = (await client.get(path + "/runs")).raise_for_status().json()
+        if files != [] or runs["items"] != [] or runs.get("total", 0) != 0:
+            raise RuntimeError("Expected an empty workspace and no prior runs")
     if prepare_workspace:
         prepare_workspace(project)
-    (await client.post(path + "/run")).raise_for_status()
+    if browser is not None:
+        await browser("run", {"id": project["id"], "name": project["name"]})
+    else:
+        (await client.post(path + "/run")).raise_for_status()
     cursor = 0
     starts = 0
     repair_deadline = None
@@ -116,7 +140,7 @@ async def run_project(client, scenario=DISCOUNT, *, repair_seconds=0, prepare_wo
     loop = asyncio.get_running_loop()
     while True:
         events = (await client.get(path + "/events", params={"after_seq": cursor})).raise_for_status().json()
-        for event in events:
+        for index, event in enumerate(events):
             cursor = event["seq"] + 1  # The API includes the requested sequence.
             payload = event["payload"] or {}
             print(event["seq"], event["type"], payload.get("role", ""), flush=True)
@@ -138,8 +162,9 @@ async def run_project(client, scenario=DISCOUNT, *, repair_seconds=0, prepare_wo
                 reason = errors or payload.get("reason") or "no task error was recorded"
                 raise RuntimeError(f"{event['type']} for {project['id']}: {str(reason)[:600]}")
             if event["type"] == "project_completed":
-                if scenario == BOOKING:
-                    if starts != 1:
+                if scenario.single_run:
+                    if starts != 1 or any(item["type"] in ("project_started", "project_failed", "project_cancelled",
+                                                           "project_completed") for item in events[index + 1:]):
                         raise RuntimeError("Expected exactly one project start")
                     payload = {**payload, "fresh_run": {"initial_files": 0, "initial_runs": 0, "starts": starts}}
                 if previous:
@@ -201,6 +226,21 @@ async def check_contract(root: Path, data: bytes) -> int:
         return result.output_data["passed"]
 
 
+def check_single_delivery(summary, scenario):
+    tests = summary.get("tests") or {}
+    if not isinstance(tests, dict):
+        raise RuntimeError("Malformed business test summary")
+    counts = [tests.get(k) for k in ("passed", "failed", "skipped", "total")]
+    if not (all(type(x) is int and x >= 0 for x in counts)
+            and sum(counts[:3]) == counts[3] and counts[0] >= scenario.minimum_tests and counts[1] == 0
+            and tests.get("status") == "success" and type(tests.get("exit_code")) is int and tests["exit_code"] == 0
+            and tests.get("report_valid") is True and tests.get("smoke_only") is False and tests.get("reused") is False
+            and type(summary.get("iteration")) is int and summary["iteration"] == 0
+            and summary.get("review_reused") is False
+            and summary.get("verdict") == "APPROVE"):
+        raise RuntimeError("Expected a fresh review and consistent, passing business tests")
+
+
 async def verify(client, root, path, seq, payload, head, *, sandbox, scenario=DISCOUNT):
     runs = (await client.get(path + "/runs")).raise_for_status().json()["items"]
     successful = {r["agent_role"]: r for r in runs if r["status"] == "success"}
@@ -211,6 +251,8 @@ async def verify(client, root, path, seq, payload, head, *, sandbox, scenario=DI
             raise RuntimeError(f"No successful model invocation for {role}")
     summary = payload["delivery"]
     tests = summary["tests"]
+    if scenario.single_run:
+        check_single_delivery(summary, scenario)
     if not (tests["sandbox"] == sandbox and tests["report_valid"] and not tests["smoke_only"]
             and tests["passed"] >= scenario.minimum_tests and not tests["failed"] and summary["verdict"] == "APPROVE"):
         raise RuntimeError(f"Delivery did not meet acceptance criteria: {tests}")
@@ -222,12 +264,17 @@ async def verify(client, root, path, seq, payload, head, *, sandbox, scenario=DI
                         "src/backend/frontend/", "src/backend/src/frontend/")
         if any(name.casefold().startswith(nested_roles) for name in archive.namelist()):
             raise RuntimeError("Delivery includes a second implementation inside the wrong role directory")
-        for file in ("src/backend/app.py", "src/frontend/index.html", "docs/review_report.md"):
+        required = ["src/backend/app.py", "src/frontend/index.html", "docs/review_report.md"]
+        if scenario == TRANSFER:
+            required.extend(["src/backend/requirements.txt", "src/backend/tests/test_app.py"])
+        for file in required:
             if file not in archive.namelist() or not archive.read(file).strip():
                 raise RuntimeError(f"Empty delivery file: {file}")
         if archive.testzip():
             raise RuntimeError("Invalid delivery ZIP")
     report = (await client.get(path + "/report")).raise_for_status().text
+    if scenario.single_run and "| 项目启动次数 | 1 |" not in report.splitlines():
+        raise RuntimeError("Project report does not confirm a single launch")
     label = {"docker": "Docker 容器沙箱", "local": "本地隔离虚拟环境"}[sandbox]
     if head not in report or "APPROVE" not in report or f"**执行环境**：{label}" not in report:
         raise RuntimeError("Project report does not match the verified delivery")
@@ -244,7 +291,7 @@ async def verify(client, root, path, seq, payload, head, *, sandbox, scenario=DI
         evidence["estimated"] += previous["estimated_tokens"]
     if scenario == DISCOUNT:
         evidence["independent_tests"] = await check_contract(root, data)
-    if scenario == BOOKING:
+    if scenario.single_run:
         evidence["fresh_run"] = payload["fresh_run"]
     (root / "evidence.json").write_text(json.dumps(evidence, ensure_ascii=False, indent=2))
     print("Verified:", head, tests, root / "delivery.zip", flush=True)

@@ -1,6 +1,7 @@
 const paths = {
   search: "M20 20l-4.5-4.5 M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0",
   plus: "M5 12h14M12 5v14",
+  download: "M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5",
   close: "M6 6l12 12M6 18L18 6",
   grid: "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
   list: "M3 5h2m4 0h12M3 12h2m4 0h12M3 19h2m4 0h12",

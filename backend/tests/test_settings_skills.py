@@ -157,6 +157,34 @@ async def test_provider_uses_only_the_expected_credential_and_redacts_output(cli
     assert config.get_settings().llm_api_key == new["llm_api_key"]
 
 
+@pytest.mark.parametrize("status,code,hint", [
+    (401, "invalid_api_key", "登录状态"),
+    (413, "too_large", "缩短输入"),
+    (429, "rate_limit_exceeded", "请求过于频繁"),
+    (429, "insufficient_quota", "额度不足"),
+    (502, "bad_gateway", "本地中转"),
+    (503, "unavailable", "暂不可用"),
+    (504, "timeout", "上游响应超时"),
+])
+async def test_connection_probe_returns_safe_actionable_model_errors(client, monkeypatch, status, code, hint):
+    from app.api import system
+    from app.llm.openai_compat import OpenAICompatProvider
+
+    def fail(request):
+        return httpx.Response(status, json={"error": {"code": code, "message": "upstream echoed " + KEY}})
+
+    def provider(**kwargs):
+        instance = OpenAICompatProvider(**{**kwargs, "max_retries": 0})
+        instance._client = httpx.AsyncClient(base_url=URL, transport=httpx.MockTransport(fail))
+        return instance
+
+    monkeypatch.setattr(system, "OpenAICompatProvider", provider)
+    response = await client.post("/api/system/test-llm", json=CONFIG)
+    assert response.status_code == 200 and not response.json()["ok"]
+    assert f"HTTP {status}" in response.json()["error"] and hint in response.json()["error"]
+    assert KEY not in response.text and "upstream echoed" not in response.text
+
+
 async def test_skill_exact_byte_limit_and_snapshot(client):
     body = "字" * (MAX_INSTRUCTION_BYTES // 3) + "a"
     rejected = await client.post("/api/skills", json={**SKILL, "instructions": body + "a"})

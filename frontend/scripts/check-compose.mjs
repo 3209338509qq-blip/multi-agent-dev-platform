@@ -20,23 +20,43 @@ try {
   await page.waitForURL(origin + "/#/projects/" + id);
   await page.getByRole("heading", { name, exact: true }).waitFor();
   await page.getByText(/实时同步/).waitFor();
-  const events = await page.evaluate(id => new Promise((resolve, reject) => {
+  const snapshot = await page.evaluate(id => new Promise((resolve, reject) => {
     const ws = new WebSocket("/ws/projects/" + id + "?after_seq=0");
-    const seen = new Set();
+    const starts = new Set();
+    let pong = false, completed;
     const deadline = setTimeout(() => reject(new Error("Timed out replaying events")), 10000);
     ws.onopen = () => ws.send(JSON.stringify({ type: "ping" }));
     ws.onerror = () => reject(new Error("WebSocket failure"));
     ws.onmessage = ({ data }) => {
-      seen.add(JSON.parse(data).type);
-      if (seen.has("pong") && seen.has("project_completed")) {
+      const event = JSON.parse(data);
+      if (event.type === "project_started") starts.add(event.seq);
+      if (event.type === "pong") pong = true;
+      if (event.type === "project_completed") completed = event.payload?.delivery;
+      if (pong && completed) {
         clearTimeout(deadline);
         ws.close();
-        resolve([...seen]);
+        resolve({ run: starts.size, commit: completed.commit, tests: completed.tests });
       }
     };
   }), id);
-  assert.ok(events.includes("project_started"));
+  assert.ok(snapshot.run > 0);
+  assert.match(snapshot.commit, /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/);
+  const receipt = page.getByRole("region", { name: "本次交付" });
+  const short = snapshot.commit.slice(0, 10);
+  await receipt.getByText(short, { exact: true }).waitFor();
+  const { passed, total } = snapshot.tests;
+  await receipt.getByText(new RegExp("测试通过 " + passed + " / " + total + "(?:$| )")).waitFor();
+  await receipt.getByRole("button", { name: "版本详情" }).click();
+  await page.waitForURL(origin + "/#/projects/" + id + "/deliveries");
+  const archive = page.waitForEvent("download");
+  await receipt.getByRole("button", { name: "下载交付 ZIP" }).click();
+  const download = await archive;
+  assert.ok(download.suggestedFilename().endsWith("-run-" + snapshot.run + "-" + short + ".zip"));
+  assert.equal(await download.failure(), null);
+  console.log("Delivery receipt and ZIP match WebSocket replay", short, passed, total);
   if (scenario === "double") {
+    await receipt.getByText("测试通过 1 / 1", { exact: true }).waitFor();
+    await receipt.getByText("审查通过", { exact: true }).waitFor();
     // Exercise the production UI, PostgreSQL filters and the fixture's actual files.
     await page.getByRole("button", { name: "运行历史", exact: true }).click();
     const history = page.getByRole("region", { name: "运行记录" });

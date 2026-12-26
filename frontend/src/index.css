@@ -182,7 +182,6 @@ h2 {
   font-weight: 600;
 }
 .project-heading .actions { flex: 0 0 auto; max-width: min(100%, 420px); }
-.project-heading .mono { margin-top: 8px; font-size: 12px; overflow-wrap: anywhere; }
 .metrics-mini strong { overflow-wrap: anywhere; max-width: 100%; }
 
 /* ---------- 液态玻璃按钮 ---------- */
@@ -1185,7 +1184,8 @@ h2 {
   .topbar-actions { gap: 1px; min-width: 0; }
   .topbar-actions .button, .theme-picker { padding: 0; width: 40px; height: 42px; }
   .theme-picker svg { left: auto; }
-  .theme-picker select { padding: 0; opacity: 0; width: 100%; height: 100%; }
+  /* WebKit reserves room for the native arrow even when the select is transparent. */
+  .theme-picker select { appearance: none; padding: 0; opacity: 0; width: 100%; height: 100%; }
   .theme-picker:focus-within { outline: 2px solid var(--accent); border-radius: 50%; }
   .brand small, .topbar-actions :is(.button, .status-pill-btn) span, .kbd-btn kbd { display: none; }
   .topbar-actions .status-pill { padding: 6px 8px; }
@@ -1193,12 +1193,22 @@ h2 {
   .brand strong { font-size: 14px; }
   .form-panel { padding: 16px; }
   .project-heading .actions { gap: 6px; }
-  .project-heading .button { padding-inline: 12px; }
+  .project-heading .button { padding-inline: 10px; min-height: 44px; }
   .task-inspector section { scroll-margin-block-start: 12px; }
   .metrics-mini strong { font-size: 17px; }
   .modal-backdrop { padding: 10px; }
   .task-row .task-copy, .task-row .task-meta { min-width: 0; }
   .task-copy, .project-heading, .form-panel { overflow-wrap: anywhere; }
+}
+@media (max-width: 520px) {
+  .project-heading:is([data-state="completed"], [data-state="failed"], [data-state="cancelled"]) .actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+  }
+  .project-heading .status-pill { justify-self: start; }
+  .metrics-mini .metric-prefix { display: none; }
+  .metrics-mini > div { padding-inline: 10px; }
 }
 
 .delivery { display: grid; gap: 10px; padding: 18px; overflow-wrap: anywhere; }

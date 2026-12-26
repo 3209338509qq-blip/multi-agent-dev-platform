@@ -1,5 +1,6 @@
 """Deploy only the checked delivery snapshot, isolated from the development stack."""
 from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 from io import BytesIO
 import json
@@ -9,6 +10,7 @@ import re
 import shlex
 import subprocess
 from tempfile import TemporaryDirectory
+from threading import Barrier
 import time
 from uuid import uuid4
 from zipfile import ZipFile
@@ -17,7 +19,19 @@ import httpx
 
 from live_compose import ROOT, export_entries
 
-HEALTH = {"inventory": "/api/items", "booking": "/api/sessions"}
+HEALTH = {"inventory": "/api/items", "booking": "/api/sessions", "transfer": "/api/stock"}
+
+
+def together(count, request):
+    """Release all clients at once and return responses in submission order."""
+    barrier = Barrier(count, timeout=10)
+
+    def start(index):
+        barrier.wait()
+        return request(index)
+
+    with ThreadPoolExecutor(max_workers=count) as pool:
+        return list(pool.map(start, range(count)))
 
 
 def read_delivery(root, scenario):

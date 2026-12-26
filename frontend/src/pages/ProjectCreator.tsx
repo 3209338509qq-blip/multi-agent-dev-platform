@@ -39,7 +39,38 @@ function saveDraft(draft: Draft) {
   }
 }
 
+function revealSelection(field: HTMLTextAreaElement, start: number, end: number) {
+  field.focus({ preventScroll: true });
+  field.setSelectionRange(start, end);
+  // WebKit can leave a selected range outside the textarea's own scrollport.
+  // Measure the wrapped prefix with the same font, padding and available width.
+  if (end === field.value.length) field.scrollTop = field.scrollHeight;
+  else if (field.scrollHeight > field.clientHeight && field.parentElement) {
+    const measure = field.cloneNode(false) as HTMLTextAreaElement;
+    measure.removeAttribute("id");
+    measure.removeAttribute("required");
+    measure.style.cssText = "position:fixed;visibility:hidden;inset:0 auto auto 0;height:0;min-height:0;border:0;overflow:hidden";
+    measure.style.width = field.clientWidth + "px";
+    measure.value = field.value.slice(0, end);
+    field.parentElement.append(measure);
+    const position = measure.scrollHeight;
+    measure.remove();
+    field.scrollTop = position - field.clientHeight / 2;
+  }
+  field.scrollIntoView({ block: "nearest" });
+}
+
 const PRESETS = [
+  {
+    label: "多仓调拨", icon: "refresh", summary: "跨仓预留、收货与撤销，防止重复记账",
+    name: "多仓调拨",
+    requirement: [
+      "为仓管员开发适配手机的中文多仓调拨应用。按仓库和 SKU 入库，显示现存量、预留量和可用量（现存减预留），按时间倒序查询业务流水。",
+      "发起调拨只预留来源仓的可用库存，不足时拒绝调拨。收货时扣减来源仓现存和预留，增加目标仓现存。撤销只释放预留。收货与撤销互斥，重复执行同一操作不重复记账。",
+      "入库和调拨分别使用唯一业务单号，允许跨业务重号。同单同内容重试幂等，返回当前状态；同单不同内容报冲突。仓库、SKU、单号由 1 至 16 位大写字母或数字组成，来源仓与目标仓不能相同。数量为 1 至 1000 的正整数，拒绝布尔值、字符串和小数。",
+      "使用 SQLite 事务保证持久化并防止并发超卖。失败时库存、单据和流水都保持不变。自动化验收时，甲仓入库 10 件，同时向乙仓调拨两笔各 7 件，只能成功一笔，甲仓可用 3 件。收货后甲仓剩 3 件，乙仓有 7 件。另测撤销、重复提交、非法输入与重启恢复。",
+    ].join("\n"),
+  },
   {
     label: "活动预约与候补", icon: "layers", summary: "限额报名、排队递补与并发抢位",
     name: "活动预约与候补",
@@ -71,6 +102,53 @@ const PRESETS = [
     requirement: "开发一个中文库存台账。按唯一 SKU 登记商品、名称和库存下限，初始库存为零。支持入库、领用、按时间倒序查看每件商品的流水和结余，库存小于或等于下限时显示补货提醒。并发领用不能超卖，失败时库存和流水都保持不变。使用 SQLite 保存数据，重启后可继续使用。提供手机可用的网页和覆盖库存边界、事务回滚的自动化测试。",
   },
 ] as const;
+
+type Preset = typeof PRESETS[number];
+
+function TemplatePicker({ current, disabled, onApply }: {
+  current?: Preset; disabled: boolean; onApply: (preset: Preset) => boolean;
+}) {
+  const [preview, setPreview] = useState<Preset | null>(null);
+  const toggle = useRef<HTMLButtonElement>(null);
+
+  return (
+    <div className="template-picker" onKeyDown={event => {
+      if (preview && event.key === "Escape") {
+        setPreview(null);
+        toggle.current?.focus();
+      }
+    }}>
+      <h2>新建项目</h2>
+      <button ref={toggle} type="button" disabled={disabled} className="button compact ghost"
+        aria-expanded={!!preview} aria-controls="template-preview"
+        onClick={() => setPreview(preview ? null : current ?? PRESETS[0])}>
+        <Icon name={preview ? "close" : "book"} size={15} />{preview ? "退出预览" : "预览模板"}
+      </button>
+      <div className="preset-row" role="group" aria-label={preview ? "选择预览模板" : "快速模板"}>
+        {PRESETS.map(preset => (
+          <button key={preset.label} type="button" title={preset.summary}
+            aria-current={!preview && preset === current ? "true" : undefined}
+            aria-pressed={preview ? preview === preset : undefined}
+            disabled={disabled} className="preset-chip"
+            onClick={() => preview ? setPreview(preset) : onApply(preset)}>
+            <Icon name={preset.icon} size={15} />{preset.label}
+          </button>
+        ))}
+      </div>
+      <section id="template-preview" aria-label="模板预览" hidden={!preview}>
+        {preview && <>
+          <h3 aria-live="polite">{preview.name}</h3>
+          {preview.requirement.split("\n").map(line => <p key={line}>{line}</p>)}
+          <div className="actions">
+            <button type="button" className="button compact" disabled={disabled}
+              onClick={() => { if (onApply(preview)) setPreview(null); }}>使用此模板</button>
+            <small>使用后才会填入项目名称和需求。</small>
+          </div>
+        </>}
+      </section>
+    </div>
+  );
+}
 
 const REQUIREMENT_CHECKS = [
   { label: "手机适配", pattern: /手机|移动端|窄屏|响应式|mobile|responsive/i, text: "支持手机操作，窄屏下页面不横向滚动。" },
@@ -128,13 +206,21 @@ export default function ProjectCreator({ onOpen, supportsSkills, empty, onDirtyC
 
   const currentPreset = PRESETS.find(item => item.name === name && item.requirement === req);
 
-  function applyPreset(preset: typeof PRESETS[number]) {
+  function applyPreset(preset: Preset) {
     if (!currentPreset && (name || req) &&
-        !window.confirm("使用模板会替换当前项目名称和需求，保留已选技能。继续吗？")) return;
+        !window.confirm("使用模板会替换当前项目名称和需求，保留已选技能。继续吗？")) return false;
     setShowCreate(true);
     setName(preset.name);
     setReq(preset.requirement);
     setError("");
+    if (showCreate) requestAnimationFrame(() => {
+      const field = requirement.current;
+      if (!field) return;
+      field.setSelectionRange(0, 0);
+      field.scrollTop = 0;
+      field.focus();
+    });
+    return true;
   }
 
   function checkRequirement(match: RegExpExecArray | null, suggestion: string) {
@@ -145,12 +231,7 @@ export default function ProjectCreator({ onOpen, supportsSkills, empty, onDirtyC
     // Select only after React has committed the appended text.
     requestAnimationFrame(() => {
       const field = requirement.current;
-      if (!field) return;
-      // Focusing a caret scrolls it into view. A selection alone can stay offscreen.
-      field.setSelectionRange(start + length, start + length);
-      field.focus();
-      field.setSelectionRange(start, start + length);
-      field.scrollIntoView({ block: "nearest" });
+      if (field) revealSelection(field, start, start + length);
     });
   }
 
@@ -228,22 +309,7 @@ export default function ProjectCreator({ onOpen, supportsSkills, empty, onDirtyC
       </section>}
       {showCreate && (
         <form className="panel form-panel create-form" aria-label="新建项目" onSubmit={event => { event.preventDefault(); void handleCreate(); }}>
-          <div className="form-head">
-            <h2>新建项目</h2>
-            <div className="preset-row" aria-label="快速模板">
-              {PRESETS.map(preset => (
-                <button
-                  key={preset.label}
-                  type="button"
-                  aria-current={preset === currentPreset ? "true" : undefined}
-                  disabled={loading} className="preset-chip"
-                  onClick={() => applyPreset(preset)}
-                >
-                  <Icon name={preset.icon} size={15} />{preset.label}
-                </button>
-              ))}
-            </div>
-          </div>
+          <TemplatePicker current={currentPreset} disabled={loading} onApply={applyPreset} />
           <div className="creator-editor">
             <div className="creator-fields">
               <div>

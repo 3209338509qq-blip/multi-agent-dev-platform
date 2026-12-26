@@ -181,6 +181,47 @@ async def test_get_nonexistent_project():
 
 
 @pytest.mark.asyncio
+async def test_workspace_filter_groups_only_relevant_stages_before_pagination():
+    from app.models import ProjectStatus, TaskStatus
+
+    async with db_mod.async_session_factory() as db:
+        for key, status in [("a", ProjectStatus.CODING), ("b", ProjectStatus.TESTING),
+                            ("c", ProjectStatus.FAILED), ("d", ProjectStatus.COMPLETED)]:
+            db.add(Project(id=key, name=key, status=status, workspace_path="/private/path"))
+        await db.flush()
+        for key, role, state in [
+            ("a", "frontend", "running"), ("a", "backend", "retrying"), ("a", "backend", "retrying"),
+            ("a", "test", "failed"), ("b", "test", "running"), ("b", "frontend", "success"),
+            ("c", "test", "failed"), ("c", "git", "blocked"), ("d", "test", "failed"),
+        ]:
+            db.add(Task(project_id=key, agent_role=AgentRole(role), status=TaskStatus(state),
+                        title="private title", error="private error", output_data={"private": True}))
+        await db.commit()
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        async def search(category, stage):
+            response = await client.post("/api/projects/search", json={
+                "category": category, "stage": stage, "limit": 1, "page": 2, "sort": "name"})
+            assert response.status_code == 200 and "private" not in response.text
+            data = response.json()
+            assert (data["page"], data["matched"], data["total"], data["active"]) == (1, 1, 4, 2)
+            return data["items"][0]
+
+        current = await search("active", "backend")
+        assert current["id"] == "a" and current["task_count"] == 4
+        assert sorted(current["stages"], key=lambda s: s["role"]) == [
+            {"role": "backend", "status": "retrying", "count": 2},
+            {"role": "frontend", "status": "running", "count": 1},
+        ]
+        assert (await search("active", "test"))["id"] == "b"
+        failed = await search("failed", "test")
+        assert failed["id"] == "c" and failed["blocked_tasks"] == 1
+        assert failed["stages"] == [{"role": "test", "status": "failed", "count": 1}]
+        for body in ({"stage": "test"}, {"category": "active", "stage": "invalid"}):
+            assert (await client.post("/api/projects/search", json=body)).status_code == 422
+
+
+@pytest.mark.asyncio
 async def test_workspace_search_summaries_and_paging():
     from app.models import ProjectStatus, TaskStatus
 
@@ -212,7 +253,9 @@ async def test_workspace_search_summaries_and_paging():
         item = first["items"][1]
         assert item["created_at"].endswith("Z") and item["updated_at"].endswith("Z")
         assert item["requirement"] == "库" * 160
-        assert set(item) == {"id", "name", "created_at", "updated_at", "requirement", "status", "task_count", "completed_tasks"}
+        assert set(item) == {"id", "name", "created_at", "updated_at", "requirement", "status",
+                             "task_count", "completed_tasks", "stages", "blocked_tasks"}
+        assert not item["stages"] and item["blocked_tasks"] == 0
         assert (item["task_count"], item["completed_tasks"]) == (3, 1)
         last = await search(page=999, limit=3)
         assert last["page"] == 3 and [p["id"] for p in last["items"]] == ["6", "7"]

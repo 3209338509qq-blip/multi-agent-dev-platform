@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { chromium } from "playwright";
+import { browserType } from "./browser.mjs";
 import { createServer } from "vite";
 
 test("project navigation, diagnostics and draft protection", { timeout: 45000 }, async t => {
@@ -11,12 +11,12 @@ test("project navigation, diagnostics and draft protection", { timeout: 45000 },
   });
   t.after(() => vite.close());
   await vite.listen();
-  const browser = await chromium.launch();
+  const browser = await browserType.launch();
   t.after(() => browser.close());
   const url = "http://127.0.0.1:" + vite.httpServer.address().port + "/#/projects/a";
   const path = "src/backend/app.py";
 
-  async function open(s, project, view = "") {
+  async function open(s, project, view = "", content = "original") {
     const page = await browser.newPage({ viewport: { width: 360, height: 740 } });
     s.after(() => page.close());
     page.setDefaultTimeout(5000);
@@ -28,11 +28,14 @@ test("project navigation, diagnostics and draft protection", { timeout: 45000 },
       const endpoint = new URL(route.request().url()).pathname.replace("/api/projects/a", "");
       const send = json => route.fulfill({ json });
       switch (endpoint) {
+        case "/api/system/config": return send({ llm_model: "demo-model", llm_base_url: "https://example.invalid/v1",
+          has_api_key: true, max_parallel_tasks: 1, project_token_budget: 2000, debug_max_rounds: 1 });
+        case "/api/system/test-llm": return send({ ok: false, latency_ms: 52, error: "模型接口返回 HTTP 502，请检查上游服务" });
         case "": return send({ id: "a", name: "小仓库", status: "completed", config: {},
           requirement: "管理库存", tasks: [], updated_at: "2026-04-02T03:33:22Z", ...project });
         case "/metrics": return send({ total_runs: 0 });
         case "/artifacts": return send({ files: [{ path, size: 8 }] });
-        case "/artifacts/file": return send({ path, size: 8, content: "original", revision: "v1" });
+        case "/artifacts/file": return send({ path, size: content.length, content, revision: "v1" });
         case "/runs": return send({ total: 0, items: [] });
         case "/preview/status": return send({ running: false });
         default: return route.fulfill({ status: 404, json: {} });
@@ -78,6 +81,90 @@ test("project navigation, diagnostics and draft protection", { timeout: 45000 },
   });
 
   const task = { id: "t1", agent_role: "test", title: "业务测试", dependency_ids: [] };
+  await t.test("review issues navigate only to indexed sources, keeping drafts and CRLF line numbers", async s => {
+    const issues = [
+      { file: "backend/app.py", line: "L122-L127" }, { file: path, line: 800 },
+      { file: "missing.py", line: 1 }, { file: "../app.py", line: 19 },
+    ];
+    const source = "前言\r\n" + "代码\r\n".repeat(120) + "核对库存\r\n结尾";
+    const { page, tab } = await open(s, { tasks: [
+      { ...task, agent_role: "review", status: "success", output_data: { issues } },
+    ] }, "/quality", source);
+    const reads = [];
+    page.on("request", req => {
+      if (req.url().includes("/artifacts/file?")) reads.push(new URL(req.url()).searchParams.get("path"));
+    });
+    async function locate(pattern) {
+      await tab("测试与审查").click();
+      const filter = page.getByRole("searchbox", { name: "搜索审查问题" });
+      if (!await filter.isVisible()) await page.getByText("查看问题（4）").click();
+      if (!reads.length) await filter.fill(".py");
+      assert.equal(await filter.inputValue(), ".py");
+      assert.equal(await page.getByRole("button", { name: /查看源码 ·/ }).count(), 3);
+      await page.getByRole("button", { name: pattern }).click();
+      await page.waitForURL(url + "/files");
+    }
+    await page.getByRole("searchbox", { name: "筛选成果文件" }).fill("does-not-match");
+    await locate(/查看源码 · backend/);
+    const pane = page.getByLabel("文件源码");
+    await pane.locator("mark", { hasText: "核对库存" }).waitFor();
+    await tab("任务协作").click();
+    await page.getByRole("button", { name: "刷新文件", exact: true }).click();
+    await tab("任务协作").focus();
+    await pane.locator("mark", { hasText: "核对库存" }).waitFor();
+    assert(await tab("任务协作").evaluate(el => el === document.activeElement));
+    await tab("成果文件").click();
+    assert.equal(await page.getByRole("searchbox", { name: "筛选成果文件" }).inputValue(), "");
+    assert(await pane.evaluate(el => el.scrollTop > 0));
+    await pane.press("Control+g");
+    await page.getByLabel("目标行号").fill("1");
+    await page.getByLabel("目标行号").press("Enter");
+    await pane.locator("mark", { hasText: "前言" }).waitFor();
+    const search = page.getByRole("searchbox", { name: "查找文件内容" });
+    await search.fill("结尾");
+    await page.getByText("第 123 行 · 1/1").waitFor();
+    await locate(/查看源码 · src/);
+    await page.getByText("行号超出范围，共 123 行").waitFor();
+    assert.equal(await pane.locator("mark").count(), 0);
+    await page.getByRole("button", { name: "编辑文件", exact: true }).click();
+    const editor = page.getByLabel("编辑文件内容");
+    await editor.fill("不可丢失的草稿");
+    const before = reads.length;
+    await locate(/查看源码 · missing/);
+    await page.getByText(/找不到审查指向的文件/).waitFor();
+    assert.equal(reads.length, before);
+    await locate(/查看源码 · backend/);
+    await page.getByText(/已保留编辑中的草稿/).waitFor();
+    assert.equal(await editor.inputValue(), "不可丢失的草稿");
+    // StrictMode replays mount effects in development. Only indexed paths may be requested.
+    assert.ok(reads.length > before && reads.every(value => value === path));
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  });
+  await t.test("a gateway failure opens settings without submitting credentials or restarting work", async s => {
+    const { page } = await open(s, { status: "failed", tasks: [
+      { ...task, agent_role: "review", status: "failed", error: "模型接口返回 HTTP 502，请检查上游服务" },
+    ] }, "/files");
+    const writes = [];
+    page.on("request", req => {
+      if (req.method() !== "GET") writes.push(new URL(req.url()).pathname);
+    });
+    await page.getByRole("button", { name: path, exact: true }).click();
+    await page.getByRole("button", { name: "编辑文件", exact: true }).click();
+    const draft = page.getByLabel("编辑文件内容");
+    await draft.fill("审查前保留草稿");
+    const button = page.getByRole("button", { name: "检查模型设置" });
+    await button.click();
+    const dialog = page.getByRole("dialog", { name: "模型与运行设置" });
+    await dialog.getByText(/可能产生费用/).waitFor();
+    assert.deepEqual(writes, []);
+    await dialog.getByRole("button", { name: "测试连通性" }).click();
+    await dialog.getByText(/连通失败.*HTTP 502/).waitFor();
+    await dialog.getByRole("button", { name: "关闭设置" }).click();
+    assert(await button.evaluate(el => el === document.activeElement));
+    assert.equal(await draft.inputValue(), "审查前保留草稿");
+    assert.deepEqual(writes, ["/api/system/test-llm"]);
+    assert.equal(page.url(), url + "/files");
+  });
   await t.test("failures link to the affected task and quality report on small screens", async s => {
     const { page, nav, tab } = await open(s, { status: "failed", tasks: [
       { ...task, status: "failed", error: "订单测试失败" },
@@ -85,6 +172,7 @@ test("project navigation, diagnostics and draft protection", { timeout: 45000 },
     ] });
     const failure = page.getByRole("region", { name: "失败诊断" });
     await failure.getByText("订单测试失败").waitFor();
+    assert.equal(await failure.getByRole("button", { name: "检查模型设置" }).count(), 0);
     await failure.getByText("1 项后续任务受阻").waitFor();
     await failure.getByRole("button", { name: /查看自动测试执行记录/ }).click();
     assert.equal(await page.getByLabel("按任务筛选运行记录").inputValue(), "t1");

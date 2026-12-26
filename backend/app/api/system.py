@@ -24,7 +24,7 @@ from app.agents.registry import ModelConfigurationError, _validate_model_setting
 from app import config as config_module
 from app.config import get_settings
 from app.llm import ChatMessage
-from app.llm.openai_compat import OpenAICompatProvider
+from app.llm.openai_compat import ModelHTTPError, OpenAICompatProvider
 
 
 class _SystemRoute(APIRoute):
@@ -292,7 +292,9 @@ async def test_llm_connection(body: LLMTestRequest | None = None) -> dict[str, o
         }
     except Exception as exc:
         latency_ms = int((time.monotonic() - t0) * 1000)
-        if isinstance(exc, httpx.HTTPStatusError):
+        if isinstance(exc, ModelHTTPError):
+            error = exc.public_message
+        elif isinstance(exc, httpx.HTTPStatusError):
             error = f"模型接口返回 HTTP {exc.response.status_code}，请检查地址、模型和密钥"
         elif isinstance(exc, httpx.TimeoutException):
             error = "连接超时，请检查网络或稍后重试"

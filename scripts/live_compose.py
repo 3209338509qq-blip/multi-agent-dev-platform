@@ -18,9 +18,9 @@ from zipfile import ZipFile
 import httpx
 
 from check_compose import ROOT, UP, isolated_stack, wait_ready
-from live_delivery import BOOKING, DISCOUNT, INVENTORY, run_project, verify
+from live_delivery import BOOKING, DISCOUNT, INVENTORY, TRANSFER, run_project, verify
 
-SCENARIOS = {"discount": DISCOUNT, "inventory": INVENTORY, "booking": BOOKING}
+SCENARIOS = {"discount": DISCOUNT, "inventory": INVENTORY, "booking": BOOKING, "transfer": TRANSFER}
 
 sys.path.insert(0, str(ROOT / "backend"))
 MAX_CALLS = 12
@@ -35,11 +35,11 @@ PROJECT_TOKEN_BUDGET=100000
 def model_timeout():
     try:
         seconds = int(os.getenv("MADP_SMOKE_TIMEOUT_SECONDS", "185"))
-        if 30 <= seconds <= 600:
+        if 30 <= seconds <= 1200:
             return seconds
     except ValueError:
         pass
-    raise SystemExit("MADP_SMOKE_TIMEOUT_SECONDS must be an integer between 30 and 600")
+    raise SystemExit("MADP_SMOKE_TIMEOUT_SECONDS must be an integer between 30 and 1200")
 
 
 def credentials():
@@ -207,33 +207,47 @@ async def develop(root, stack, upstream, scenario, repair_seconds=0, starting_sh
     with httpx.Client(base_url=web, trust_env=False) as probe:
         wait_ready(probe)
     calls = []
+
+    async def browser(action, payload):
+        # Separate cold loads also verify the newly created project survives a reload.
+        result = await asyncio.to_thread(
+            subprocess.run, ["node", "frontend/scripts/start-transfer.mjs", web, str(root), action],
+            cwd=ROOT, input=json.dumps(payload), text=True, stdout=subprocess.PIPE, check=True, timeout=60)
+        return json.loads(result.stdout)
+
     async with httpx.AsyncClient(base_url=web, headers={"Origin": web}, trust_env=False, timeout=60) as client:
-        assert (await client.get("/api/projects")).raise_for_status().json() == []
-        async with relay(command, env, upstream, calls) as settings:
-            response = (await client.put("/api/system/config", json=settings)).raise_for_status()
-            assert response.json()["compose_mode"] and response.json()["has_api_key"]
-            async with preserve_failure(client, root, calls):
+        if (await client.get("/api/projects")).raise_for_status().json() != []:
+            raise RuntimeError("Expected an empty Compose database")
+        async with preserve_failure(client, root, calls):
+            async with relay(command, env, upstream, calls) as settings:
+                response = (await client.put("/api/system/config", json=settings)).raise_for_status()
+                if not (response.json()["compose_mode"] and response.json()["has_api_key"]):
+                    raise RuntimeError("Expected an authenticated model inside Compose")
                 prepare = (lambda project: copy_backend(compose, root, project)) if starting_sha else None
                 project, path, seq, payload = await run_project(
-                    client, scenario, repair_seconds=repair_seconds, prepare_workspace=prepare)
-        head = compose("exec", "-T", "backend", "git", "-C", project["workspace_path"],
-                       "rev-parse", "HEAD", capture=True).strip()
-        evidence = await verify(client, root, path, seq, payload, head, sandbox="local", scenario=scenario)
-        metrics = (await client.get(path + "/metrics")).raise_for_status().json()
-        if sum(200 <= code < 300 for code in calls) < 5:
-            raise RuntimeError("Expected successful model calls for all five model-driven stages")
-        if (metrics["estimated_tokens"] != evidence["estimated"]
-                or metrics["total_tokens"] + evidence["estimated"] != evidence["budget_used"]
-                or evidence["budget_used"] <= 0):
-            raise RuntimeError("Token accounting differs between run events and project metrics")
-        evidence.update(model_calls=calls, reported_tokens=metrics["total_tokens"], compose=True,
-                        scenario=next(name for name, spec in SCENARIOS.items() if spec == scenario))
-        if starting_sha:
-            evidence["starting_archive_sha256"] = starting_sha
-        (root / "evidence.json").write_text(json.dumps(evidence, ensure_ascii=False, indent=2), encoding="utf-8")
-        export_sources(root)
-        subprocess.run(["node", "frontend/scripts/check-compose.mjs", web, project["id"], project["name"]],
-                       cwd=ROOT, check=True, timeout=60)
+                    client, scenario, repair_seconds=repair_seconds, prepare_workspace=prepare,
+                    browser=browser if scenario == TRANSFER else None)
+            head = compose("exec", "-T", "backend", "git", "-C", project["workspace_path"],
+                           "rev-parse", "HEAD", capture=True).strip()
+            evidence = await verify(client, root, path, seq, payload, head, sandbox="local", scenario=scenario)
+            metrics = (await client.get(path + "/metrics")).raise_for_status().json()
+            if sum(200 <= code < 300 for code in calls) < 5:
+                raise RuntimeError("Expected successful model calls for all five model-driven stages")
+            if (metrics["estimated_tokens"] != evidence["estimated"]
+                    or metrics["total_tokens"] + evidence["estimated"] != evidence["budget_used"]
+                    or evidence["budget_used"] <= 0):
+                raise RuntimeError("Token accounting differs between run events and project metrics")
+            evidence.update(model_calls=calls, reported_tokens=metrics["total_tokens"], compose=True,
+                            scenario=next(name for name, spec in SCENARIOS.items() if spec == scenario))
+            if scenario == TRANSFER:
+                evidence["launch"] = "chromium"
+            if starting_sha:
+                evidence["starting_archive_sha256"] = starting_sha
+            export_sources(root)
+            subprocess.run(["node", "frontend/scripts/check-compose.mjs", web, project["id"], project["name"]],
+                           cwd=ROOT, check=True, timeout=60)
+            evidence["workbench_verified"] = True
+            (root / "evidence.json").write_text(json.dumps(evidence, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 async def save_diagnostics(client, root, calls):
@@ -275,9 +289,9 @@ async def main():
         parser.error("--resume-backend requires --scenario inventory")
     if not 0 <= args.repair_seconds <= 300:
         parser.error("--repair-seconds must be between 0 and 300")
-    if args.scenario == "booking" and args.repair_seconds:
-        parser.error("booking requires a single run without manual repair")
     scenario = SCENARIOS[args.scenario]
+    if scenario.single_run and args.repair_seconds:
+        parser.error(f"{args.scenario} requires a single run without manual repair")
     upstream = credentials()
     # Leave room for transport over compose exec before the backend retries.
     settings = SETTINGS + f"LLM_TIMEOUT_SECONDS={model_timeout() + 15}\n"
@@ -297,9 +311,9 @@ async def main():
     with isolated_stack(settings) as stack:
         compose, _, _ = stack
         compose(*UP, "--build")
-        timeout = max(1800, 6 * model_timeout()) if scenario == BOOKING else 1800
+        timeout = max(1800, 6 * model_timeout()) if scenario.single_run else 1800
         await asyncio.wait_for(develop(root, stack, upstream, scenario, args.repair_seconds, starting_sha), timeout)
-    if scenario in (INVENTORY, BOOKING):
+    if scenario != DISCOUNT:
         # The verifier owns its Compose stack. Bound each operation there so
         # timeouts unwind its context manager and still remove the containers.
         subprocess.run([sys.executable, f"scripts/verify_{args.scenario}.py", str(root)],

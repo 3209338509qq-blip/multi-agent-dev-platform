@@ -9,6 +9,16 @@
 }
 .project-draft > span { flex: 1 1 180px; }
 .project-matches > span { margin-right: auto; }
+.stage-filter { display: flex; align-items: center; gap: 8px; }
+.stage-filter select {
+  min-height: 38px;
+  padding-inline: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--fg);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
 .project-scope {
   display: inline-flex;
   align-items: center;
@@ -163,8 +173,19 @@
   font-size: 16px;
 }
 .project-row .status-pill { grid-area: status; justify-self: end; }
-.project-summary {
+.project-description {
   grid-area: summary;
+  min-width: 0;
+}
+.project-stages {
+  display: block;
+  color: var(--state);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+.project-summary {
   color: var(--fg-secondary);
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -174,6 +195,7 @@
   overflow: hidden;
   overflow-wrap: anywhere;
 }
+[data-stages="true"] .project-summary { -webkit-line-clamp: 1; min-height: 1.6em; }
 .project-links {
   display: flex;
   align-items: center;
@@ -259,7 +281,8 @@
     padding: 12px;
   }
   [data-layout="list"] .project-summary { display: none; }
-  [data-layout="list"] .project-row[data-matched-requirement="true"] {
+  [data-layout="list"] .project-row:not([data-matched-requirement="true"], [data-stages="true"]) .project-description { display: none; }
+  [data-layout="list"] .project-row:is([data-matched-requirement="true"], [data-stages="true"]) {
     grid-template-areas: "glyph title status" "glyph summary summary" "glyph progress progress";
   }
   [data-layout="list"] [data-matched-requirement="true"] .project-summary { display: -webkit-box; }

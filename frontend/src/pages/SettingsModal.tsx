@@ -223,6 +223,7 @@ export default function SettingsModal({ onClose, onSaved }: {
               </p>
             )}
 
+            <small className="subtle">测试连通性会向当前模型发送简短请求，可能产生费用。测试不会保存配置或重跑项目。</small>
             <div className="actions">
               <button type="submit" disabled={saving || testing} className="button primary">
                 {saving ? "保存中..." : "保存并热生效"}

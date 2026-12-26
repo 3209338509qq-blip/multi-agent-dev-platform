@@ -1,5 +1,6 @@
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { downloadProjectReport, fetchProjectReport, type Task } from "../api";
+import Icon from "../components/Icon";
 import "./QualityPanel.css";
 
 const states: Record<string, string> = {
@@ -12,21 +13,20 @@ const asText = (value: unknown) => typeof value === "string" ? value.trim() : ""
 function TestResult({ data }: { data: Record<string, unknown> }) {
   const { passed, failed, skipped, total, exit_code, phase, smoke_only, report_valid } = data;
   const counts = [passed, failed, skipped, total];
-  const hasCounts = counts.every(n => typeof n === "number" && Number.isInteger(n) && n >= 0);
+  const valid = report_valid === true && counts.every(n => typeof n === "number" && Number.isSafeInteger(n) && n >= 0)
+    && Number(passed) + Number(failed) + Number(skipped) === total;
   const output = asText(data.output);
   return <>
     {(data.sandbox === "docker" || data.sandbox === "local") &&
       <small>执行环境 · {data.sandbox === "docker" ? "Docker 容器" : "本地 Python 虚拟环境"}</small>}
     {phase === "environment" || phase === "install" ? (
       <p>{phase === "environment" ? "环境创建失败" : "依赖安装失败"}，未执行测试。</p>
-    ) : <>
-      {smoke_only === true && <p className="quality-warning">仅执行基础检查，未运行项目测试。</p>}
-      {report_valid === false ? <p className="quality-warning">测试报告缺失或无效。</p>
-        : hasCounts ? <div className="quality-counts">
-          <span>通过 {String(passed)}</span><span>失败 {String(failed)}</span>
-          <span>跳过 {String(skipped)}</span><span>共 {String(total)} 项</span>
-        </div> : <p>暂无测试统计</p>}
-    </>}
+    ) : smoke_only === true ? <p className="quality-warning">仅执行基础检查，未运行项目测试。</p>
+      : valid ? <div className="quality-counts">
+        <span>通过 {String(passed)}</span><span>失败 {String(failed)}</span>
+        <span>跳过 {String(skipped)}</span><span>共 {String(total)} 项</span>
+      </div> : report_valid === undefined && counts.every(n => n === undefined)
+        ? <p>暂无测试统计</p> : <p className="quality-warning">测试报告缺失或无效。</p>}
     {typeof exit_code === "number" && <small>退出码 {exit_code}</small>}
     {output && <details className="task-diagnostic">
       <summary>查看测试诊断</summary><pre>{output}</pre>
@@ -34,52 +34,101 @@ function TestResult({ data }: { data: Record<string, unknown> }) {
   </>;
 }
 
-const severity = new Map([["high", "高"], ["medium", "中"], ["low", "低"]]);
+type Locate = (path: string, line?: number) => void;
+const severity = new Map([["high", "高"], ["medium", "中"], ["low", "低"], ["other", "其他"]]);
 
-function ReviewResult({ data }: { data: Record<string, unknown> }) {
+// Review excerpts use paths relative to src/. The file browser checks the
+// exact workspace inventory before opening a file.
+function sourcePath(file: string) {
+  const path = file.replace(/^\.\//, "");
+  if (/[\\:?#\x00-\x1f\x7f]/.test(path) || path.startsWith("~") ||
+      path.split("/").some(part => !part || part.startsWith("."))) return "";
+  return /^(frontend|backend)\//.test(path) ? "src/" + path : path;
+}
+
+function firstLine(line: string) {
+  const range = /^L?([1-9]\d*)(?:\s*[-–—]\s*L?([1-9]\d*))?$/i.exec(line);
+  if (!range) return;
+  const start = Number(range[1]), end = Number(range[2] ?? start);
+  if (Number.isSafeInteger(start) && Number.isSafeInteger(end) && start <= end) return start;
+}
+
+function reviewIssue(item: unknown, index: number) {
+  const issue = item && typeof item === "object" ? item as Record<string, unknown> : {};
+  const label = asText(issue.severity);
+  const level = severity.has(label.toLowerCase()) ? label.toLowerCase() : "other";
+  const file = asText(issue.file);
+  const line = typeof issue.line === "number" ? String(issue.line) : asText(issue.line);
+  const description = asText(issue.description) || asText(item) || "未提供问题描述";
+  const suggestion = asText(issue.suggestion);
+  const location = [file, line].filter(Boolean).join(":");
+  return { index, level, label, location, path: sourcePath(file), line: firstLine(line), description, suggestion,
+    search: [location, description, suggestion].join(" ").toLowerCase() };
+}
+
+function ReviewIssues({ issues, onLocate }: { issues: unknown[]; onLocate?: Locate }) {
+  const rows = useMemo(() => issues.map(reviewIssue), [issues]);
+  const [level, setLevel] = useState("");
+  const [query, setQuery] = useState("");
+  const details = useRef<HTMLDetailsElement>(null);
+  const input = useRef<HTMLInputElement>(null);
+  const term = query.trim().toLowerCase();
+  const shown = rows.filter(row => (!level || row.level === level) && row.search.includes(term));
+  return <>
+    <div className="review-filters" role="group" aria-label="问题严重度统计">
+      {[["", "全部"], ...severity].map(([key, title]) => {
+        const count = key ? rows.filter(row => row.level === key).length : rows.length;
+        return count > 0 && <button key={key} type="button" data-level={key} aria-pressed={key === level}
+          onClick={() => {
+            setLevel(key);
+            if (details.current) details.current.open = true;
+          }}>{title} {count}</button>;
+      })}
+    </div>
+    <details className="task-diagnostic review-issues" ref={details}>
+      <summary>查看问题（{issues.length}）</summary>
+      <input type="search" className="search-input" ref={input} aria-label="搜索审查问题"
+        placeholder="搜索文件、描述或建议" value={query} onChange={e => setQuery(e.target.value)} />
+      <div className="review-matches">
+        <span role="status">{shown.length ? `显示 ${shown.length} / ${issues.length} 项` : "没有匹配的问题"}</span>
+        {(query || level) && <button type="button" className="button compact" onClick={() => {
+          setLevel(""); setQuery(""); input.current?.focus();
+        }}>清空筛选</button>}
+      </div>
+      <ol>{shown.map(row => <li key={row.index} value={row.index + 1}>
+        <div className="review-location">
+          <b data-level={row.level}>{row.level === "other" ? row.label || "未分级" : severity.get(row.level)}</b>
+          {row.location && <code>{row.location}</code>}
+          {onLocate && row.path && <button type="button" className="button compact"
+            aria-label={`查看源码 · ${row.location}`} onClick={() => onLocate(row.path, row.line)}>
+            查看源码 <Icon name="arrow" size={14} />
+          </button>}
+        </div>
+        <p>{row.description}</p>
+        {row.suggestion && <p className="review-suggestion">建议：{row.suggestion}</p>}
+      </li>)}</ol>
+    </details>
+  </>;
+}
+
+function ReviewResult({ data, onLocate }: { data: Record<string, unknown>; onLocate?: Locate }) {
   const { verdict, issues } = data;
   const summary = asText(data.summary);
   const report = asText(data.report);
   const list = Array.isArray(issues) ? issues : [];
-  const counts = { high: 0, medium: 0, low: 0 };
-  for (const item of list) {
-    if (item && typeof item === "object") {
-      const level = asText((item as Record<string, unknown>).severity);
-      if (level === "high" || level === "medium" || level === "low") counts[level] += 1;
-    }
-  }
-  const hasSeverity = counts.high + counts.medium + counts.low > 0;
   return <>
     <strong>{verdict === "APPROVE" ? "审查通过" : verdict === "REQUEST_CHANGES" ? "需要修改" : "暂无审查结论"}</strong>
-    {hasSeverity && (
-      <div className="quality-counts" aria-label="问题严重度统计">
-        {counts.high > 0 && <span className="status-pill" data-status="failed">高 {counts.high}</span>}
-        {counts.medium > 0 && <span className="status-pill" data-status="blocked">中 {counts.medium}</span>}
-        {counts.low > 0 && <span className="status-pill" data-status="pending">低 {counts.low}</span>}
-      </div>
-    )}
     {summary && <p>{summary}</p>}
-    {list.length > 0 && <details className="task-diagnostic">
-      <summary>查看问题（{list.length}）</summary>
-      <ol>{list.map((item, index) => {
-        const issue = item && typeof item === "object" ? item as Record<string, unknown> : {};
-        const level = asText(issue.severity);
-        const line = typeof issue.line === "number" ? String(issue.line) : asText(issue.line);
-        return <li key={index}>
-          {level && <b>[{severity.get(level) ?? level}] </b>}
-          <code>{[asText(issue.file), line].filter(Boolean).join(":")}</code>
-          <p>{asText(issue.description) || asText(item) || "未提供问题描述"}</p>
-          {asText(issue.suggestion) && <p>建议：{asText(issue.suggestion)}</p>}
-        </li>;
-      })}</ol>
-    </details>}
+    {list.length > 0 && <ReviewIssues issues={list} onLocate={onLocate} />}
     {report && report !== summary && <details className="task-diagnostic">
       <summary>完整审查报告</summary><pre>{report}</pre>
     </details>}
   </>;
 }
 
-export default function QualityPanel({ tasks, projectId }: { tasks: Task[]; projectId?: string }) {
+export default function QualityPanel({ tasks, projectId, onLocate }: {
+  tasks: Task[]; projectId?: string; onLocate?: Locate;
+}) {
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState("");
@@ -115,7 +164,7 @@ export default function QualityPanel({ tasks, projectId }: { tasks: Task[]; proj
     }
   }
 
-  return <section className="panel" aria-label="质量报告">
+  return <section className="panel quality-panel" aria-label="质量报告">
     <div className="section-head">
       <h2>质量报告</h2>
       {projectId && (
@@ -140,7 +189,7 @@ export default function QualityPanel({ tasks, projectId }: { tasks: Task[]; proj
           {matching.map(task => <div key={task.id} className="quality-result">
             {matching.length > 1 && <strong>{task.title}</strong>}
             <span className="status-pill" data-status={task.status}>{states[task.status] ?? task.status}</span>
-            {["success", "failed"].includes(task.status) && <Result data={task.output_data ?? {}} />}
+            {["success", "failed"].includes(task.status) && <Result data={task.output_data ?? {}} onLocate={onLocate} />}
             {task.error && <p className="task-error">{task.error}</p>}
           </div>)}
         </div>;

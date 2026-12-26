@@ -1,0 +1,63 @@
+.delivery-receipt {
+  --gold: #f6cb78;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px 16px;
+  padding: 16px 20px;
+  background: light-dark(#1b2340, #212942);
+  color: #fffaf1;
+  border: 1px solid #ffffff20;
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-sm);
+}
+.receipt-icon {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  color: var(--gold);
+  border: 1px solid #f6cb7840;
+  background: #f6cb7812;
+  border-radius: 14px;
+}
+.delivery-receipt h2, .receipt-evidence, .receipt-controls, .receipt-controls button {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 10px;
+}
+.delivery-receipt h2 { font: 620 15px/1.5 var(--font-body); }
+.delivery-receipt code { font: 13px var(--font-mono); color: var(--gold); }
+.receipt-evidence { font-size: 13px; line-height: 1.6; color: #d5daeb; gap: 0; }
+.receipt-evidence span + span::before { content: "·"; margin-inline: 8px; opacity: .65; }
+.delivery-receipt p, .receipt-evidence [data-kind="failed"] { color: #ffc3b6; }
+.delivery-receipt p { grid-column: 1 / -1; overflow-wrap: anywhere; font-size: 13px; }
+.receipt-controls button {
+  justify-content: center;
+  min-height: 40px;
+  padding: 7px 14px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  gap: 6px;
+}
+.receipt-controls button:hover { background: #ffffff14; }
+.receipt-controls button:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
+.receipt-controls .receipt-download { background: var(--gold); color: #1b2340; }
+.receipt-controls .receipt-download:enabled:hover { background: #ffdc96; }
+@media (max-width: 780px) {
+  .delivery-receipt { grid-template-columns: auto minmax(0, 1fr); padding: 14px 16px; gap: 10px; }
+  .receipt-controls { grid-column: 1 / -1; justify-content: flex-end; }
+  .receipt-controls button { min-height: 44px; }
+}
+@media (max-width: 520px) {
+  .delivery-receipt { grid-template-columns: minmax(0, 1fr); }
+  .receipt-icon { display: none; }
+  .receipt-controls { justify-content: space-between; gap: 6px; }
+  .receipt-controls button { font-size: 12px; padding-inline: 10px; }
+  .receipt-evidence { font-size: 12px; }
+}

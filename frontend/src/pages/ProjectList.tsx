@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import Icon from "../components/Icon";
+import { ROLES, TASK_STATUS } from "../components/taskGraph";
 import type { ProjectCategory, ProjectPage, ProjectSummary, ProjectSort } from "../api";
 import { projectStatus } from "../status";
 import { projectViews } from "../useHashRoute";
@@ -56,19 +57,27 @@ function ProjectCard({ project: p, onOpen, pattern, nameOnly }: {
   const percent = p.task_count ? Math.round(100 * p.completed_tasks / p.task_count) : 0;
   // The directory API searches the entire requirement but returns only its first 160 characters.
   const matchedRequirement = pattern && !nameOnly && !pattern.test(p.name);
+  const stages = (p.stages ?? []).map(({ role, status, count }) =>
+    (ROLES[role]?.name ?? role) + " " + TASK_STATUS[status] + (count > 1 ? " × " + count : ""));
+  if (p.status === "failed" && p.blocked_tasks) stages.push(p.blocked_tasks + " 项受阻");
+  const hasQualityFailure = p.stages?.some(s => s.status === "failed" && ["review", "test"].includes(s.role));
   const links = projectViews.filter(view => view.id === "files" ||
+    (view.id === "quality" && hasQualityFailure) ||
     (view.id === "runs" && p.status !== "planning") ||
     (view.id === "deliveries" && p.status === "completed"));
   return (
     <article className="project-card" data-state={p.status} aria-label={p.name}>
       <button type="button" className="project-row" data-state={p.status} onClick={() => onOpen(p.id)}
-        data-matched-requirement={matchedRequirement} aria-describedby={`summary-${p.id}`}
+        data-matched-requirement={matchedRequirement} data-stages={!!stages.length} aria-describedby={`summary-${p.id}`}
         aria-label={`打开项目 ${p.name} · ${projectStatus(p.status)} · ${p.completed_tasks}/${p.task_count} 任务`}>
         <span className="project-glyph"><Icon name="folder" size={20} /></span>
         <strong title={p.name}>{highlight(p.name, pattern)}</strong>
         <span className="status-pill" data-status={p.status}>{projectStatus(p.status)}</span>
-        <span id={`summary-${p.id}`} className="project-summary">{matchedRequirement && !pattern.test(p.requirement)
-          ? "匹配内容在需求后文，打开项目查看" : highlight(p.requirement, nameOnly ? undefined : pattern, true)}</span>
+        <span id={`summary-${p.id}`} className="project-description">
+          {!!stages.length && <span className="project-stages">{stages.join(" · ")}</span>}
+          <span className="project-summary">{matchedRequirement && !pattern.test(p.requirement)
+            ? "匹配内容在需求后文，打开项目查看" : highlight(p.requirement, nameOnly ? undefined : pattern, true)}</span>
+        </span>
         <span className="project-completion">
           <span className="progress-track" aria-hidden="true"><span style={{ width: percent + "%" }} /></span>
           <span>{p.completed_tasks}/{p.task_count} 任务</span>
@@ -97,7 +106,7 @@ type Props = {
 
 export default function ProjectList({ onOpen, onDirtyChange, supportsSkills, filters, setFilters }: Props) {
   const { stats, results, error, refresh } = useProjectDirectory(filters, setFilters);
-  const { query, scope, category, sort } = filters;
+  const { query, scope, category, sort, stage } = filters;
   const term = query.trim();
   const pattern = term ? new RegExp("(" + term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + ")", "iu") : undefined;
   const [layout, setLayout] = useState(() => {
@@ -109,6 +118,7 @@ export default function ProjectList({ onOpen, onDirtyChange, supportsSkills, fil
   const update = (values: Partial<Filters>) => {
     const next = { ...filters, page: 1, ...values };
     if (!next.query.trim()) next.scope = "all";
+    if (next.category !== category) next.stage = null;
     setFilters(next);
   };
   const reveal = (values: Partial<Filters>) => {
@@ -120,8 +130,8 @@ export default function ProjectList({ onOpen, onDirtyChange, supportsSkills, fil
 
   return (
     <div className="page-stack project-overview">
-      <Overview stats={stats} selected={term ? undefined : category}
-        select={category => reveal({ category, query: "" })} />
+      <Overview stats={stats} selected={term || stage ? undefined : category}
+        select={category => reveal({ category, query: "", stage: null })} />
       <ProjectCreator empty={stats?.total === 0} supportsSkills={supportsSkills} onOpen={onOpen} onDirtyChange={onDirtyChange} />
       {(!!stats?.total || !!query || category !== "all") && (
         <div className="list-toolbar" ref={toolbar}>
@@ -161,6 +171,15 @@ export default function ProjectList({ onOpen, onDirtyChange, supportsSkills, fil
       </div>}
       {(term || category !== "all") && <div className="project-matches">
         <span role="status">{results && `匹配 ${results.matched} / ${results.total} 个项目`}</span>
+        {(category === "active" || category === "failed") && <label className="stage-filter">
+          {category === "active" ? "执行环节" : "失败环节"}
+          <select value={stage ?? ""} onChange={e => update({ stage: e.target.value || null })}>
+            <option value="">全部环节</option>
+            {/* Automatic repair runs on the test task, without creating a debug task. */}
+            {Object.entries(ROLES).filter(([id]) => id !== "debug").map(([id, role]) =>
+              <option key={id} value={id}>{id === "test" ? "自动测试与修复" : role.name}</option>)}
+          </select>
+        </label>}
         {term && <label className="project-scope">
           <input type="checkbox" checked={scope === "name"}
             onChange={event => update({ scope: event.target.checked ? "name" : "all" })} />

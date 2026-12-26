@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import Icon from "../components/Icon";
+import { modalTrigger } from "../components/useModalDialog";
 import { ROLES } from "../components/taskGraph";
 import type { Task } from "../api";
 import "./ProjectActivity.css";
@@ -21,12 +22,15 @@ type Props = {
   reason: unknown;
   onInspect: (id: string) => void;
   onQuality: () => void;
+  onSettings?: () => void;
 };
 
-export default function ProjectActivity({ tasks, failed, reason, onInspect, onQuality }: Props) {
+export default function ProjectActivity({ tasks, failed, reason, onInspect, onQuality, onSettings }: Props) {
   const relevant = tasks.filter(t => failed ? t.status === "failed" : ["running", "retrying"].includes(t.status));
   const blocked = tasks.filter(t => t.status === "blocked").length;
   const error = (typeof reason === "string" && reason.trim()) || relevant.find(t => t.error)?.error;
+  const modelFailure = failed && [error, ...relevant.map(t => t.error)].some(message =>
+    message && /模型(?:接口|网关|服务|请求|配置)|API Key/.test(message));
   if (!failed && !relevant.length) return null;
 
   return (
@@ -40,6 +44,9 @@ export default function ProjectActivity({ tasks, failed, reason, onInspect, onQu
       </div>
       {failed && error && <p role="alert">{error}</p>}
       {relevant.length > 0 && <div className="activity-tasks">
+        {modelFailure && onSettings && <button type="button" onClick={modalTrigger(onSettings)} aria-haspopup="dialog">
+          检查模型设置 <Icon name="arrow" size={14} />
+        </button>}
         {relevant.map(task => {
           const name = ROLES[task.agent_role]?.name ?? task.agent_role;
           return <button type="button" key={task.id} onClick={() => onInspect(task.id)}

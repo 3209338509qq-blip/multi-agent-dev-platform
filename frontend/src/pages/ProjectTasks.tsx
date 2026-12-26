@@ -1,7 +1,10 @@
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import TaskDag from "../components/TaskDag";
 import type { AgentRun, Connection, Event, ProjectMetrics, Task } from "../api";
 import { buildTaskGraph, ROLES, TASK_STATUS } from "../components/taskGraph";
+import { projectStatus } from "../status";
+import { runTimeline } from "./runTimeline";
+import "./ProjectTasks.css";
 
 const eventNames: Record<string, string> = {
   project_created: "创建项目", project_started: "开始运行", project_completed: "交付完成",
@@ -31,10 +34,10 @@ export function ProjectMetricsBar({ metrics }: { metrics: ProjectMetrics }) {
   const unreported = metrics.total_tokens === 0 && metrics.runs.some(run => !!run.model);
   return (
     <div className="metrics metrics-mini" aria-label="运行指标">
-      <div><span>Agent 执行次数</span><strong>{metrics.total_runs}</strong></div>
+      <div><span title="Agent 执行次数"><span className="metric-prefix">Agent </span>执行次数</span><strong>{metrics.total_runs}</strong></div>
       <div><span title="各 Agent 执行耗时之和，含并行任务">累计耗时</span><strong>{formatMs(metrics.total_duration_ms)}</strong></div>
       <div>
-        <span>服务商上报 Token</span>
+        <span title="服务商上报 Token"><span className="metric-prefix">服务商</span>上报 Token</span>
         <strong>{unreported ? "未提供" : metrics.total_tokens.toLocaleString("zh-CN")}</strong>
       </div>
       {estimated > 0 && <small className="usage-estimate">
@@ -48,9 +51,15 @@ const eventTime = new Intl.DateTimeFormat("zh-CN", {
   hour: "2-digit", minute: "2-digit", second: "2-digit",
 });
 
-const EventRow = memo(function EventRow({ event: e, label, detail }: {
-  event: Event; label: string; detail: string;
-}) {
+function describeEvent(e: Event, taskRole?: string) {
+  const role = typeof e.payload?.role === "string" ? e.payload.role : taskRole;
+  const label = [role && ROLES[role]?.name, eventNames[e.type]].filter(Boolean).join(" · ");
+  const error = e.payload?.error ?? e.payload?.reason;
+  return { role, label, detail: typeof error === "string" ? error : "" };
+}
+
+const EventRow = memo(function EventRow({ event: e, taskRole }: { event: Event; taskRole?: string }) {
+  const { label, detail } = describeEvent(e, taskRole);
   const timestamp = Date.parse(e.ts);
   return (
     <div data-event-seq={e.seq} className="event-row" data-event-kind={e.type.includes("fail") ? "failed" : e.type.includes("complete") ? "success" : "neutral"}>
@@ -63,6 +72,55 @@ const EventRow = memo(function EventRow({ event: e, label, detail }: {
     </div>
   );
 });
+
+const BATCH = 100;
+
+// Replay is append-only. Pin both ends of the visible slice while the user is
+// reading, including on a partially filled page, so incoming rows never evict it.
+function useEventWindow(total: number, scope: string, visible: boolean) {
+  const log = useRef<HTMLDivElement>(null);
+  const position = useRef(0);
+  const [page, setPage] = useState<{ start: number; end: number }>();
+  const end = page?.end ?? total;
+  const start = page?.start ?? Math.max(0, end - BATCH);
+
+  useLayoutEffect(() => { setPage(undefined); }, [scope]);
+  useLayoutEffect(() => {
+    const el = log.current;
+    if (!visible || !el) return;
+    // Writing the same position can interrupt a native smooth scroll in WebKit.
+    if (!page) el.scrollTop = el.scrollHeight;
+    else if (el.scrollTop !== position.current) el.scrollTop = position.current;
+  }, [visible, page, scope, end]);
+
+  function onScroll() {
+    const el = log.current;
+    if (!visible || !el) return;
+    position.current = el.scrollTop;
+    const bottom = el.scrollHeight - el.clientHeight - el.scrollTop < 12;
+    if (!bottom && !page) setPage({ start, end });
+    if (bottom && page && end === total && el.scrollTop > 0) setPage(undefined);
+  }
+
+  function move(direction: "older" | "next" | "latest") {
+    position.current = 0;
+    if (direction === "older") setPage({ start: Math.max(0, start - BATCH), end: start });
+    else if (direction === "next") setPage({ start: end, end: Math.min(end + BATCH, total) });
+    else setPage(undefined);
+    log.current?.focus({ preventScroll: true });
+  }
+
+  function onKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
+    if (event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (event.key !== "Home" && event.key !== "End") return;
+    event.preventDefault();
+    const el = event.currentTarget;
+    el.scrollTop = event.key === "Home" ? 0 : el.scrollHeight;
+    onScroll();
+  }
+
+  return { log, onScroll, onKeyDown, move, start, end, paused: !!page };
+}
 
 type Props = {
   visible: boolean;
@@ -82,8 +140,8 @@ export default memo(function ProjectTasks({
   const [expandedTaskId, setExpandedTaskId] = useState<string | null>(null);
   const [eventFilter, setEventFilter] = useState("");
   const [failuresOnly, setFailuresOnly] = useState(false);
-  const [follow, setFollow] = useState(true);
-  const logRef = useRef<HTMLDivElement>(null);
+  const [round, setRound] = useState("");
+  const searchInput = useRef<HTMLInputElement>(null);
   const inspector = useRef<HTMLElement>(null);
   const previousSelection = useRef("");
 
@@ -94,10 +152,6 @@ export default memo(function ProjectTasks({
     }
     previousSelection.current = selectedId;
   }, [selectedId]);
-
-  useEffect(() => {
-    if (visible && follow) logRef.current?.scrollTo({ top: logRef.current.scrollHeight });
-  }, [events, selectedId, eventFilter, failuresOnly, visible, follow]);
 
   const graph = useMemo(() => buildTaskGraph(tasks), [tasks]);
   const taskMap = graph.byId;
@@ -113,21 +167,28 @@ export default memo(function ProjectTasks({
 
   const selected = taskMap.get(selectedId);
   const search = eventFilter.toLowerCase().trim();
-  const eventRows = useMemo(() => {
+  const rounds = useMemo(() => visible ? runTimeline(events) : [], [visible, events]);
+  const matches = useMemo(() => {
     if (!visible) return [];
-    return events.filter(e => !selected || e.task_id === selected.id).map(e => {
-      const role = typeof e.payload?.role === "string" ? e.payload.role : taskMap.get(e.task_id ?? "")?.agent_role;
-      const label = [role && ROLES[role]?.name, eventNames[e.type]].filter(Boolean).join(" · ");
-      const error = e.payload?.error ?? e.payload?.reason;
-      const detail = typeof error === "string" ? error : "";
-      return { e, label, detail, text: [e.type, label, detail].join(" ").toLowerCase() };
+    if (!round && !selected && !failuresOnly && !search) return events;
+    const index = rounds.findIndex(r => String(r.start?.seq ?? r.end?.seq) === round);
+    if (round && index < 0) return [];
+    // Timeline is newest first. A lost terminal event ends at the next start.
+    // With only a terminal snapshot, never infer which earlier events belong to it.
+    const first = round ? Number(round) : 0;
+    const last = rounds[index]?.end?.seq ?? ((rounds[index - 1]?.start?.seq ?? Infinity) - 1);
+    return events.filter(e => {
+      if (e.seq < first || e.seq > last || (selected && e.task_id !== selected.id)) return false;
+      if (failuresOnly && !e.type.endsWith("_failed") && e.type !== "task_blocked") return false;
+      if (!search) return true;
+      const { role, label, detail } = describeEvent(e, taskMap.get(e.task_id ?? "")?.agent_role);
+      return [e.type, label, detail, role].join(" ").toLowerCase().includes(search);
     });
-  }, [visible, events, selected, taskMap]);
+  }, [visible, events, selected, taskMap, rounds, round, failuresOnly, search]);
+  const stream = useEventWindow(matches.length, JSON.stringify([selected?.id, round, failuresOnly, search]), visible);
 
   // Keep the filter and expanded row on other tabs without rendering the entire event log.
   if (!visible) return null;
-  const visibleEvents = eventRows.filter(({ e, text }) =>
-    (!failuresOnly || e.type.endsWith("_failed") || e.type === "task_blocked") && text.includes(search));
   const doneCount = tasks.filter(t => t.status === "success").length;
   const percent = tasks.length ? Math.round(doneCount / tasks.length * 100) : 0;
 
@@ -229,27 +290,45 @@ export default memo(function ProjectTasks({
             <button className="button compact" onClick={onShowRuns}>查看该任务的执行记录</button>
           </div>
         </section>}
-        <section className="panel">
+        <section className="panel event-stream">
           <div className="section-head">
             <h2>{selected ? "任务事件" : "实时事件"}</h2>
-            <span className="subtle" role="status">{connectionLabels[connection]} · {visibleEvents.length} 条</span>
+            <span className="subtle" role="status">{connectionLabels[connection]} · {matches.length} 条</span>
           </div>
           <div className="event-filter">
-            <input className="search-input" type="search" aria-label="筛选事件类型"
+            <input className="search-input" type="search" aria-label="筛选事件类型" ref={searchInput}
               placeholder="搜索角色、事件或错误信息" value={eventFilter} onChange={e => setEventFilter(e.target.value)} />
+            {rounds.length > 0 && <select aria-label="事件轮次" value={round} onChange={e => setRound(e.target.value)}>
+              <option value="">全部轮次</option>
+              {rounds.map(({ start, end, number, beforeStart, incomplete }) =>
+                <option key={start?.seq ?? end?.seq} value={start?.seq ?? end?.seq}>
+                  {beforeStart ? "启动前取消" : `第 ${number} 次运行 · ${!start ? "仅有结果" :
+                    end ? projectStatus(end.type.slice("project_".length)) : incomplete ? "未记录结果" : "执行中"}`}
+                </option>)}
+            </select>}
             <button type="button" className="button compact" aria-pressed={failuresOnly}
               onClick={() => setFailuresOnly(value => !value)}>只看失败与阻塞</button>
           </div>
-          <div ref={logRef} onScroll={event => {
-            const el = event.currentTarget;
-            setFollow(el.scrollHeight - el.clientHeight - el.scrollTop < 30);
-          }} role="log" aria-label="实时事件" className="event-log">
-            {visibleEvents.map(({ e, label, detail }) => (
-              <EventRow key={e.seq} event={e} label={label} detail={detail} />
+          <div ref={stream.log} onScroll={stream.onScroll} onKeyDown={stream.onKeyDown} tabIndex={0} role="log" aria-label="实时事件"
+            aria-live={stream.paused ? "off" : "polite"} className="event-log">
+            {matches.slice(stream.start, stream.end).map(e => (
+              <EventRow key={e.seq} event={e} taskRole={taskMap.get(e.task_id ?? "")?.agent_role} />
             ))}
-            {visibleEvents.length === 0 && <p className="empty">{eventFilter || failuresOnly ? "没有匹配的事件" : "暂无事件"}</p>}
+            {!matches.length && (round || search || failuresOnly ? <div className="empty">
+              <p>没有匹配的事件</p>
+              <button type="button" className="button compact" onClick={() => {
+                setEventFilter(""); setFailuresOnly(false); setRound(""); searchInput.current?.focus();
+              }}>清除事件筛选</button>
+            </div> : <p className="empty">暂无事件</p>)}
           </div>
-          {!follow && <button className="button compact resume-events" onClick={() => setFollow(true)}>回到最新事件 ↓</button>}
+          {(stream.start > 0 || matches.length > stream.end) && <div className="event-pager">
+            <button className="button compact" type="button" disabled={!stream.start} onClick={() => stream.move("older")}>更早事件</button>
+            <span className="mono" role="status">{stream.start + 1}–{stream.end} / {matches.length}</span>
+            <button className="button compact" type="button" disabled={stream.end >= matches.length} onClick={() => stream.move("next")}>后续事件</button>
+          </div>}
+          {stream.paused && <button type="button" className="button compact resume-events" onClick={() => stream.move("latest")}>
+            回到最新事件 ↓
+          </button>}
         </section>
       </div>
     </div>
