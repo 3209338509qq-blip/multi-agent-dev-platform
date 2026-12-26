@@ -221,10 +221,10 @@ class Orchestrator:
             upstream = next((parent for parent in parents if parent.agent_role == input_role), None)
             inherited = (upstream.output_data or {}) if upstream is not None else {}
 
-            if role == AgentRole.PM and task.retry_count and isinstance(task.output_data, dict):
+            if role in (AgentRole.PM, AgentRole.ARCHITECT) and task.retry_count and isinstance(task.output_data, dict):
                 fields = task.output_data.get("retry_fields")
                 if isinstance(fields, list):
-                    inherited = {"retry_fields": fields}
+                    inherited = {**inherited, "retry_fields": fields}
             config = project.config or {}
             skills = active_skills(config.get("skill_ids"), role) if agent.supports_skills else ()
             # 构建执行上下文

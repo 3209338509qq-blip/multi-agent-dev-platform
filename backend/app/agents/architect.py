@@ -7,12 +7,11 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
-from typing import Any
 
 from app.services.workspace_files import write_text
 from app.agents import AgentContext, AgentResult, BaseAgent
 from app.agents.generated_files import WORKSPACE_GUIDE
-from app.llm import ChatMessage, LLMProvider
+from app.llm import ChatMessage, LLMProvider, SchemaValidationError
 from app.models import AgentRole, TaskStatus
 
 logger = logging.getLogger("madp.agents.architect")
@@ -37,7 +36,7 @@ ARCHITECT_SYSTEM_PROMPT = """你是一个资深架构师（Architect Agent）。
   "risks": [
     {"risk": "风险描述", "mitigation": "缓解措施"}
   ],
-  "architecture_doc": "完整的架构文档内容（Markdown 格式）"
+  "architecture_doc": "简短的 Markdown 架构决策说明"
 }
 
 注意：
@@ -46,6 +45,8 @@ ARCHITECT_SYSTEM_PROMPT = """你是一个资深架构师（Architect Agent）。
 - 或者 React + Vite（如果需求复杂度需要）
 - 数据库设计要考虑索引和外键
 - API 设计要 RESTful
+- 接口请求和响应写成简短的字段说明，不要内嵌序列化 JSON。保留准确的字段名、路径、类型和状态码
+- architecture_doc 只概述模块边界、数据流与关键决策，不重复上面的清单，不嵌入示例源码或代码围栏。字符串中的换行须转义
 """
 
 # 后端技术栈约束（引导 LLM 输出符合项目规范的技术选型）
@@ -69,38 +70,56 @@ class ArchitectAgent(BaseAgent):
     async def run(self, ctx: AgentContext) -> AgentResult:
         try:
             pm_output = ctx.input_data or {}
+            # The orchestrator provides both flattened PM fields and a raw copy
+            # for provenance. Send the contract only once, without task metadata.
+            brief = {key: pm_output[key] for key in ("description", "requirements", "acceptance_criteria")
+                     if key in pm_output}
             requirement = pm_output.get("requirement", ctx.description)
-            project_name = pm_output.get("project_name", "unknown")
+            if ctx.description and ctx.description not in (requirement, brief.get("description")):
+                brief["architecture_task"] = ctx.description
+            correction = ""
+            retry_fields = pm_output.get("retry_fields")
+            required = ["tech_stack", "api_design", "database_schema", "architecture_doc"]
+            if isinstance(retry_fields, list):
+                correction = ("上次未生成符合要求的架构对象。只返回完整的 JSON，核对必填字段、双引号和转义，"
+                              "将文档压缩为一段简明说明。")
+                invalid = [key for key in required if key in retry_fields]
+                if invalid:
+                    correction += "需要修正的字段为 " + "、".join(invalid) + "。"
 
             messages = [
                 self.system_message(ctx, ARCHITECT_SYSTEM_PROMPT + WORKSPACE_GUIDE + "\n" + BACKEND_TECH_GUIDE),
                 ChatMessage(role="user", content=(
-                    f"项目名称：{project_name}\n"
-                    f"需求分析结果：\n{json.dumps(pm_output, ensure_ascii=False, indent=2)}\n\n"
-                    f"请设计技术架构。"
+                    f"项目名称：{pm_output.get('project_name', 'unknown')}\n"
+                    f"原始需求：{requirement}\n"
+                    f"需求分析结果：\n{json.dumps(brief, ensure_ascii=False)}\n\n"
+                    f"请设计技术架构。以原始需求中的接口约定为准。{correction}"
                 )),
             ]
 
-            schema = {
-                "type": "object",
-                "required": ["tech_stack", "api_design", "database_schema", "architecture_doc"],
-            }
-
+            schema = {"type": "object", "required": required}
             result = await self._llm.generate_json(messages, schema=schema, max_tokens=8000)
+            fields = {"tech_stack": dict, "database_schema": list, "api_design": list, "architecture_doc": str}
+            invalid = [key for key, expected in fields.items() if not isinstance(result.get(key), expected)]
+            if "architecture_doc" not in invalid and not result["architecture_doc"].strip():
+                invalid.append("architecture_doc")
+            if invalid:
+                raise SchemaValidationError("架构字段为空或格式错误：" + "、".join(invalid), fields=tuple(invalid))
 
             # 写 architecture.md 到工作区
             ws_path = Path(ctx.workspace_path)
             ws_path.mkdir(parents=True, exist_ok=True)
-            arch_doc = result.get("architecture_doc", "")
-            if arch_doc:
-                write_text(ws_path, Path("architecture.md"), arch_doc)
-                logger.info("Wrote architecture.md (%d chars)", len(arch_doc))
+            arch_doc = result["architecture_doc"]
+            write_text(ws_path, Path("architecture.md"), arch_doc)
+            logger.info("Wrote architecture.md (%d chars)", len(arch_doc))
 
             return AgentResult(
                 status=TaskStatus.SUCCESS,
                 output_data=result,
             )
 
+        except SchemaValidationError as exc:
+            return AgentResult(status=TaskStatus.FAILED, error=str(exc), output_data={"retry_fields": list(exc.fields)})
         except Exception as e:
             logger.exception("Architect Agent failed")
             return AgentResult(status=TaskStatus.FAILED, error=str(e))

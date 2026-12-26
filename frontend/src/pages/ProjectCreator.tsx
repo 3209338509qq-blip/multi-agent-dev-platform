@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createProject, listSkills, type AgentSkill } from "../api";
 import Icon from "../components/Icon";
+import "./ProjectCreator.css";
 
 type Draft = { name: string; requirement: string; skillIds: string[] | null };
 const DRAFT_KEY = "madp:project-draft:v1";
@@ -23,22 +24,32 @@ function discardDraft() {
   try { sessionStorage.removeItem(DRAFT_KEY); } catch { /* Browser storage may be disabled. */ }
 }
 
-function saveDraft(draft: Draft): string {
+function saveDraft(draft: Draft) {
   const text = draft.name + "\n" + draft.requirement;
   if (/(?:sk-|gh[pousr]_|github_pat_)[a-z0-9_-]{12,}|bearer\s+\S+|(?:password|token|api[_-]?key|密码|密钥)["']?\s*[:=：]\s*\S|-----BEGIN .*PRIVATE KEY-----/i.test(text)) {
     discardDraft();
-    return "疑似包含凭据，未保存草稿。请勿在需求中填写密钥。";
+    return { saved: false, message: "疑似包含凭据，未保存草稿。请勿在需求中填写密钥。" };
   }
   try {
     sessionStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
-    return "草稿已暂存于本标签页";
+    return { saved: true, message: "草稿已暂存于本标签页" };
   } catch {
     discardDraft();
-    return "浏览器无法暂存草稿，仍可创建项目";
+    return { saved: false, message: "浏览器无法暂存草稿，仍可创建项目" };
   }
 }
 
 const PRESETS = [
+  {
+    label: "活动预约与候补", icon: "layers", summary: "限额报名、排队递补与并发抢位",
+    name: "活动预约与候补",
+    requirement: [
+      "为活动组织者开发一个适配手机的中文预约单页，按场次设置名额，展示已确认、候补中和已取消的名单。",
+      "同一人不能在同一场次重复报名。满员后按报名顺序候补，已确认的人取消时自动递补最早仍在候补的人。允许取消后重新报名。",
+      "使用 SQLite 保存数据，在事务中处理并发报名和取消，防止超订或重复递补。",
+      "验收时开设限额 1 人的场次。甲、乙、丙依次报名，甲取消后乙转为已确认，丙仍在候补。用自动化测试覆盖这一流程、并发抢位和重启恢复。",
+    ].join("\n"),
+  },
   {
     label: "个人词汇练习", icon: "book", summary: "词库管理、复习计划与学习统计",
     name: "每日词汇复习助手",
@@ -61,8 +72,14 @@ const PRESETS = [
   },
 ] as const;
 
-export default function ProjectCreator({ onOpen, supportsSkills, empty }: {
-  onOpen: (id: string) => void; supportsSkills: boolean; empty: boolean;
+const REQUIREMENT_CHECKS = [
+  { label: "手机适配", pattern: /手机|移动端|窄屏|响应式|mobile|responsive/i, text: "支持手机操作，窄屏下页面不横向滚动。" },
+  { label: "数据保存", pattern: /保存数据|存储|持久化|数据库|SQLite|重启/i, text: "保存数据，重启后可以继续使用。" },
+  { label: "验收测试", pattern: /验收|测试|pytest|playwright/i, text: "提供覆盖核心流程和异常情况的自动化测试。" },
+];
+
+export default function ProjectCreator({ onOpen, supportsSkills, empty, onDirtyChange }: {
+  onOpen: (id: string) => void; supportsSkills: boolean; empty: boolean; onDirtyChange: (dirty: boolean) => void;
 }) {
   const [initialDraft] = useState(readDraft);
   const [showCreate, setShowCreate] = useState(!!initialDraft);
@@ -77,7 +94,11 @@ export default function ProjectCreator({ onOpen, supportsSkills, empty }: {
   const [skillError, setSkillError] = useState(false);
   const skillIds = skills.filter(s => selectedSkillIds === null || selectedSkillIds.includes(s.name)).map(s => s.name);
   const hasDraft = !!(name || req || selectedSkillIds !== null);
+  const hasRequirement = !!req.trim();
+  const missing = !name.trim() ? "请填写项目名称" : !hasRequirement ? "请填写软件需求" : "";
   const mounted = useRef(false);
+  const toggle = useRef<HTMLButtonElement>(null);
+  const requirement = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
     mounted.current = true;
@@ -86,15 +107,19 @@ export default function ProjectCreator({ onOpen, supportsSkills, empty }: {
 
   useEffect(() => {
     if (hasDraft) {
-      setDraftMessage(saveDraft({ name, requirement: req, skillIds: selectedSkillIds }));
+      const { saved, message } = saveDraft({ name, requirement: req, skillIds: selectedSkillIds });
+      setDraftMessage(message);
+      onDirtyChange(!saved);
     } else {
       discardDraft();
       setDraftMessage("");
+      onDirtyChange(false);
     }
-  }, [hasDraft, name, req, selectedSkillIds]);
+  }, [hasDraft, name, req, selectedSkillIds, onDirtyChange]);
 
   function clearDraft() {
     discardDraft();
+    onDirtyChange(false);
     setName("");
     setReq("");
     setSelectedSkillIds(null);
@@ -110,6 +135,23 @@ export default function ProjectCreator({ onOpen, supportsSkills, empty }: {
     setName(preset.name);
     setReq(preset.requirement);
     setError("");
+  }
+
+  function checkRequirement(match: RegExpExecArray | null, suggestion: string) {
+    const prefix = req.endsWith("\n") ? req : req + "\n";
+    const start = match ? match.index : prefix.length;
+    const length = match ? match[0].length : suggestion.length;
+    if (!match) setReq(prefix + suggestion);
+    // Select only after React has committed the appended text.
+    requestAnimationFrame(() => {
+      const field = requirement.current;
+      if (!field) return;
+      // Focusing a caret scrolls it into view. A selection alone can stay offscreen.
+      field.setSelectionRange(start + length, start + length);
+      field.focus();
+      field.setSelectionRange(start, start + length);
+      field.scrollIntoView({ block: "nearest" });
+    });
   }
 
   useEffect(() => {
@@ -142,7 +184,7 @@ export default function ProjectCreator({ onOpen, supportsSkills, empty }: {
   }, [supportsSkills, showCreate]);
 
   const handleCreate = async () => {
-    if (loading || skillsLoading || !name.trim() || !req.trim()) return;
+    if (loading || skillsLoading || missing) return;
     setLoading(true);
     setError("");
     try {
@@ -166,7 +208,7 @@ export default function ProjectCreator({ onOpen, supportsSkills, empty }: {
     <>
       <div className="directory-heading">
         <h1>项目列表</h1>
-        <button type="button" aria-expanded={showCreate} disabled={loading}
+        <button ref={toggle} type="button" aria-expanded={showCreate} disabled={loading}
           onClick={() => setShowCreate(open => !open)} className="button primary">
           <Icon name={showCreate ? "close" : "plus"} />
           {showCreate ? "收起表单" : hasDraft ? "继续编辑草稿" : "新建项目"}
@@ -184,7 +226,6 @@ export default function ProjectCreator({ onOpen, supportsSkills, empty }: {
           </button>)}
         </div>
       </section>}
-      {error && <p role="alert" className="error-note">{error}</p>}
       {showCreate && (
         <form className="panel form-panel create-form" aria-label="新建项目" onSubmit={event => { event.preventDefault(); void handleCreate(); }}>
           <div className="form-head">
@@ -203,15 +244,40 @@ export default function ProjectCreator({ onOpen, supportsSkills, empty }: {
               ))}
             </div>
           </div>
-          <label htmlFor="project-name">项目名称</label>
-          <input disabled={loading} id="project-name" maxLength={255} value={name} onChange={e => setName(e.target.value)} placeholder="项目名称" required autoFocus />
-          <label htmlFor="project-requirement">软件需求</label>
-          <textarea disabled={loading} id="project-requirement" value={req} onChange={e => setReq(e.target.value)} placeholder="描述你的软件需求..." rows={3} required />
-          {hasDraft && <div className="project-draft">
-            <span role="status">{draftMessage}</span>
-            <button className="button compact ghost" type="button" disabled={loading}
-              onClick={() => { if (window.confirm("清除当前项目草稿与技能选择？")) clearDraft(); }}>清除草稿</button>
-          </div>}
+          <div className="creator-editor">
+            <div className="creator-fields">
+              <div>
+                <label htmlFor="project-name">项目名称</label>
+                <small>{name.length} / 255</small>
+              </div>
+              <input disabled={loading} id="project-name" maxLength={255} value={name} onChange={e => setName(e.target.value)}
+                placeholder="项目名称" required autoFocus />
+              <label htmlFor="project-requirement">软件需求</label>
+              <textarea ref={requirement} disabled={loading} id="project-requirement" value={req}
+                onChange={e => setReq(e.target.value)} placeholder="描述你的软件需求..." rows={4} required />
+              {hasDraft && <div className="project-draft">
+                <span role="status">{draftMessage}</span>
+                <button className="button compact ghost" type="button" disabled={loading}
+                  onClick={() => { if (window.confirm("清除当前项目草稿与技能选择？")) clearDraft(); }}>清除草稿</button>
+              </div>}
+            </div>
+            <section className="requirement-guide" aria-label="需求检查">
+              <h3>需求检查</h3>
+              <p>{hasRequirement ? "按关键词定位原文，也可按需追加建议。" : "先写明谁会使用、要完成什么，再检查细节。"}</p>
+              {REQUIREMENT_CHECKS.map(({ label, pattern, text }) => {
+                const match = pattern.exec(req);
+                const action = match ? "定位" : "补充";
+                return (
+                  <button key={label} type="button" disabled={loading || !hasRequirement} aria-label={action + label}
+                    aria-describedby={"guide-" + label} onClick={() => checkRequirement(match, text)}>
+                    <strong>{label}</strong>
+                    <span><Icon name={match ? "search" : "plus"} size={14} />{action}</span>
+                    <small id={"guide-" + label}>{match ? "已提到「" + match[0] + "」" : text}</small>
+                  </button>
+                );
+              })}
+            </section>
+          </div>
           {supportsSkills && (skills.length > 0 || skillError || skillsLoading) && (
             <fieldset className="skill-picker" disabled={loading || skillsLoading}>
               <legend>Agent 技能</legend>
@@ -235,9 +301,11 @@ export default function ProjectCreator({ onOpen, supportsSkills, empty }: {
               ))}
             </fieldset>
           )}
-          <div className="actions">
-            <button type="submit" disabled={loading || skillsLoading || !name.trim() || !req.trim()} className="button primary">{loading ? "创建中..." : "创建项目"}</button>
-            <button type="button" disabled={loading} onClick={() => setShowCreate(false)} className="button">收起</button>
+          {error && <p role="alert" className="error-note">{error}</p>}
+          <div className="actions creator-actions">
+            <button type="submit" disabled={loading || skillsLoading || !!missing} className="button primary">{loading ? "创建中..." : "创建项目"}</button>
+            <button type="button" disabled={loading} onClick={() => { setShowCreate(false); toggle.current?.focus(); }} className="button">收起</button>
+            <small>{missing || "创建后可继续编辑，手动启动 Agent。"}</small>
           </div>
         </form>
       )}

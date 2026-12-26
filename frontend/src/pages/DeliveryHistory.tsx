@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import "./DeliveryHistory.css";
+import { runTimeline } from "./runTimeline";
 import { request, forkDelivery, downloadArtifacts, restoreDeliveryFile, type DeliveryVersion as Version, type Event, type Project } from "../api";
 import { projectStatus } from "../status";
 import ProjectArtifacts, { FileDownload } from "./ProjectArtifacts";
@@ -38,20 +39,6 @@ function TestEvidence({ test }: { test: NonNullable<Evidence["tests"]> }) {
     {!!failed && ` · 失败 ${failed}`}{!!skipped && ` · 跳过 ${skipped}`}
     {!!exit_code && ` · 退出码 ${exit_code}`}
   </span>;
-}
-
-function records(events: Event[]) {
-  const rows: { start?: Event; end?: Event }[] = [];
-  let pending: Event | undefined;
-  for (const event of events) {
-    if (event.type === "project_started") pending = event;
-    if (["project_completed", "project_failed", "project_cancelled"].includes(event.type)) {
-      rows.push({ start: pending, end: event });
-      pending = undefined;
-    }
-  }
-  if (pending) rows.push({ start: pending });
-  return rows.reverse();
 }
 
 type Sides = { projectId: string; before?: Version; after?: Version };
@@ -284,24 +271,26 @@ function VersionTools({ project, version, previous, workspaceRevision, onRestore
   </div>;
 }
 
-export default function DeliveryHistory({ events, project, ...sync }: WorkspaceSync & { events: Event[]; project: Project }) {
-  const rows = records(events);
-  const versions = rows.flatMap(({ end }, i) => {
+export default function DeliveryHistory({ events, project, onInspect, ...sync }: WorkspaceSync & {
+  events: Event[]; project: Project; onInspect: (seq: number) => void;
+}) {
+  const rows = runTimeline(events);
+  const versions = rows.flatMap(({ end, number }) => {
     const commit = (end?.payload?.delivery as Evidence | undefined)?.commit;
     return end?.type === "project_completed" && typeof commit === "string" &&
       /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(commit)
-      ? [{ seq: end.seq, run: rows.length - i, commit }] : [];
+      ? [{ seq: end.seq, run: number, commit }] : [];
   });
   const iterations = Array.isArray(project.config.iterations) ? project.config.iterations : [];
   return <section className="panel deliveries" aria-label="交付记录">
     <div className="section-head"><h2>交付记录</h2><span className="subtle">按运行时间倒序</span></div>
     {!rows.length && <p className="empty">暂无记录。运行项目后，可在这里对照每次测试和交付结果。</p>}
-    {rows.map(({ start, end }, index) => {
+    {rows.map(({ start, end, number, incomplete, beforeStart }) => {
       const data = end?.payload;
       const summary = data?.delivery as Evidence | undefined;
       const version = versions.find(v => v.seq === end?.seq);
       const test = summary?.tests;
-      const status = end ? end.type.slice("project_".length) : project.status;
+      const status = end ? end.type.slice("project_".length) : incomplete ? "未记录结果" : project.status;
       const round = summary?.iteration;
       const feedback = round ? iterations[round - 1]?.feedback : undefined;
       const failure = summary?.failure || data?.reason;
@@ -310,8 +299,10 @@ export default function DeliveryHistory({ events, project, ...sync }: WorkspaceS
       const paths = Array.isArray(summary?.files) ? summary.files : [];
       return <article key={start?.seq ?? end?.seq} className="delivery">
         <div className="delivery-title">
-          <strong>第 {rows.length - index} 次运行{round ? " · 迭代 #" + round : ""}</strong>
+          <strong>{beforeStart ? "启动前取消" : `第 ${number} 次运行`}{round ? " · 迭代 #" + round : ""}</strong>
           <span className="status-pill" data-status={status}>{projectStatus(status)}</span>
+          {start && <button type="button" className="button compact" onClick={() => onInspect(start.seq)}
+            aria-label={`查看第 ${number} 次运行的执行记录`}>查看执行记录</button>}
           {date && <time dateTime={date}>{new Date(date).toLocaleString("zh-CN")}</time>}
         </div>
         {typeof feedback === "string" && <p>{feedback}</p>}
@@ -339,7 +330,7 @@ export default function DeliveryHistory({ events, project, ...sync }: WorkspaceS
           <summary>查看变更文件（{paths.length}）</summary><pre>{paths.join("\n")}</pre>
         </details>}
         {summary?.commit && summary.files?.length === 0 && <small>本次没有文件变更，沿用上次提交。</small>}
-        {end && !summary && <small>这次运行未记录交付详情。</small>}
+        {end && !summary && !beforeStart && <small>这次运行未记录交付详情。</small>}
       </article>;
     })}
   </section>;

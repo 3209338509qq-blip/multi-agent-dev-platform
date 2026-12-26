@@ -116,6 +116,79 @@ test("run history", { timeout: 30000 }, async t => {
     assert.equal(await history.getByRole("alert").count(), 0);
   });
 
+  await t.test("switching runs aborts the old page, keeps task and status, and shows both retry attempts", async s => {
+    const gate = Promise.withResolvers();
+    const earlier = [run("retry", "success", "b"), run("original", "failed", "b")];
+    const later = Array.from({ length: 11 }, (_, i) => run("later-" + i, "failed", "b"));
+    const { page, history, click, socket } = await open(s, async (route, { start_seq, task_id, status, offset, limit }) => {
+      if (start_seq === "30" && offset === "10") await gate.promise;
+      const rows = start_seq === "30" ? later : start_seq === "10" ? earlier : [...later, ...earlier];
+      const matches = rows.filter(r => (!task_id || task_id === r.task_id) && (!status || status === r.status));
+      return route.fulfill({ json: { total: matches.length, items: matches.slice(+offset, +offset + +limit) } });
+    });
+    const send = (seq, type, payload) => socket.send(JSON.stringify({ seq, type, payload, ts: new Date().toISOString() }));
+    send(10, "project_started");
+    send(20, "project_completed", { delivery: { repairs: 1 } });
+    send(30, "project_started");
+    const scope = history.getByRole("combobox", { name: "运行轮次" });
+    await scope.selectOption("30");
+    await history.getByLabel("按任务筛选运行记录").selectOption("b");
+    await click("失败");
+    await history.getByText("1–10 / 11").waitFor();
+    const slow = page.waitForRequest(req => new URL(req.url()).searchParams.get("offset") === "10");
+    await click("下一页");
+    const pending = await slow;
+    const aborted = page.waitForEvent("requestfailed", req => req === pending);
+    const fresh = page.waitForRequest(req => new URL(req.url()).searchParams.get("start_seq") === "10");
+    await scope.selectOption("10");
+    const params = new URL((await fresh).url()).searchParams;
+    assert.deepEqual([params.get("task_id"), params.get("status"), params.get("offset")], ["b", "failed", "0"]);
+    await history.getByText("model-original").waitFor();
+    gate.resolve();
+    await aborted;
+    assert.equal(await history.getByRole("article").count(), 1);
+    assert.equal(await history.getByText(/model-later/).count(), 0);
+    await click("全部状态");
+    await history.getByText("model-retry").waitFor();
+    await history.getByText("自动修复 1 轮").waitFor();
+    assert.equal(await history.getByRole("article").count(), 2);
+  });
+
+  await t.test("an unknown run link can be cleared without showing unfiltered data as that run", async s => {
+    const { page, history, click } = await open(s, (route, { start_seq }) => start_seq
+      ? route.fulfill({ status: 404, json: { detail: "找不到这次项目运行" } })
+      : route.fulfill({ json: { total: 1, items: [run("all", "success")] } }));
+    await history.getByText("model-all").waitFor();
+    await page.goto(page.url() + "?start=999");
+    await history.getByRole("alert").filter({ hasText: "找不到这次项目运行" }).waitFor();
+    assert.equal(await history.getByRole("article").count(), 0);
+    assert.equal(await history.getByLabel("运行轮次").inputValue(), "999");
+    await click("清除筛选");
+    await history.getByText("model-all").waitFor();
+    assert.ok(page.url().endsWith("/runs"));
+    assert.equal(await history.getByRole("alert").count(), 0);
+    for (const query of ["start=0", "start=1&start=2", "start=bad"]) {
+      await page.goto(page.url() + "?" + query);
+      await history.getByRole("alert").filter({ hasText: "轮次参数无效" }).waitFor();
+      assert.equal(await history.getByRole("article").count(), 0);
+      await click("清除筛选");
+      await history.getByText("model-all").waitFor();
+    }
+  });
+
+  await t.test("cancelling before the first start does not renumber runs or hide the delivery failure", async s => {
+    const { page, history, socket } = await open(s, route => route.fulfill({ json: { total: 0, items: [] } }));
+    const send = (seq, type, payload) => socket.send(JSON.stringify({ seq, type, payload, ts: new Date().toISOString() }));
+    send(1, "project_cancelled");
+    send(2, "project_started");
+    send(3, "project_failed", { delivery: { failure: "候补顺序测试未通过" } });
+    await page.getByRole("button", { name: "交付记录", exact: true }).click();
+    await page.getByText("启动前取消", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "查看第 1 次运行的执行记录" }).click();
+    assert.equal(await history.getByLabel("运行轮次").inputValue(), "2");
+    await history.getByText("候补顺序测试未通过").waitFor();
+  });
+
   await t.test("coalesces events during a read and recovers when the last running page disappears", async s => {
     const gate = Promise.withResolvers();
     const offsets = [];

@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import Icon from "../components/Icon";
 import type { ProjectCategory, ProjectPage, ProjectSummary, ProjectSort } from "../api";
 import { projectStatus } from "../status";
+import { projectViews } from "../useHashRoute";
 import ProjectCreator from "./ProjectCreator";
 import { PAGE_SIZE, useProjectDirectory, type Filters } from "./useProjectDirectory";
 import "./ProjectList.css";
@@ -16,13 +17,16 @@ const counters = [
   ["completed", "completed", "已交付", "delivered"], ["failed", "failed", "失败", "warning"],
 ] as const;
 
-function Overview({ stats, select }: { stats?: ProjectPage; select: (key: ProjectCategory) => void }) {
+function Overview({ stats, selected, select }: {
+  stats?: ProjectPage; selected?: ProjectCategory; select: (key: ProjectCategory) => void;
+}) {
   return (
     <section className="overview" aria-label="项目统计">
       <h2>研发工作台</h2>
       <div className="counters">
         {counters.map(([category, field, label, icon]) => (
           <button type="button" key={field} onClick={() => select(category)} disabled={!stats?.total}
+            aria-pressed={!!stats?.total && category === selected}
             aria-label={`查看${label} · ${stats?.[field] ?? "加载中"}`}>
             <span><Icon name={icon} size={16} />{label}</span>
             <strong>{stats?.[field] ?? "–"}</strong>
@@ -35,57 +39,95 @@ function Overview({ stats, select }: { stats?: ProjectPage; select: (key: Projec
 
 const dateFormat = new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "2-digit", day: "2-digit" });
 
-function ProjectCard({ project: p, onOpen }: { project: ProjectSummary; onOpen: (id: string) => void }) {
+function highlight(text: string, pattern?: RegExp, excerpt = false) {
+  if (!pattern) return text;
+  const parts = text.split(pattern);
+  if (excerpt && parts.length > 1) {
+    const prefix = Array.from(parts[0]);
+    if (prefix.length > 8) parts[0] = "…" + prefix.slice(-8).join("");
+  }
+  return parts.map((part, i) => i % 2 ? <mark key={i}>{part}</mark> : part);
+}
+
+function ProjectCard({ project: p, onOpen, pattern, nameOnly }: {
+  project: ProjectSummary; onOpen: (id: string) => void; pattern?: RegExp; nameOnly: boolean;
+}) {
   const updated = new Date(p.updated_at);
   const percent = p.task_count ? Math.round(100 * p.completed_tasks / p.task_count) : 0;
+  // The directory API searches the entire requirement but returns only its first 160 characters.
+  const matchedRequirement = pattern && !nameOnly && !pattern.test(p.name);
+  const links = projectViews.filter(view => view.id === "files" ||
+    (view.id === "runs" && p.status !== "planning") ||
+    (view.id === "deliveries" && p.status === "completed"));
   return (
-    <button className="project-row" data-state={p.status} onClick={() => onOpen(p.id)}>
-      <span className="project-glyph"><Icon name="folder" size={20} /></span>
-      <strong title={p.name}>{p.name}</strong>
-      <span className="status-pill" data-status={p.status}>{projectStatus(p.status)}</span>
-      <span className="project-summary">{p.requirement}</span>
-      <span className="project-completion">
-        <span className="progress-track" aria-hidden="true"><span style={{ width: percent + "%" }} /></span>
-        <span>{p.completed_tasks}/{p.task_count} 任务</span>
-      </span>
-      <time dateTime={p.updated_at} title={updated.toLocaleString("zh-CN")}>{dateFormat.format(updated)} 更新</time>
-      <Icon name="arrow" />
-    </button>
+    <article className="project-card" data-state={p.status} aria-label={p.name}>
+      <button type="button" className="project-row" data-state={p.status} onClick={() => onOpen(p.id)}
+        data-matched-requirement={matchedRequirement} aria-describedby={`summary-${p.id}`}
+        aria-label={`打开项目 ${p.name} · ${projectStatus(p.status)} · ${p.completed_tasks}/${p.task_count} 任务`}>
+        <span className="project-glyph"><Icon name="folder" size={20} /></span>
+        <strong title={p.name}>{highlight(p.name, pattern)}</strong>
+        <span className="status-pill" data-status={p.status}>{projectStatus(p.status)}</span>
+        <span id={`summary-${p.id}`} className="project-summary">{matchedRequirement && !pattern.test(p.requirement)
+          ? "匹配内容在需求后文，打开项目查看" : highlight(p.requirement, nameOnly ? undefined : pattern, true)}</span>
+        <span className="project-completion">
+          <span className="progress-track" aria-hidden="true"><span style={{ width: percent + "%" }} /></span>
+          <span>{p.completed_tasks}/{p.task_count} 任务</span>
+        </span>
+      </button>
+      <div className="project-links">
+        {Number.isFinite(updated.getTime()) ?
+          <time dateTime={p.updated_at} title={`更新于 ${updated.toLocaleString("zh-CN")}`}>{dateFormat.format(updated)}</time>
+          : <span>时间未知</span>}
+        {links.map(view => <a key={view.id} href={`#/projects/${p.id}/${view.id}`}
+          aria-label={`${view.label} · ${p.name}`} title={view.label}>
+          <Icon name={view.icon} size={15} />{view.id === "runs" ? "历史" : view.short}
+        </a>)}
+      </div>
+    </article>
   );
 }
 
 type Props = {
   onOpen: (id: string) => void;
+  onDirtyChange: (dirty: boolean) => void;
   supportsSkills: boolean;
   filters: Filters;
   setFilters: (filters: Filters) => void;
 };
 
-export default function ProjectList({ onOpen, supportsSkills, filters, setFilters }: Props) {
+export default function ProjectList({ onOpen, onDirtyChange, supportsSkills, filters, setFilters }: Props) {
   const { stats, results, error, refresh } = useProjectDirectory(filters, setFilters);
-  const { query, category, sort } = filters;
+  const { query, scope, category, sort } = filters;
+  const term = query.trim();
+  const pattern = term ? new RegExp("(" + term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + ")", "iu") : undefined;
   const [layout, setLayout] = useState(() => {
     try { return localStorage.getItem("madp-layout") === "list" ? "list" : "grid"; }
     catch { return "grid"; }
   });
   const toolbar = useRef<HTMLDivElement>(null);
   const pages = Math.ceil((results?.matched ?? 0) / PAGE_SIZE);
-  const update = (values: Partial<Filters>) => setFilters({ ...filters, page: 1, ...values });
-  const changePage = (page: number) => {
-    update({ page });
-    toolbar.current?.focus({ preventScroll: true });
+  const update = (values: Partial<Filters>) => {
+    const next = { ...filters, page: 1, ...values };
+    if (!next.query.trim()) next.scope = "all";
+    setFilters(next);
+  };
+  const reveal = (values: Partial<Filters>) => {
+    update(values);
+    const target = toolbar.current?.querySelector<HTMLButtonElement>(`[data-category="${values.category ?? category}"]`);
+    target?.focus({ preventScroll: true });
     toolbar.current?.scrollIntoView({ block: "start" });
   };
 
   return (
     <div className="page-stack project-overview">
-      <Overview stats={stats} select={category => update({ category, query: "" })} />
-      <ProjectCreator empty={stats?.total === 0} supportsSkills={supportsSkills} onOpen={onOpen} />
+      <Overview stats={stats} selected={term ? undefined : category}
+        select={category => reveal({ category, query: "" })} />
+      <ProjectCreator empty={stats?.total === 0} supportsSkills={supportsSkills} onOpen={onOpen} onDirtyChange={onDirtyChange} />
       {(!!stats?.total || !!query || category !== "all") && (
-        <div className="list-toolbar" ref={toolbar} tabIndex={-1}>
+        <div className="list-toolbar" ref={toolbar}>
           <div className="categories" role="group" aria-label="按状态筛选">
             {categories.map(([key, label]) => (
-              <button key={key} type="button" aria-pressed={category === key}
+              <button key={key} type="button" data-category={key} aria-pressed={category === key}
                 onClick={() => update({ category: key })}>{label}</button>
             ))}
           </div>
@@ -93,6 +135,7 @@ export default function ProjectList({ onOpen, supportsSkills, filters, setFilter
             <label className="search-field">
               <Icon name="search" />
               <input type="search" aria-label="搜索项目" placeholder="搜索名称或需求" maxLength={255}
+                autoCapitalize="none" spellCheck={false}
                 value={query} onChange={event => update({ query: event.target.value })} />
             </label>
             <select aria-label="项目排序" value={sort} onChange={e => update({ sort: e.target.value as ProjectSort })}>
@@ -116,21 +159,27 @@ export default function ProjectList({ onOpen, supportsSkills, filters, setFilter
         项目列表读取失败，{error} {results && "当前显示上次加载的结果。"}
         <button className="button compact" onClick={refresh}>重试</button>
       </div>}
-      {(query.trim() || category !== "all") && <div className="project-matches">
+      {(term || category !== "all") && <div className="project-matches">
         <span role="status">{results && `匹配 ${results.matched} / ${results.total} 个项目`}</span>
-        <button type="button" className="button compact" onClick={() => update({ category: "all", query: "" })}>清空筛选</button>
+        {term && <label className="project-scope">
+          <input type="checkbox" checked={scope === "name"}
+            onChange={event => update({ scope: event.target.checked ? "name" : "all" })} />
+          仅搜名称
+        </label>}
+        <button type="button" className="button compact" onClick={() => reveal({ category: "all", query: "" })}>清空筛选</button>
       </div>}
       {!results && !error && <p className="empty" role="status">正在读取项目…</p>}
       {results && results.total > 0 && (
         <section className="project-list" data-layout={layout} aria-label="项目">
           {!results.matched && <p className="panel empty">没有匹配当前筛选条件的项目</p>}
-          {results.items.map(project => <ProjectCard key={project.id} project={project} onOpen={onOpen} />)}
+          {results.items.map(project => <ProjectCard key={project.id} project={project} onOpen={onOpen}
+            pattern={pattern} nameOnly={scope === "name"} />)}
         </section>
       )}
       {results && pages > 1 && <nav className="pagination" aria-label="项目分页">
-        <button className="button" disabled={results.page <= 1} onClick={() => changePage(results.page - 1)}>上一页</button>
+        <button className="button" disabled={results.page <= 1} onClick={() => reveal({ page: results.page - 1 })}>上一页</button>
         <span role="status">第 {results.page} / {pages} 页</span>
-        <button className="button" disabled={results.page >= pages} onClick={() => changePage(results.page + 1)}>下一页</button>
+        <button className="button" disabled={results.page >= pages} onClick={() => reveal({ page: results.page + 1 })}>下一页</button>
       </nav>}
     </div>
   );

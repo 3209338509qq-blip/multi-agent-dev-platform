@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 export const projectViews = [
   { id: "tasks", label: "任务协作", short: "任务", icon: "layers" },
@@ -8,21 +8,34 @@ export const projectViews = [
   { id: "files", label: "成果文件", short: "文件", icon: "folder" },
 ] as const;
 export type ProjectView = typeof projectViews[number]["id"];
-type Page = { type: "home" } | { type: "project"; id: string; view?: ProjectView };
+type Page = { type: "home" } | { type: "project"; id: string; view?: ProjectView; startSeq?: number | null };
 
 function parse(): Page {
-  const match = window.location.hash.match(/^#\/?projects\/([^/]+)(?:\/([^/]+))?$/);
+  const [path, search] = window.location.hash.split("?", 2);
+  const match = path.match(/^#\/?projects\/([^/]+)(?:\/([^/]+))?$/);
   if (!match) return { type: "home" };
-  return { type: "project", id: match[1], view: projectViews.find(v => v.id === match[2])?.id };
+  const view = projectViews.find(v => v.id === match[2])?.id;
+  const starts = new URLSearchParams(search).getAll("start");
+  const valid = starts.length === 1 && /^[1-9]\d{0,9}$/.test(starts[0]) && +starts[0] <= 2147483647;
+  // null denotes a malformed link. Never display all runs for an invalid scope.
+  const startSeq = view !== "runs" || !starts.length ? undefined : valid ? +starts[0] : null;
+  return { type: "project", id: match[1], view, startSeq };
 }
 
-function projectHash(id: string, view: ProjectView = "tasks") {
-  return "#/projects/" + id + (view === "tasks" ? "" : "/" + view);
+function projectHash(id: string, view: ProjectView = "tasks", startSeq?: number) {
+  const scope = view === "runs" && startSeq ? "?start=" + startSeq : "";
+  return "#/projects/" + id + (view === "tasks" ? "" : "/" + view) + scope;
 }
 
 export default function useHashRoute() {
   const [page, setPage] = useState<Page>(parse);
-  const [dirty, setDirty] = useState(false);
+  const [dirty, setDirtyState] = useState(false);
+  const unsaved = useRef(false);
+  const setDirty = useCallback((value: boolean) => {
+    // Creating or deleting can navigate in the same tick as clearing a draft.
+    unsaved.current = value;
+    setDirtyState(value);
+  }, []);
   useEffect(() => {
     if (!dirty) return;
     const unload = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = true; };
@@ -34,7 +47,10 @@ export default function useHashRoute() {
       const next = parse();
       // Switching views keeps the same editor and its pending writes mounted.
       const withinProject = page.type === "project" && next.type === "project" && page.id === next.id;
-      if (!withinProject && dirty && !window.confirm("离开项目将丢失未保存的文件草稿、项目信息或迭代需求，确定离开？")) {
+      if (page.type === "home" && next.type === "home") return;
+      const message = page.type === "home" ? "新建项目的草稿未能暂存，离开将丢失内容。确定离开？"
+        : "离开项目将丢失未保存的文件草稿、项目信息或迭代需求，确定离开？";
+      if (!withinProject && unsaved.current && !window.confirm(message)) {
         window.history.replaceState(null, "", event.oldURL);
         return;
       }
@@ -43,18 +59,18 @@ export default function useHashRoute() {
     };
     window.addEventListener("hashchange", handler);
     return () => window.removeEventListener("hashchange", handler);
-  }, [dirty, page]);
+  }, [setDirty, page]);
   const navigate = useCallback((p: Page) => {
     if (p.type === "home") window.location.hash = "/";
-    else window.location.hash = projectHash(p.id, p.view);
+    else window.location.hash = projectHash(p.id, p.view, p.startSeq ?? undefined);
   }, []);
-  const selectView = useCallback((view: ProjectView) => {
+  const selectView = useCallback((view: ProjectView, startSeq?: number) => {
     if (page.type !== "project") return;
     // Commit the URL and React state in the same click. The browser still emits
     // hashchange on Back/Forward, but pushState does not replay this selection.
-    const hash = projectHash(page.id, view);
+    const hash = projectHash(page.id, view, startSeq);
     if (hash !== window.location.hash) window.history.pushState(null, "", hash);
-    setPage({ ...page, view });
+    setPage({ ...page, view, startSeq });
   }, [page]);
   return { page, navigate, selectView, dirty, setDirty };
 }

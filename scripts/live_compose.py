@@ -18,7 +18,9 @@ from zipfile import ZipFile
 import httpx
 
 from check_compose import ROOT, UP, isolated_stack, wait_ready
-from live_delivery import DISCOUNT, INVENTORY, run_project, verify
+from live_delivery import BOOKING, DISCOUNT, INVENTORY, run_project, verify
+
+SCENARIOS = {"discount": DISCOUNT, "inventory": INVENTORY, "booking": BOOKING}
 
 sys.path.insert(0, str(ROOT / "backend"))
 MAX_CALLS = 12
@@ -225,7 +227,7 @@ async def develop(root, stack, upstream, scenario, repair_seconds=0, starting_sh
                 or evidence["budget_used"] <= 0):
             raise RuntimeError("Token accounting differs between run events and project metrics")
         evidence.update(model_calls=calls, reported_tokens=metrics["total_tokens"], compose=True,
-                        scenario="inventory" if scenario == INVENTORY else "discount")
+                        scenario=next(name for name, spec in SCENARIOS.items() if spec == scenario))
         if starting_sha:
             evidence["starting_archive_sha256"] = starting_sha
         (root / "evidence.json").write_text(json.dumps(evidence, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -243,8 +245,16 @@ async def save_diagnostics(client, root, calls):
             tasks = (await client.get(path + "/tasks")).raise_for_status().json()
             summary = [{"role": task["agent_role"], "status": task["status"], "error": task.get("error")}
                        for task in tasks]
-            (root / "failure.json").write_text(json.dumps(
-                {"model_calls": calls, "tasks": summary}, ensure_ascii=False, indent=2), encoding="utf-8")
+            report = {"model_calls": calls, "tasks": summary}
+            try:
+                attempts = (await client.get(path + "/runs", timeout=3)).raise_for_status().json()["items"]
+                report["failed_attempts"] = [
+                    {"role": run["agent_role"], "status": run["status"], "error": run.get("error")}
+                    for run in attempts if run["status"] in ("failed", "timeout")
+                ]
+            except (httpx.HTTPError, KeyError, ValueError, TypeError):
+                pass  # A missing history must not prevent saving the task summary or sources.
+            (root / "failure.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
             data = (await client.get(path + "/artifacts/download")).raise_for_status()
             if data.headers.get("content-type") == "application/zip":
                 (root / "unfinished.zip").write_bytes(data.content)
@@ -256,7 +266,7 @@ async def main():
     from app.agents.test_agent import TestAgent
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--scenario", choices=("discount", "inventory"), default="discount")
+    parser.add_argument("--scenario", choices=SCENARIOS, default="discount")
     parser.add_argument("--resume-backend", type=Path, help="Reuse backend source from a failed inventory run")
     parser.add_argument("--repair-seconds", type=int, default=os.getenv("MADP_SMOKE_REPAIR_SECONDS", "0"),
                         help="Wait once for a manual repair and restart after a failed project (0–300s)")
@@ -265,7 +275,9 @@ async def main():
         parser.error("--resume-backend requires --scenario inventory")
     if not 0 <= args.repair_seconds <= 300:
         parser.error("--repair-seconds must be between 0 and 300")
-    scenario = INVENTORY if args.scenario == "inventory" else DISCOUNT
+    if args.scenario == "booking" and args.repair_seconds:
+        parser.error("booking requires a single run without manual repair")
+    scenario = SCENARIOS[args.scenario]
     upstream = credentials()
     # Leave room for transport over compose exec before the backend retries.
     settings = SETTINGS + f"LLM_TIMEOUT_SECONDS={model_timeout() + 15}\n"
@@ -285,10 +297,13 @@ async def main():
     with isolated_stack(settings) as stack:
         compose, _, _ = stack
         compose(*UP, "--build")
-        await asyncio.wait_for(develop(root, stack, upstream, scenario, args.repair_seconds, starting_sha), 1800)
-    if scenario == INVENTORY:
-        subprocess.run([sys.executable, "scripts/verify_inventory.py", str(root)],
-                       cwd=ROOT, check=True, timeout=240)
+        timeout = max(1800, 6 * model_timeout()) if scenario == BOOKING else 1800
+        await asyncio.wait_for(develop(root, stack, upstream, scenario, args.repair_seconds, starting_sha), timeout)
+    if scenario in (INVENTORY, BOOKING):
+        # The verifier owns its Compose stack. Bound each operation there so
+        # timeouts unwind its context manager and still remove the containers.
+        subprocess.run([sys.executable, f"scripts/verify_{args.scenario}.py", str(root)],
+                       cwd=ROOT, check=True)
         return
     subprocess.run(["node", "frontend/scripts/check-live-delivery.mjs", str(root), "--exported"],
                    cwd=ROOT, check=True, timeout=120)

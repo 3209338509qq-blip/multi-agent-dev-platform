@@ -40,6 +40,10 @@ try {
     // Exercise the production UI, PostgreSQL filters and the fixture's actual files.
     await page.getByRole("button", { name: "运行历史", exact: true }).click();
     const history = page.getByRole("region", { name: "运行记录" });
+    const scope = history.getByRole("combobox", { name: "运行轮次" });
+    await scope.selectOption({ index: 1 });
+    await page.waitForURL(/\/runs\?start=\d+$/);
+    await history.getByRole("heading", { name: "Agent 执行记录 · 7 次" }).waitFor();
     const states = history.getByRole("group", { name: "按执行状态筛选" });
     await states.getByRole("button", { name: "失败", exact: true }).click();
     await history.getByRole("heading", { name: "Agent 执行记录 · 0 次" }).waitFor();

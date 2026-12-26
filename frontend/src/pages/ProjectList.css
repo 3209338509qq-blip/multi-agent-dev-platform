@@ -8,6 +8,16 @@
   font-size: 12px;
 }
 .project-draft > span { flex: 1 1 180px; }
+.project-matches > span { margin-right: auto; }
+.project-scope {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  cursor: pointer;
+  color: var(--fg-secondary);
+}
+.project-scope input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
 #project-requirement {
   field-sizing: content;
   min-width: 0;
@@ -42,7 +52,7 @@
   outline-color: #f1c56a;
 }
 .counters button + button { padding-left: clamp(18px, 2.3vw, 36px); border-left: 1px solid #ffffff30; }
-.counters button:enabled:hover span { color: #f1c56a; }
+.counters button:enabled:hover span, .counters [aria-pressed="true"] strong { color: #f1c56a; }
 .counters span { font-size: 13px; display: flex; align-items: center; gap: 7px; color: #e1e4f0; }
 .counters svg { color: #f1c56a; }
 .counters strong { font: 600 30px/1.1 var(--font-mono); letter-spacing: -.06em; }
@@ -56,7 +66,6 @@
 .directory-heading h1 { font-size: clamp(23px, 3vw, 28px); }
 .directory-heading .button { min-height: 42px; padding-inline: 18px; }
 .list-toolbar { scroll-margin-top: 78px; flex-wrap: wrap; }
-.list-toolbar:focus { outline: none; }
 .list-controls { gap: 10px; min-width: 0; }
 .categories, .layout-toggle { gap: 2px; }
 .categories button, .layout-toggle button {
@@ -99,7 +108,7 @@
   gap: 16px;
 }
 .project-list > .empty { grid-column: 1 / -1; }
-.project-row, .template-grid button {
+.project-card, .template-grid button {
   display: grid;
   align-items: center;
   min-width: 0;
@@ -110,18 +119,32 @@
   box-shadow: var(--shadow-glass);
   transition: box-shadow .18s, border-color .18s;
 }
-.project-row {
+.project-card {
   --state: var(--accent);
-  grid-template-columns: auto minmax(0, 1fr) auto auto;
-  grid-template-areas: "glyph title status status" "summary summary summary summary"
-    "progress progress progress progress" "time time time arrow";
-  gap: 14px 10px;
-  padding: 20px;
+  --inset: 20px;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: 1fr auto;
+  align-items: stretch;
 }
-.project-row[data-state="completed"] { --state: var(--good); }
-.project-row[data-state="failed"] { --state: var(--crit); }
-.project-row:is([data-state="planning"], [data-state="cancelled"]) { --state: var(--muted); }
-.project-row:hover, .template-grid button:hover { box-shadow: var(--shadow-hover); border-color: var(--accent-border); }
+.project-card[data-state="completed"] { --state: var(--good); }
+.project-card[data-state="failed"] { --state: var(--crit); }
+.project-card:is([data-state="planning"], [data-state="cancelled"]) { --state: var(--muted); }
+.project-card:hover, .template-grid button:hover { box-shadow: var(--shadow-hover); border-color: var(--accent-border); }
+.project-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas: "glyph title status" "summary summary summary" "progress progress progress";
+  align-items: center;
+  text-align: left;
+  min-width: 0;
+  gap: 14px 10px;
+  padding: var(--inset) var(--inset) 14px;
+  border: 0;
+  border-radius: inherit;
+  background: none;
+}
+.project-row:hover strong { color: var(--accent); }
+.project-row mark { color: var(--fg); background: color-mix(in srgb, #f1c56a 38%, var(--surface)); }
 .project-glyph {
   grid-area: glyph;
   display: grid;
@@ -140,8 +163,6 @@
   font-size: 16px;
 }
 .project-row .status-pill { grid-area: status; justify-self: end; }
-.project-row > svg { grid-area: arrow; color: var(--muted); justify-self: end; }
-.project-row:hover > svg { color: var(--accent); }
 .project-summary {
   grid-area: summary;
   color: var(--fg-secondary);
@@ -153,7 +174,31 @@
   overflow: hidden;
   overflow-wrap: anywhere;
 }
-.project-row time { grid-area: time; color: var(--muted); font-size: 12px; }
+.project-links {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+  margin-inline: var(--inset);
+  padding-block: 5px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+}
+.project-links > :first-child { margin-right: auto; }
+.project-links a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding-inline: 7px;
+  min-height: 34px;
+  border-radius: var(--radius-sm);
+  color: var(--fg-secondary);
+  text-decoration: none;
+  font-weight: 550;
+}
+.project-links a:is(:hover, :focus-visible) { color: var(--accent); background: var(--accent-soft); }
 .project-completion {
   grid-area: progress;
   display: flex;
@@ -186,27 +231,39 @@
   .search-field { flex: 1; }
 }
 .project-list[data-layout="list"] { grid-template-columns: minmax(0, 1fr); gap: 8px; }
-[data-layout="list"] .project-row {
-  grid-template-columns: auto minmax(0, 1fr) minmax(112px, 18%) 84px auto auto;
-  grid-template-areas: "glyph title progress status time arrow" "glyph summary progress status time arrow";
-  padding: 14px 18px;
+[data-layout="list"] .project-card {
+  grid-template-columns: minmax(0, 1fr) 274px;
+  grid-template-rows: auto;
   border-radius: var(--radius-md);
+}
+[data-layout="list"] .project-row {
+  grid-template-columns: auto minmax(0, 1fr) minmax(112px, 18%) 84px;
+  grid-template-areas: "glyph title progress status" "glyph summary progress status";
+  padding: 14px 18px;
   gap: 2px 14px;
 }
+[data-layout="list"] .project-links { border: 0; margin: 0 10px 0 0; }
 [data-layout="list"] .project-summary { min-height: 0; -webkit-line-clamp: 1; font-size: 13px; }
 [data-layout="list"] .project-row strong { font-size: 15px; }
 @media (max-width: 800px) {
   .project-overview { gap: 14px; }
   .overview { padding: 20px; background-size: 39% auto; }
   .counters button { width: 96px; }
-  .project-row { padding: 16px; }
+  .project-card { --inset: 16px; }
+  .project-links a { min-height: 40px; }
+  [data-layout="list"] .project-card { grid-template-columns: minmax(0, 1fr); }
   [data-layout="list"] .project-row {
     grid-template-columns: auto minmax(0, 1fr) auto;
     grid-template-areas: "glyph title status" "glyph progress progress";
     gap: 6px 10px;
     padding: 12px;
   }
-  [data-layout="list"] :is(.project-summary, time, .project-row > svg) { display: none; }
+  [data-layout="list"] .project-summary { display: none; }
+  [data-layout="list"] .project-row[data-matched-requirement="true"] {
+    grid-template-areas: "glyph title status" "glyph summary summary" "glyph progress progress";
+  }
+  [data-layout="list"] [data-matched-requirement="true"] .project-summary { display: -webkit-box; }
+  [data-layout="list"] .project-links { margin-inline: 12px; padding-block: 0 4px; }
 }
 @media (max-width: 680px) {
   .overview { border-radius: 19px; background-size: 145px auto; background-position: right -6px top; padding: 14px 16px; }
@@ -219,7 +276,8 @@
   .counters strong { font-size: 22px; }
   .directory-heading { margin-top: 2px; }
   .project-list { grid-template-columns: minmax(0, 1fr); gap: 12px; }
-  .project-row { gap: 12px 9px; border-radius: 18px; }
+  .project-card { border-radius: 18px; }
+  .project-row { gap: 12px 9px; }
   .project-summary { min-height: 0; }
   .list-toolbar { gap: 8px; scroll-margin-top: 8px; }
   .categories { width: 100%; justify-content: space-between; }

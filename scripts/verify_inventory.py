@@ -2,78 +2,12 @@
 import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
-from hashlib import sha256
 import json
-import os
 from pathlib import Path
-import re
-import shlex
 import subprocess
-from tempfile import TemporaryDirectory
 from threading import Barrier
-import time
-from uuid import uuid4
 
-import httpx
-
-from live_compose import ROOT, export_sources
-
-
-@contextmanager
-def deployment(root):
-    # Re-extract the delivered snapshot into a fresh directory on every replay.
-    with TemporaryDirectory(prefix="inventory-", dir=root) as directory:
-        work = Path(directory)
-        export_sources(root, work)
-        index = (work / "src/frontend/index.html").read_bytes()
-        if not index or not (work / "src/backend/app.py").is_file():
-            raise ValueError("The delivered frontend or backend is missing")
-        (work / "state").mkdir()
-        # Colima may share dist/live but not the repository's docker directory.
-        (work / "nginx.conf").write_bytes((ROOT / "docker/inventory.nginx.conf").read_bytes())
-        empty = work / "empty.env"
-        empty.touch()
-        env = dict(os.environ, INVENTORY_ROOT=str(work), INVENTORY_USER=f"{os.getuid()}:{os.getgid()}")
-        command = [*shlex.split(os.getenv("COMPOSE", "docker compose")), "--env-file", str(empty),
-                   "-p", "madp-inventory-" + uuid4().hex[:12], "-f", "docker/inventory.compose.yml"]
-
-        def compose(*args):
-            return subprocess.run([*command, *args], cwd=ROOT, env=env, check=True, text=True,
-                                  stdout=subprocess.PIPE if args[0] in ("port", "ps") else None).stdout
-
-        up = ("up", "-d", "--wait", "--wait-timeout", "60", "--no-build")
-        try:
-            compose(*up)
-            address = compose("port", "web", "8080").strip()
-            if not re.fullmatch(r"127\.0\.0\.1:[0-9]+", address):
-                raise RuntimeError("Expected loopback-only inventory website")
-            with httpx.Client(base_url="http://" + address, trust_env=False, timeout=10) as client:
-                wait_ready(client, index)
-
-                def recreate():
-                    previous = compose("ps", "-q", "api").strip()
-                    compose(*up, "--force-recreate", "--no-deps", "api")
-                    current = compose("ps", "-q", "api").strip()
-                    if not previous or not current or previous == current:
-                        raise RuntimeError("Inventory API was not recreated")
-                    wait_ready(client, index)
-
-                yield client, recreate
-        finally:
-            compose("down", "--volumes")
-
-
-def wait_ready(client, index):
-    deadline = time.monotonic() + 20
-    while time.monotonic() < deadline:
-        try:
-            if client.get("/").content == index and client.get("/api/items").is_success:
-                return
-        except httpx.TransportError:
-            pass
-        time.sleep(0.5)
-    raise RuntimeError("The published inventory page or API did not match the delivery")
+from delivery_stack import ROOT, deployment, read_delivery
 
 
 def withdraw_together(client, path, delta, count):
@@ -192,23 +126,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
     root = parser.parse_args().root.resolve(strict=True)
-    receipt = root / "evidence.json"
-    evidence = json.loads(receipt.read_text(encoding="utf-8"))
-    if evidence.get("scenario") != "inventory":
-        raise SystemExit("Expected an inventory delivery directory")
-    digest = sha256((root / "delivery.zip").read_bytes()).hexdigest()
-    if evidence.get("delivery_sha256") != digest:
-        raise SystemExit("ZIP checksum differs from the verified delivery")
-    with deployment(root) as (client, recreate):
+    evidence, data = read_delivery(root, "inventory")
+    with deployment(root, "inventory", data) as (client, recreate):
         checks = check_inventory(client, recreate)
         print("Passed", len(checks), "independent inventory checks", flush=True)
         subprocess.run(["node", "frontend/scripts/check-inventory.mjs", str(root), str(client.base_url)],
                        cwd=ROOT, check=True, timeout=90)
         contention = check_contention(client)
         print("Verified concurrent withdrawals:", contention, flush=True)
-    evidence.update(delivery_sha256=digest, independent_tests=len(checks), inventory_checks=checks,
+    evidence.update(independent_tests=len(checks), inventory_checks=checks,
                     browser_verified=True, concurrent_withdrawals=contention)
-    receipt.write_text(json.dumps(evidence, ensure_ascii=False, indent=2), encoding="utf-8")
+    (root / "evidence.json").write_text(json.dumps(evidence, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 if __name__ == "__main__":

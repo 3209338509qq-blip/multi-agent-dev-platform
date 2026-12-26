@@ -197,12 +197,20 @@ async def test_failure_preserves_task_summary_separately_from_delivery(live, tmp
             return httpx.Response(200, json=[{
                 "agent_role": "test", "status": "failed", "error": "failed", "input_data": "private",
             }])
+        if request.url.path == "/api/projects/p/runs":
+            return httpx.Response(status, json={"items": [
+                {"agent_role": "pm", "status": "success"},
+                {"agent_role": "test", "status": "timeout", "error": "deadline", "prompt": "private"},
+            ]})
         assert request.url.path == "/api/projects/p/artifacts/download"
         return httpx.Response(status, content=b"example", headers={"content-type": "application/zip"})
 
     async with httpx.AsyncClient(base_url="http://local", transport=httpx.MockTransport(response)) as client:
         await live.save_diagnostics(client, tmp_path, [502, 200])
-    assert json.loads((tmp_path / "failure.json").read_text()) == {
+    report = json.loads((tmp_path / "failure.json").read_text())
+    if status == 200:
+        assert report.pop("failed_attempts") == [{"role": "test", "status": "timeout", "error": "deadline"}]
+    assert report == {
         "model_calls": [502, 200], "tasks": [{"role": "test", "status": "failed", "error": "failed"}],
     }
     assert (tmp_path / "unfinished.zip").exists() == (status == 200)

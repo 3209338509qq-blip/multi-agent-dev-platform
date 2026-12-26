@@ -59,8 +59,8 @@ function Requirement({ text }: { text: string }) {
   );
 }
 
-export default function ProjectDetail({ projectId, view, onView, onBack, dirty, onDirtyChange }: {
-  projectId: string; view: ProjectView; onView: (view: ProjectView) => void;
+export default function ProjectDetail({ projectId, view, startSeq, onView, onBack, dirty, onDirtyChange }: {
+  projectId: string; view: ProjectView; startSeq?: number | null; onView: (view: ProjectView, startSeq?: number) => void;
   onBack: () => void; dirty: boolean; onDirtyChange: (dirty: boolean) => void;
 }) {
   const { project, setProject, metrics, connection, events, loadError, load, isCurrent } = useProjectSync(projectId);
@@ -384,9 +384,16 @@ export default function ProjectDetail({ projectId, view, onView, onBack, dirty, 
       {metrics && metrics.total_runs > 0 && <ProjectMetricsBar metrics={metrics} />}
 
       <ProjectNavigation view={view} onView={onView} inspection={inspection} filesDirty={filesDirty}>
-        {view === "runs" && <RunHistory key={inspection} projectId={projectId} tasks={tasks}
-          initialTask={selected?.id ?? ""} revision={events.length} />}
+        {view === "runs" && startSeq === null && <section className="panel history" aria-label="运行记录">
+          <div role="alert" className="error-note">运行链接的轮次参数无效。
+            <button type="button" className="button compact" onClick={onShowRuns}>清除筛选</button>
+          </div>
+        </section>}
+        {view === "runs" && startSeq !== null && <RunHistory key={inspection} projectId={projectId} tasks={tasks}
+          initialTask={startSeq ? "" : selected?.id ?? ""} events={events}
+          startSeq={startSeq} onScope={seq => onView("runs", seq)} />}
         {view === "deliveries" && <DeliveryHistory events={events} project={project}
+          onInspect={seq => onView("runs", seq)}
           workspaceRevision={saved + restored} onRestore={() => setRestored(n => n + 1)} />}
         {view === "quality" && <QualityPanel tasks={tasks} projectId={projectId} />}
         <ProjectTasks visible={view === "tasks"} tasks={tasks} metrics={metrics} connection={connection}
