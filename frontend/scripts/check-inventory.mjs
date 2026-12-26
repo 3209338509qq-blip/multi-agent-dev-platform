@@ -128,10 +128,15 @@ try {
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "Mobile page overflows");
   await page.screenshot({ path: join(root, "mobile.png"), fullPage: true });
   await move(-8); // Insufficient stock must not change either balance or ledger.
-  const [response] = await Promise.all([
-    page.waitForResponse(r => new URL(r.url()).pathname === "/api/items" && r.request().method() === "GET"),
+  // A rejected withdrawal can start a background GET before reload. Its body
+  // belongs to the old document and Chromium discards it on navigation.
+  const [request] = await Promise.all([
+    page.waitForEvent("framenavigated", frame => frame === page.mainFrame()).then(() =>
+      page.waitForRequest(r => new URL(r.url()).pathname === "/api/items" && r.method() === "GET")),
     page.reload(),
   ]);
+  const response = await request.response();
+  assert.ok(response, "Inventory request after reload did not receive a response");
   assert.equal(response.status(), 200);
   assert.equal((await response.json()).find(row => row.sku === sku)?.stock, 7);
   await waitForItem(true);

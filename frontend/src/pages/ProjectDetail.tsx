@@ -3,6 +3,9 @@ import DeliveryHistory from "./DeliveryHistory";
 import RunHistory from "./RunHistory";
 import QualityPanel from "./QualityPanel";
 import ProjectArtifacts from "./ProjectArtifacts";
+import ProjectNavigation from "./ProjectNavigation";
+import ProjectActivity from "./ProjectActivity";
+import type { ProjectView } from "../useHashRoute";
 import ProjectTasks, { ProjectMetricsBar } from "./ProjectTasks";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import useProjectSync from "./useProjectSync";
@@ -56,8 +59,9 @@ function Requirement({ text }: { text: string }) {
   );
 }
 
-export default function ProjectDetail({ projectId, onBack, dirty, onDirtyChange }: {
-  projectId: string; onBack: () => void; dirty: boolean; onDirtyChange: (dirty: boolean) => void;
+export default function ProjectDetail({ projectId, view, onView, onBack, dirty, onDirtyChange }: {
+  projectId: string; view: ProjectView; onView: (view: ProjectView) => void;
+  onBack: () => void; dirty: boolean; onDirtyChange: (dirty: boolean) => void;
 }) {
   const { project, setProject, metrics, connection, events, loadError, load, isCurrent } = useProjectSync(projectId);
   const [pendingAction, setPendingAction] = useState<ProjectAction | null>(null);
@@ -91,9 +95,9 @@ export default function ProjectDetail({ projectId, onBack, dirty, onDirtyChange 
 
   const [saved, setSaved] = useState(0);
   const [restored, setRestored] = useState(0);
-  const [view, setView] = useState("任务协作");
   const [selectedId, setSelectedId] = useState("");
-  const onShowRuns = useCallback(() => setView("运行历史"), []);
+  const [inspection, setInspection] = useState(0);
+  const onShowRuns = useCallback(() => onView("runs"), [onView]);
   const { usage, activeSkills, failure } = useMemo(() => summarizeRun(events), [events]);
 
   async function runAction(action: Exclude<ProjectAction, "delete">, request: () => Promise<unknown>) {
@@ -227,7 +231,7 @@ export default function ProjectDetail({ projectId, onBack, dirty, onDirtyChange 
       <section className="project-heading">
         <div>
           <p className="eyebrow">研发工作台 / 项目详情</p>
-          <h1>{project.name}</h1>
+          <h1 id="project-title" tabIndex={-1}>{project.name}</h1>
           {project.requirement && <Requirement text={project.requirement} />}
           {typeof origin?.project_id === "string" && typeof origin.commit === "string" && <p className="repo-link-row">
             <a className="repo-link-pill" href={"#/projects/" + encodeURIComponent(origin.project_id)}>
@@ -284,8 +288,14 @@ export default function ProjectDetail({ projectId, onBack, dirty, onDirtyChange 
         </div>
       </section>
 
-      {project.status === "failed" && typeof failure === "string" &&
-        <p role="alert" className="error-note">运行中断 · {failure}</p>}
+      {(isActive || project.status === "failed") && <ProjectActivity tasks={tasks}
+        failed={project.status === "failed"} reason={failure}
+        onInspect={id => {
+          setSelectedId(id);
+          setInspection(n => n + 1);
+          onShowRuns();
+        }}
+        onQuality={() => { setInspection(n => n + 1); onView("quality"); }} />}
       {error && <p role="alert" className="error-note">{error}</p>}
       {notice && <p role="status" className="success-note">{notice}</p>}
       {loadError && <div role="alert" className="error-note">
@@ -373,23 +383,19 @@ export default function ProjectDetail({ projectId, onBack, dirty, onDirtyChange 
 
       {metrics && metrics.total_runs > 0 && <ProjectMetricsBar metrics={metrics} />}
 
-      <nav className="filter-tabs work-views" aria-label="项目视图">
-        {["任务协作", "运行历史", "测试与审查", "交付记录"].map(name => (
-          <button key={name} className="filter-tab" aria-pressed={view === name}
-            onClick={() => setView(name)}>{name}</button>
-        ))}
-      </nav>
-      {view === "运行历史" && <RunHistory projectId={projectId} tasks={tasks}
-        initialTask={selected?.id ?? ""} revision={events.length} />}
-      {view === "交付记录" && <DeliveryHistory events={events} project={project}
-        workspaceRevision={saved + restored} onRestore={() => setRestored(n => n + 1)} />}
-      {view === "测试与审查" && <QualityPanel tasks={tasks} projectId={projectId} />}
-      <ProjectTasks visible={view === "任务协作"} tasks={tasks} metrics={metrics} connection={connection}
-        events={events} activeSkills={activeSkills} selectedId={selectedId} setSelectedId={setSelectedId}
-        onShowRuns={onShowRuns} />
+      <ProjectNavigation view={view} onView={onView} inspection={inspection} filesDirty={filesDirty}>
+        {view === "runs" && <RunHistory key={inspection} projectId={projectId} tasks={tasks}
+          initialTask={selected?.id ?? ""} revision={events.length} />}
+        {view === "deliveries" && <DeliveryHistory events={events} project={project}
+          workspaceRevision={saved + restored} onRestore={() => setRestored(n => n + 1)} />}
+        {view === "quality" && <QualityPanel tasks={tasks} projectId={projectId} />}
+        <ProjectTasks visible={view === "tasks"} tasks={tasks} metrics={metrics} connection={connection}
+          events={events} activeSkills={activeSkills} selectedId={selectedId} setSelectedId={setSelectedId}
+          onShowRuns={onShowRuns} />
 
-      <ProjectArtifacts key={projectId} projectId={projectId} projectStatus={project.status}
-        restored={restored} onDirtyChange={setFilesDirty} onSave={() => setSaved(n => n + 1)} />
+        <ProjectArtifacts key={projectId} projectId={projectId} projectStatus={project.status}
+          restored={restored} onDirtyChange={setFilesDirty} onSave={() => setSaved(n => n + 1)} />
+      </ProjectNavigation>
     </div>
   );
 }

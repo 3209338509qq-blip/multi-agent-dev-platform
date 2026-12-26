@@ -21,6 +21,7 @@ DEBUG_SYSTEM_PROMPT = """你是一个资深调试工程师（Debug Agent）。�
 输出格式要求（严格 JSON，不要输出其他内容）：
 {
   "root_cause": "根因分析",
+  "test_conflict": false,
   "fixes": [
     {"path": "相对于 src/backend 的文件路径", "content": "修复后的完整文件内容"}
   ],
@@ -28,6 +29,8 @@ DEBUG_SYSTEM_PROMPT = """你是一个资深调试工程师（Debug Agent）。�
 }
 
 注意：
+- 先对照原始需求核算测试预期。如果测试本身与需求冲突，将 test_conflict 设为 true、fixes 设为空数组，说明冲突依据并停止改码
+- 不得为通过特定断言而截断结果、过滤有效记录、硬编码样例或更改接口约定
 - 分析测试错误和 stack trace
 - 只输出相对于 src/backend 的安全相对路径（如 app/main.py、requirements.txt），禁止修改测试、测试配置或跳过断言
 - 输出修复后的完整文件内容（不是 diff）
@@ -93,9 +96,17 @@ class DebugAgent(BaseAgent):
                 )),
             ]
 
-            schema = {"type": "object", "required": ["root_cause", "fixes"]}
+            schema = {"type": "object", "required": ["root_cause", "fixes"],
+                      "properties": {"test_conflict": {"type": "boolean"}}}
             result = await self._llm.generate_json(messages, schema=schema, max_tokens=16000)
 
+            # A conflict must veto even an otherwise valid patch. Older providers
+            # that omit this optional field keep the existing repair contract.
+            conflict = result.get("test_conflict", False)
+            if conflict is not False:
+                reason = ("测试预期与原始需求可能存在冲突，请核对测试诊断。"
+                          if conflict is True else "模型返回的测试冲突标记无效。")
+                return AgentResult(status=TaskStatus.FAILED, error=reason + "未修改源码。", retryable=False)
             _validate_fixes(result.get("fixes"), source_files)
             fixes_applied = write_generated_files(ctx, result.get("fixes"), subdir="backend", sources=source_files)
             for rel_path in fixes_applied:

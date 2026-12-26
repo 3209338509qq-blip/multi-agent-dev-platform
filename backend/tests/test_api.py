@@ -199,3 +199,40 @@ async def test_workspace_search_summaries_and_paging():
 async def test_workspace_rejects_invalid_search(body):
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         assert (await client.post("/api/projects/search", json=body)).status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_run_status_filter_applies_before_count_and_pagination():
+    async with db_mod.async_session_factory() as db:
+        for project_id, task_ids in [("p1", ["a", "b"]), ("p2", ["c"])]:
+            db.add(Project(id=project_id, name=project_id, workspace_path=project_id))
+            for task_id in task_ids:
+                db.add(Task(id=task_id, project_id=project_id, agent_role=AgentRole.PM, title=task_id))
+        await db.flush()
+        for day, (task_id, status) in enumerate([
+            ("a", RunStatus.FAILED), ("a", RunStatus.TIMEOUT), ("b", RunStatus.FAILED),
+            ("a", RunStatus.SUCCESS), ("a", RunStatus.FAILED), ("c", RunStatus.FAILED),
+            ("a", RunStatus.CANCELLED), ("a", RunStatus.RUNNING),
+        ], start=1):
+            db.add(AgentRun(
+                id=str(day), task_id=task_id, project_id="p2" if task_id == "c" else "p1",
+                agent_role=AgentRole.PM, status=status, started_at=datetime(2026, 1, day, tzinfo=timezone.utc),
+            ))
+        await db.commit()
+
+    url = "/api/projects/p1/runs"
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        for status, expected in [
+            ("failed", ["5", "3", "1"]), ("timeout", ["2"]), ("success", ["4"]),
+            ("cancelled", ["7"]), ("running", ["8"]),
+        ]:
+            page = (await client.get(url, params={"status": status})).raise_for_status().json()
+            assert page["total"] == len(expected)
+            assert [run["id"] for run in page["items"]] == expected
+        params = {"status": "failed", "task_id": "a", "limit": 1, "offset": 1}
+        page = (await client.get(url, params=params)).raise_for_status().json()
+        assert page["total"] == 2
+        assert [run["id"] for run in page["items"]] == ["1"]
+        assert (await client.get(url, params={**params, "offset": 2})).json() == {"total": 2, "items": []}
+        assert (await client.get(url, params={"status": "timeout", "task_id": "b"})).json() == {"total": 0, "items": []}
+        assert (await client.get(url, params={"status": "pending"})).status_code == 422

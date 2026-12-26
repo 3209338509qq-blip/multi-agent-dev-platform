@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
 
-const [origin, id, name] = process.argv.slice(2);
+const [origin, id, name, scenario] = process.argv.slice(2);
 const browser = await chromium.launch();
 try {
   const page = await browser.newPage();
@@ -10,7 +10,9 @@ try {
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
   await page.goto(origin);
-  await page.getByRole("searchbox", { name: "搜索项目" }).fill("一个数字的两倍");
+  // Both real-model scenarios and the deterministic fixture use this check.
+  const search = page.getByRole("searchbox", { name: "搜索项目" });
+  await search.fill(name);
   await page.getByText("匹配 1 / 1 个项目").waitFor();
   const card = page.locator(".project-row", { hasText: name });
   assert.match(await card.innerText(), /7\/7 任务/);
@@ -34,6 +36,24 @@ try {
     };
   }), id);
   assert.ok(events.includes("project_started"));
+  if (scenario === "double") {
+    // Exercise the production UI, PostgreSQL filters and the fixture's actual files.
+    await page.getByRole("button", { name: "运行历史", exact: true }).click();
+    const history = page.getByRole("region", { name: "运行记录" });
+    const states = history.getByRole("group", { name: "按执行状态筛选" });
+    await states.getByRole("button", { name: "失败", exact: true }).click();
+    await history.getByRole("heading", { name: "Agent 执行记录 · 0 次" }).waitFor();
+    await states.getByRole("button", { name: "成功", exact: true }).click();
+    await history.getByRole("heading", { name: "Agent 执行记录 · 7 次" }).waitFor();
+    await page.getByRole("button", { name: "成果文件", exact: true }).click();
+    await page.waitForURL(origin + "/#/projects/" + id + "/files");
+    await page.reload();
+    const files = page.getByRole("region", { name: "成果文件" });
+    await files.getByRole("button", { name: "src/backend/calc.py", exact: true }).click();
+    await files.getByRole("searchbox", { name: "查找文件内容" }).fill("DOUBLE(N)");
+    await files.locator("mark", { hasText: "double(n)" }).waitFor();
+    console.log("Production run filters, file deep link and source search passed");
+  }
   await page.getByRole("button", { name: /模型就绪/ }).click();
   await page.getByText(/指向容器自身/).waitFor();
   assert.equal(await page.locator("#cfg-sandbox option[value=docker]").isDisabled(), true);

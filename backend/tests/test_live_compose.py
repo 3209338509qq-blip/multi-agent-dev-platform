@@ -158,6 +158,36 @@ def test_recover_only_failed_inventory_backend(live, monkeypatch, tmp_path):
                                      "backend:" + project["workspace_path"] + "/src/")
 
 
+async def test_development_timeout_collects_diagnostics_before_stack_teardown(live, monkeypatch, tmp_path):
+    entered = asyncio.Event()
+    save = AsyncMock()
+    monkeypatch.setattr(live, "save_diagnostics", save)
+    client = object()
+
+    async def waiting_for_model():
+        async with live.preserve_failure(client, tmp_path, [200, 0]):
+            entered.set()
+            await asyncio.Future()
+
+    task = asyncio.create_task(waiting_for_model())
+    await entered.wait()
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(task, timeout=0)
+    save.assert_awaited_once_with(client, tmp_path, [200, 0])
+
+
+async def test_diagnostic_failure_preserves_original_exception(live, monkeypatch, tmp_path):
+    save = AsyncMock(side_effect=TimeoutError())
+    monkeypatch.setattr(live, "save_diagnostics", save)
+    async with live.preserve_failure(None, tmp_path, []):
+        pass
+    save.assert_not_awaited()
+    with pytest.raises(RuntimeError, match="generation stopped"):
+        async with live.preserve_failure(None, tmp_path, []):
+            raise RuntimeError("generation stopped")
+    save.assert_awaited_once()
+
+
 @pytest.mark.parametrize("status", [200, 404])
 async def test_failure_preserves_task_summary_separately_from_delivery(live, tmp_path, status):
     def response(request):

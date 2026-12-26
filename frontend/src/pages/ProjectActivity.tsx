@@ -1,0 +1,55 @@
+import { useEffect, useState } from "react";
+import Icon from "../components/Icon";
+import { ROLES } from "../components/taskGraph";
+import type { Task } from "../api";
+import "./ProjectActivity.css";
+
+function Elapsed({ start }: { start: string }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const elapsed = Math.floor((now - Date.parse(start)) / 1000);
+  if (!Number.isFinite(elapsed) || elapsed < 0) return null;
+  return <span className="mono">{Math.floor(elapsed / 60)}:{String(elapsed % 60).padStart(2, "0")}</span>;
+}
+
+type Props = {
+  tasks: Task[];
+  failed: boolean;
+  reason: unknown;
+  onInspect: (id: string) => void;
+  onQuality: () => void;
+};
+
+export default function ProjectActivity({ tasks, failed, reason, onInspect, onQuality }: Props) {
+  const relevant = tasks.filter(t => failed ? t.status === "failed" : ["running", "retrying"].includes(t.status));
+  const blocked = tasks.filter(t => t.status === "blocked").length;
+  const error = (typeof reason === "string" && reason.trim()) || relevant.find(t => t.error)?.error;
+  if (!failed && !relevant.length) return null;
+
+  return (
+    <section className="project-activity" data-failed={failed} aria-label={failed ? "失败诊断" : "当前执行"}>
+      <div className="activity-summary">
+        <Icon name={failed ? "warning" : "running"} size={20} />
+        <strong>{failed ? "运行中断" : "正在执行"}</strong>
+        {failed && blocked > 0 && <span>{blocked} 项后续任务受阻</span>}
+        {failed && relevant.some(t => ["test", "review"].includes(t.agent_role)) &&
+          <button type="button" className="activity-quality" onClick={onQuality}>查看质量报告 <Icon name="arrow" size={15} /></button>}
+      </div>
+      {failed && error && <p role="alert">{error}</p>}
+      {relevant.length > 0 && <div className="activity-tasks">
+        {relevant.map(task => {
+          const name = ROLES[task.agent_role]?.name ?? task.agent_role;
+          return <button type="button" key={task.id} onClick={() => onInspect(task.id)}
+            aria-label={`查看${name}执行记录 · ${task.title}`} title={task.title}>
+            {name}{task.status === "retrying" ? " · 重试中" : ""}
+            {task.status === "running" && task.started_at && <Elapsed start={task.started_at} />}
+            <Icon name="arrow" size={14} />
+          </button>;
+        })}
+      </div>}
+    </section>
+  );
+}

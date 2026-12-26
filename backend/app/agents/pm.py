@@ -88,12 +88,15 @@ class PMAgent(BaseAgent):
     async def run(self, ctx: AgentContext) -> AgentResult:
         try:
             requirement = (ctx.input_data or {}).get("requirement", ctx.description)
-            fields = (ctx.input_data or {}).get("retry_fields") or []
-            corrections = [field for field in PLAN_SCHEMA["required"] if field in fields]
+            fields = (ctx.input_data or {}).get("retry_fields")
+            corrections = [field for field in PLAN_SCHEMA["required"] if isinstance(fields, list) and field in fields]
             request = f"请分析以下软件需求：\n\n{requirement}"
             if corrections:
                 request += ("\n\n上次输出缺少或未正确填写以下字段：" + "、".join(corrections)
                             + "。请核对字段名、类型和非空内容，重新输出完整 JSON。")
+            elif fields == []:
+                request += ("\n\n上次输出未能解析为项目计划。请只返回一个完整的 JSON 对象，不加说明或代码围栏。"
+                            "使用英文双引号，正确转义字符串内的引号、换行和反斜杠，检查逗号与括号是否完整。")
             messages = [self.system_message(ctx, PM_SYSTEM_PROMPT), ChatMessage(role="user", content=request)]
             result = await self._llm.generate_json(messages, schema=PLAN_SCHEMA, max_tokens=8000)
 
@@ -107,7 +110,9 @@ class PMAgent(BaseAgent):
         except SchemaValidationError as exc:
             return AgentResult(
                 status=TaskStatus.FAILED, error=str(exc),
-                output_data={"retry_fields": list(exc.fields)} if exc.fields else None,
+                # An empty list identifies a format error with no field-level diagnostics.
+                # Pass only schema keys to the existing retry, never the rejected response.
+                output_data={"retry_fields": list(exc.fields)},
             )
         except Exception as e:
             logger.exception("PM Agent failed")
