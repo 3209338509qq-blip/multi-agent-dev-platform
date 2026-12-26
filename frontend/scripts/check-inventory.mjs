@@ -128,11 +128,14 @@ try {
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "Mobile page overflows");
   await page.screenshot({ path: join(root, "mobile.png"), fullPage: true });
   await move(-8); // Insufficient stock must not change either balance or ledger.
-  // A rejected withdrawal can start a background GET before reload. Its body
-  // belongs to the old document and Chromium discards it on navigation.
+  // Observe requests before reload. Waiting for framenavigated first can miss
+  // a fast inline fetch, while matching only responses can pick up a stale GET.
+  let reloading = false;
   const [request] = await Promise.all([
-    page.waitForEvent("framenavigated", frame => frame === page.mainFrame()).then(() =>
-      page.waitForRequest(r => new URL(r.url()).pathname === "/api/items" && r.method() === "GET")),
+    page.waitForRequest(r => {
+      if (r.isNavigationRequest() && r.frame() === page.mainFrame()) reloading = true;
+      return reloading && r.method() === "GET" && new URL(r.url()).pathname === "/api/items";
+    }),
     page.reload(),
   ]);
   const response = await request.response();
