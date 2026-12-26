@@ -173,6 +173,64 @@ test("integrated demo with FastAPI, SQLite, Vite and Chromium", { timeout: 90000
     }), 201);
   }
 
+  await t.test("workspace templates, responsive views and paginated searches use real projects", async s => {
+    const page = await openPage();
+    s.after(() => page.context().close());
+    page.setDefaultTimeout(6000);
+    const button = name => page.getByRole("button", { name, exact: typeof name === "string" });
+    const rows = page.locator(".project-row");
+    await page.goto(base);
+    await button(/个人词汇练习/).click();
+    assert.equal(await page.locator("#project-name").inputValue(), "每日词汇复习助手");
+    page.once("dialog", d => d.accept());
+    await button("清除草稿").click();
+    await button("收起表单").click();
+    for (let i = 0; i < 13; i++) {
+      const title = i === 0 ? "A".repeat(255) : "排期 " + String(i).padStart(2, "0");
+      await createProject(page, title, "日程".repeat(180) + "仓库%_" + i);
+    }
+    await page.reload();
+    await page.getByText("第 1 / 2 页").waitFor();
+    assert.equal(await rows.count(), 12);
+    assert.match(await rows.first().innerText(), /排期 12/);
+    await page.getByLabel("项目排序").selectOption("name");
+    await rows.first().getByText("A".repeat(255)).waitFor();
+    await button("待启动").click();
+    await page.getByText("匹配 13 / 13 个项目").waitFor();
+    for (const width of [320, 360, 390, 768, 1024, 1280, 1440]) {
+      await page.setViewportSize({ width, height: 844 });
+      await page.emulateMedia({ colorScheme: width === 768 ? "dark" : "light", reducedMotion: "reduce" });
+      for (const name of ["卡片视图", "列表视图"]) {
+        await button(name).click();
+        assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), name + width);
+        assert(await rows.first().evaluate(el => el.scrollWidth <= el.clientWidth), name + width);
+      }
+    }
+    await button("下一页").click();
+    await page.getByText("第 2 / 2 页").waitFor();
+    assert.equal(await rows.count(), 1);
+    await rows.first().click();
+    await page.getByRole("heading", { name: "排期 12" }).waitFor();
+    const brief = page.locator("#project-brief");
+    assert(await brief.evaluate(el => el.scrollHeight > el.clientHeight));
+    await button("展开完整需求").click();
+    assert(await brief.evaluate(el => el.scrollHeight === el.clientHeight));
+    await button("收起需求").click();
+    await button(/返回列表/).click();
+    await page.getByText("第 2 / 2 页").waitFor();
+    assert.equal(await button("列表视图").getAttribute("aria-pressed"), "true");
+    assert.equal(await button("待启动").getAttribute("aria-pressed"), "true");
+    await page.getByRole("searchbox", { name: "搜索项目" }).fill("仓库%_11");
+    await page.getByText("匹配 1 / 13 个项目").waitFor();
+    assert.match(await rows.innerText(), /排期 11/);
+    await button(/查看失败/).click();
+    await page.getByText("匹配 0 / 13 个项目").waitFor();
+    await button("清空筛选").click();
+    await page.getByText("第 1 / 2 页").waitFor();
+    await page.reload();
+    await page.locator('.project-list[data-layout="list"]').waitFor();
+  });
+
   await t.test("concurrent project edits merge selected fields without losing the latest plan", async s => {
     const page = await openPage();
     s.after(() => page.context().close());
@@ -523,6 +581,13 @@ test("integrated demo with FastAPI, SQLite, Vite and Chromium", { timeout: 90000
     await page.goto(projectURL(base, id));
     await page.getByRole("button", { name: "运行 Agent" }).click();
     await page.getByText("project_failed", { exact: true }).waitFor();
+    const errorsOnly = page.getByRole("button", { name: "只看失败与阻塞" });
+    await errorsOnly.click();
+    const visibleTypes = await page.getByRole("log").locator(".event-row small").allTextContents();
+    assert(visibleTypes.includes("project_failed"));
+    assert(visibleTypes.every(type => type.endsWith("_failed") || type === "task_blocked"));
+    await errorsOnly.click();
+    await page.getByRole("log").getByText("project_started", { exact: true }).waitFor();
     await page.getByText("查看测试诊断", { exact: true }).click();
     await page.locator(".task-diagnostic pre").getByText(/fixture assertion failed/).waitFor();
     await page.getByRole("button", { name: "测试与审查" }).click();

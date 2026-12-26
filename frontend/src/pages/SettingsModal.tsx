@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useModalDialog } from "../components/useModalDialog";
 import {
   getSystemConfig, updateSystemConfig, testLLMConnection,
   type LLMTestResult,
@@ -65,11 +66,7 @@ export default function SettingsModal({ onClose, onSaved }: {
     return () => { active = false; };
   }, [attempt]);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && !saving) onClose(); };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, saving]);
+  const dialog = useModalDialog(() => { if (!saving) onClose(); });
 
   function clearFeedback() {
     setSavedMsg("");
@@ -140,7 +137,7 @@ export default function SettingsModal({ onClose, onSaved }: {
 
   return (
     <div className="modal-backdrop" role="presentation" onClick={e => { if (e.target === e.currentTarget && !saving) onClose(); }}>
-      <div className="panel modal-card" role="dialog" aria-modal="true" aria-label="模型与运行设置">
+      <div ref={dialog} tabIndex={-1} className="panel modal-card" role="dialog" aria-modal="true" aria-label="模型与运行设置">
         <div className="section-head">
           <h2>模型与运行设置</h2>
           <button type="button" disabled={saving} onClick={onClose} className="button compact ghost" aria-label="关闭设置">✕</button>

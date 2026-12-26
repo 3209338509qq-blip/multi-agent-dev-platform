@@ -178,6 +178,23 @@ test("v1.7.0: edit custom skill and inspect layered parallel DAG relations", { t
   await page.getByText("7/7 已完成", { exact: true }).waitFor();
 
   const dag = page.locator(".dag-flow");
+  const order = await page.locator(".task-list .role-mark").allInnerTexts();
+  assert.deepEqual(order.slice(0, 2), ["PM", "AR"]);
+  assert.deepEqual(order.slice(2, 4).sort(), ["BE", "FE"]);
+  assert.deepEqual(order.slice(-3), ["QA", "CR", "GT"]);
+  for (const width of [1280, 900, 768, 390, 320]) {
+    await page.setViewportSize({ width, height: 844 });
+    assert(await dag.evaluate(el => el.scrollWidth <= el.clientWidth), "pipeline at " + width);
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "page at " + width);
+    const last = dag.getByRole("button", { name: /GT · Git 交付/ });
+    assert(await last.evaluate(el => el.getBoundingClientRect().right <= innerWidth));
+  }
+  await dag.getByRole("button", { name: /GT · Git 交付/ }).click();
+  const inspector = page.getByRole("region", { name: "任务详情" });
+  await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "任务详情");
+  assert((await inspector.boundingBox()).y < 844);
+  await page.getByRole("button", { name: "取消筛选" }).click();
+  await page.setViewportSize({ width: 1280, height: 844 });
   const parallelLayer = dag.locator('[data-parallel="true"]');
   await parallelLayer.waitFor();
   const parallelIndex = await parallelLayer.getAttribute("data-dag-layer");
