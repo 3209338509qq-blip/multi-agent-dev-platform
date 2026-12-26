@@ -143,3 +143,59 @@ async def test_get_nonexistent_project():
         assert (await client.get("/api/projects/nonexistent")).status_code == 404
         assert (await client.get("/api/projects/nonexistent/tasks")).status_code == 404
         assert (await client.get("/api/projects/nonexistent/events")).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_workspace_search_summaries_and_paging():
+    from app.models import ProjectStatus, TaskStatus
+
+    url = "/api/projects/search"
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        async def search(**params):
+            resp = await client.post(url, json=params)
+            assert resp.status_code == 200, resp.text
+            return resp.json()
+
+        assert await search(page=9) == dict(total=0, matched=0, page=1, active=0, completed=0, failed=0, items=[])
+        now = datetime(2026, 12, 1, tzinfo=timezone.utc)
+        async with db_mod.async_session_factory() as db:
+            for i, status in enumerate(ProjectStatus):
+                db.add(Project(
+                    id=str(i), name=f"App {8-i}", status=status, workspace_path="/private/path",
+                    config={"secret": "should not leak"}, created_at=now, updated_at=now,
+                    requirement="库" * 200 + ("sku%_/" if i == 1 else "sku00/"),
+                ))
+            await db.flush()
+            for status in (TaskStatus.SUCCESS, TaskStatus.FAILED, TaskStatus.PENDING):
+                db.add(Task(project_id="1", status=status, agent_role=AgentRole.PM, title=status.value))
+            await db.commit()
+
+        first = await search(query="  aPP  ", limit=3)
+        assert (first["total"], first["matched"], first["completed"], first["failed"], first["active"]) == (8, 8, 1, 1, 4)
+        assert [item["id"] for item in first["items"]] == ["0", "1", "2"]
+        assert first["items"][0]["task_count"] == 0
+        item = first["items"][1]
+        assert item["created_at"].endswith("Z") and item["updated_at"].endswith("Z")
+        assert item["requirement"] == "库" * 160
+        assert set(item) == {"id", "name", "created_at", "updated_at", "requirement", "status", "task_count", "completed_tasks"}
+        assert (item["task_count"], item["completed_tasks"]) == (3, 1)
+        last = await search(page=999, limit=3)
+        assert last["page"] == 3 and [p["id"] for p in last["items"]] == ["6", "7"]
+        assert (await search(sort="name"))["items"][0]["name"] == "App 1"
+        assert (await search(category="active"))["matched"] == 4
+        assert (await search(query="SKU", scope="name"))["items"] == []
+        result = await search(category="active", query="SKU%_/")
+        assert result["matched"] == 1 and result["items"] == [item]
+        assert result["active"] == 4 and result["total"] == 8
+        assert (await search(category="failed", query="SKU%_/"))["matched"] == 0
+        assert len((await client.get("/api/projects")).json()) == 8
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", [
+    {"page": 0}, {"limit": 51}, {"limit": True}, {"query": "x" * 256}, {"query": "a\0b"},
+    {"sort": "other"}, {"category": "unknown"}, {"scope": "config"},
+])
+async def test_workspace_rejects_invalid_search(body):
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        assert (await client.post("/api/projects/search", json=body)).status_code == 422

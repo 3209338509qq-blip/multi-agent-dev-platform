@@ -42,6 +42,20 @@ function suggestRepoName(name: string, id: string): string {
   return slug ? `${slug}-${id.slice(0, 6)}` : `madp-project-${id.slice(0, 6)}`;
 }
 
+function Requirement({ text }: { text: string }) {
+  const [expanded, setExpanded] = useState(false);
+  const foldable = text.length > 180 || text.split("\n", 5).length >= 5;
+  return (
+    <>
+      <p id="project-brief" className="requirement" data-folded={foldable && !expanded}>{text}</p>
+      {foldable && <button className="brief-toggle" type="button" aria-controls="project-brief"
+        aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
+        {expanded ? "收起需求" : "展开完整需求"}
+      </button>}
+    </>
+  );
+}
+
 export default function ProjectDetail({ projectId, onBack, dirty, onDirtyChange }: {
   projectId: string; onBack: () => void; dirty: boolean; onDirtyChange: (dirty: boolean) => void;
 }) {
@@ -214,7 +228,7 @@ export default function ProjectDetail({ projectId, onBack, dirty, onDirtyChange 
         <div>
           <p className="eyebrow">研发工作台 / 项目详情</p>
           <h1>{project.name}</h1>
-          <p className="requirement">{project.requirement}</p>
+          {project.requirement && <Requirement text={project.requirement} />}
           {typeof origin?.project_id === "string" && typeof origin.commit === "string" && <p className="repo-link-row">
             <a className="repo-link-pill" href={"#/projects/" + encodeURIComponent(origin.project_id)}>
               来源项目 · {origin.commit.slice(0, 10)} ↗

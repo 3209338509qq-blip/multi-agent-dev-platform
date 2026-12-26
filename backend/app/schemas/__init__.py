@@ -4,7 +4,7 @@
 """
 from __future__ import annotations
 from datetime import datetime, timezone
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from pydantic import BaseModel, Field, AfterValidator, ConfigDict
 
 from app.models import AgentRole, ProjectStatus, RunStatus, TaskStatus
@@ -65,6 +65,37 @@ class ProjectOut(BaseModel):
 
 class ProjectDetailOut(ProjectOut):
     tasks: list[TaskOut] = Field(default_factory=list)
+
+
+class ProjectSearch(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    query: str = Field("", max_length=255, pattern=r"^[^\x00]*$")
+    scope: Literal["all", "name"] = "all"
+    category: Literal["all", "active", "planning", "completed", "failed", "cancelled"] = "all"
+    sort: Literal["updated", "created", "name"] = "updated"
+    page: int = Field(1, ge=1, strict=True)
+    limit: int = Field(12, ge=1, le=50, strict=True)
+
+
+class ProjectSummary(BaseModel):
+    id: str
+    name: str
+    status: ProjectStatus
+    requirement: str
+    created_at: Timestamp
+    updated_at: Timestamp
+    task_count: int
+    completed_tasks: int
+
+
+class ProjectPage(BaseModel):
+    total: int
+    active: int
+    failed: int
+    completed: int
+    matched: int
+    page: int
+    items: list[ProjectSummary]
 
 
 class AgentRunOut(BaseModel):

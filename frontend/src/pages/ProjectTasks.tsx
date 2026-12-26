@@ -1,18 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import TaskDag from "../components/TaskDag";
 import type { AgentRun, Connection, Event, ProjectMetrics, Task } from "../api";
-
-const TASK_STATUS: Record<string, string> = {
-  pending: "等待", running: "执行中", success: "成功", failed: "失败",
-  retrying: "重试中", blocked: "阻塞", cancelled: "已取消",
-};
-
-const ROLES: Record<string, { name: string; code: string }> = {
-  pm: { name: "需求分析", code: "PM" }, architect: { name: "架构设计", code: "AR" },
-  backend: { name: "后端开发", code: "BE" }, frontend: { name: "前端开发", code: "FE" },
-  test: { name: "自动测试", code: "QA" }, review: { name: "代码审查", code: "CR" },
-  debug: { name: "问题修复", code: "DB" }, git: { name: "Git 交付", code: "GT" },
-};
+import { buildTaskGraph, ROLES, TASK_STATUS } from "../components/taskGraph";
 
 const eventNames: Record<string, string> = {
   project_created: "创建项目", project_started: "开始运行", project_completed: "交付完成",
@@ -92,14 +81,26 @@ export default memo(function ProjectTasks({
 }: Props) {
   const [expandedTaskId, setExpandedTaskId] = useState<string | null>(null);
   const [eventFilter, setEventFilter] = useState("");
+  const [failuresOnly, setFailuresOnly] = useState(false);
   const [follow, setFollow] = useState(true);
   const logRef = useRef<HTMLDivElement>(null);
+  const inspector = useRef<HTMLElement>(null);
+  const previousSelection = useRef("");
+
+  useEffect(() => {
+    if (selectedId !== previousSelection.current && window.matchMedia("(max-width: 820px)").matches) {
+      inspector.current?.focus({ preventScroll: true });
+      inspector.current?.scrollIntoView({ block: "start" });
+    }
+    previousSelection.current = selectedId;
+  }, [selectedId]);
 
   useEffect(() => {
     if (visible && follow) logRef.current?.scrollTo({ top: logRef.current.scrollHeight });
-  }, [events, selectedId, eventFilter, visible, follow]);
+  }, [events, selectedId, eventFilter, failuresOnly, visible, follow]);
 
-  const taskMap = useMemo(() => new Map(tasks.map(task => [task.id, task])), [tasks]);
+  const graph = useMemo(() => buildTaskGraph(tasks), [tasks]);
+  const taskMap = graph.byId;
   const runsByTask = useMemo(() => {
     const groups = new Map<string, AgentRun[]>();
     for (const run of metrics?.runs ?? []) {
@@ -110,23 +111,29 @@ export default memo(function ProjectTasks({
     return groups;
   }, [metrics]);
 
-  // Keep the filter and expanded row when switching tabs, without rendering a hidden log.
-  if (!visible) return null;
   const selected = taskMap.get(selectedId);
   const search = eventFilter.toLowerCase().trim();
-  const visibleEvents = events.filter(e => !selected || e.task_id === selected.id).map(e => {
-    const role = typeof e.payload?.role === "string" ? e.payload.role : taskMap.get(e.task_id ?? "")?.agent_role;
-    const label = [role && ROLES[role]?.name, eventNames[e.type]].filter(Boolean).join(" · ");
-    const error = e.payload?.error ?? e.payload?.reason;
-    const detail = typeof error === "string" ? error : "";
-    return { e, label, detail };
-  }).filter(({ e, label, detail }) => !search || [e.type, label, detail].join(" ").toLowerCase().includes(search));
+  const eventRows = useMemo(() => {
+    if (!visible) return [];
+    return events.filter(e => !selected || e.task_id === selected.id).map(e => {
+      const role = typeof e.payload?.role === "string" ? e.payload.role : taskMap.get(e.task_id ?? "")?.agent_role;
+      const label = [role && ROLES[role]?.name, eventNames[e.type]].filter(Boolean).join(" · ");
+      const error = e.payload?.error ?? e.payload?.reason;
+      const detail = typeof error === "string" ? error : "";
+      return { e, label, detail, text: [e.type, label, detail].join(" ").toLowerCase() };
+    });
+  }, [visible, events, selected, taskMap]);
+
+  // Keep the filter and expanded row on other tabs without rendering the entire event log.
+  if (!visible) return null;
+  const visibleEvents = eventRows.filter(({ e, text }) =>
+    (!failuresOnly || e.type.endsWith("_failed") || e.type === "task_blocked") && text.includes(search));
   const doneCount = tasks.filter(t => t.status === "success").length;
   const percent = tasks.length ? Math.round(doneCount / tasks.length * 100) : 0;
 
   return (
     <div className="detail-grid">
-      <section className="panel">
+      <section className="panel task-progress">
         <div className="section-head">
           <h2>任务进度</h2>
           <span className="mono subtle">{doneCount}/{tasks.length} 已完成</span>
@@ -134,17 +141,11 @@ export default memo(function ProjectTasks({
         <div className="progress-track" role="progressbar" aria-label="任务完成度" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
           <div className="progress-fill" style={{ width: `${percent}%` }} />
         </div>
-        {tasks.length > 1 && (
-          <TaskDag
-            tasks={tasks}
-            selectedId={selectedId}
-            onSelect={setSelectedId}
-            roles={ROLES}
-            taskStatus={TASK_STATUS}
-          />
-        )}
+        {tasks.length > 1 && <TaskDag graph={graph} selectedId={selectedId} onSelect={setSelectedId} />}
+      </section>
+      <section className="panel" aria-label="任务列表">
         <ul className="task-list">
-          {tasks.map(t => {
+          {graph.ordered.map(t => {
             const role = ROLES[t.agent_role] ?? { name: t.agent_role, code: "··" };
             const skills = activeSkills.get(t.id) ?? [];
             const diagnostic = t.agent_role === "test" ? t.output_data?.output : undefined;
@@ -207,7 +208,7 @@ export default memo(function ProjectTasks({
       </section>
 
       <div className="task-inspector">
-        {selected && <section className="panel" aria-label="任务详情">
+        {selected && <section className="panel" ref={inspector} tabIndex={-1} aria-label="任务详情">
           <div className="section-head">
             <h2>{selected.title}</h2>
             <button className="button compact" onClick={() => setSelectedId("")}>取消筛选</button>
@@ -236,6 +237,8 @@ export default memo(function ProjectTasks({
           <div className="event-filter">
             <input className="search-input" type="search" aria-label="筛选事件类型"
               placeholder="搜索角色、事件或错误信息" value={eventFilter} onChange={e => setEventFilter(e.target.value)} />
+            <button type="button" className="button compact" aria-pressed={failuresOnly}
+              onClick={() => setFailuresOnly(value => !value)}>只看失败与阻塞</button>
           </div>
           <div ref={logRef} onScroll={event => {
             const el = event.currentTarget;
@@ -244,7 +247,7 @@ export default memo(function ProjectTasks({
             {visibleEvents.map(({ e, label, detail }) => (
               <EventRow key={e.seq} event={e} label={label} detail={detail} />
             ))}
-            {visibleEvents.length === 0 && <p className="empty">{eventFilter ? "没有匹配的事件" : "暂无事件"}</p>}
+            {visibleEvents.length === 0 && <p className="empty">{eventFilter || failuresOnly ? "没有匹配的事件" : "暂无事件"}</p>}
           </div>
           {!follow && <button className="button compact resume-events" onClick={() => setFollow(true)}>回到最新事件 ↓</button>}
         </section>

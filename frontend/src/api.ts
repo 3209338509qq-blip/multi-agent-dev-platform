@@ -92,8 +92,25 @@ export function deleteSkill(name: string, revision?: string): Promise<{ status: 
   return request("/skills/" + encodeURIComponent(name) + query, { method: "DELETE" });
 }
 
-export function listProjects(): Promise<Project[]> {
-  return request("/projects");
+export type ProjectCategory = "all" | "planning" | "active" | "completed" | "failed" | "cancelled";
+export type ProjectSort = "updated" | "created" | "name";
+export type ProjectSummary = Pick<Project, "id" | "name" | "status" | "requirement" | "created_at" | "updated_at"> & {
+  task_count: number; completed_tasks: number;
+};
+export interface ProjectPage {
+  total: number; active: number; completed: number; failed: number;
+  matched: number; page: number; items: ProjectSummary[];
+}
+export interface ProjectSearch {
+  query: string; category?: ProjectCategory; scope?: "name" | "all";
+  sort?: ProjectSort; page?: number; limit?: number;
+}
+
+export function searchProjects(search: ProjectSearch, signal: AbortSignal): Promise<ProjectPage> {
+  return request("/projects/search", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(search),
+    signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+  });
 }
 
 // Only stale reads are cancelled on navigation. A submitted mutation must finish.

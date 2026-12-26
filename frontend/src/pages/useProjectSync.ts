@@ -4,6 +4,10 @@ import {
   type Connection, type Event, type ProjectMetrics,
 } from "../api";
 
+// A live socket may stay silent after the final project event. Give a transient
+// read failure a bounded chance to recover without replaying the user's action.
+const RETRY_DELAYS = [1000, 3000, 9000];
+
 // Background notifications share one read and at most one follow-up. Manual
 // refreshes after a write must supersede any pre-write response, even on error.
 function createReader<T>(
@@ -12,19 +16,31 @@ function createReader<T>(
   let current = 0;
   let busy = false;
   let queued = false;
+  let retry: number | undefined;
+  let failures = 0;
   async function refresh(urgent = false) {
     if (busy && !urgent) {
       queued = true;
       return;
     }
+    window.clearTimeout(retry);
+    if (urgent) failures = 0;
     const request = ++current;
     busy = true;
     queued = false;
     try {
       const result = await read();
-      if (request === current) accept(result);
+      if (request === current) {
+        failures = 0;
+        accept(result);
+      }
     } catch (error) {
-      if (request === current) fail(error);
+      if (request === current) {
+        fail(error);
+        if (!queued && failures < RETRY_DELAYS.length) {
+          retry = window.setTimeout(refresh, RETRY_DELAYS[failures++]);
+        }
+      }
     } finally {
       if (request === current) {
         busy = false;
@@ -32,7 +48,7 @@ function createReader<T>(
       }
     }
   }
-  return { refresh, dispose: () => { current++; } };
+  return { refresh, dispose: () => { current++; window.clearTimeout(retry); } };
 }
 
 export default function useProjectSync(projectId: string) {

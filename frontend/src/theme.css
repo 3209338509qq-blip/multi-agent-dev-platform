@@ -1,0 +1,43 @@
+/* One set of semantic tokens handles explicit and system appearance. */
+:root {
+  color-scheme: light dark;
+  --font-display: "Iowan Old Style", "Songti SC", "STSong", Georgia, serif;
+  --font-body: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-mono: "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+  --radius-sm: 10px;
+  --radius-md: 16px;
+  --radius-lg: 24px;
+  --radius-pill: 999px;
+  --bg: light-dark(#f4efe6, #11141d);
+  --surface: light-dark(#fbf8f2, #191d29);
+  --fg: light-dark(#1b2340, #f5efe5);
+  --fg-secondary: light-dark(#474e63, #c6ccd9);
+  --muted: light-dark(#626678, #adb4c7);
+  --line: light-dark(#e2dbcf, #343b51);
+  --line-strong: light-dark(#c4bcaf, #525c74);
+  --accent: light-dark(#a84725, #f4a17a);
+  --accent-hover: light-dark(#983c1c, #ffb28f);
+  --accent-fg: light-dark(white, #28170f);
+  --good: light-dark(#21704f, #80deb2);
+  --warn: light-dark(#885306, #efc669);
+  --crit: light-dark(#ac3037, #ff9393);
+  --accent-soft: color-mix(in srgb, var(--accent) 9%, var(--surface));
+  --accent-border: color-mix(in srgb, var(--accent) 30%, var(--surface));
+  --good-soft: color-mix(in srgb, var(--good) 8%, var(--surface));
+  --good-border: color-mix(in srgb, var(--good) 22%, var(--surface));
+  --warn-soft: color-mix(in srgb, var(--warn) 9%, var(--surface));
+  --warn-border: color-mix(in srgb, var(--warn) 20%, var(--surface));
+  --crit-soft: color-mix(in srgb, var(--crit) 8%, var(--surface));
+  --crit-border: color-mix(in srgb, var(--crit) 20%, var(--surface));
+  --glass-header: color-mix(in srgb, var(--surface) 84%, transparent);
+  --glass-surface: var(--surface);
+  --glass-surface-strong: light-dark(#fffdf9, #222736);
+  --glass-recessed: light-dark(#f2ede4, #141925);
+  --glass-border: var(--line);
+  --glass-specular: light-dark(#fff, #ffffff16);
+  --shadow-sm: 0 1px 2px #30241509;
+  --shadow-glass: var(--shadow-sm), 0 5px 18px #30241505;
+  --shadow-hover: 0 7px 20px #30241510;
+}
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }

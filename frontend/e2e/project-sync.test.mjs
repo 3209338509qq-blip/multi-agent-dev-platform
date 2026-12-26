@@ -139,6 +139,69 @@ test("project synchronization", { timeout: 30000 }, async t => {
     assert.equal(await page.locator("[data-event-seq]").count(), 1);
   });
 
+  await t.test("the last event can recover a failed detail read even when the socket stays idle", async s => {
+    const page = await open(s);
+    let socket, reads = 0, metrics = 0;
+    await page.routeWebSocket(/\/ws\/projects\//, ws => { socket = ws; });
+    await page.route("**/api/projects/a/metrics", route => {
+      metrics++;
+      return route.fallback();
+    });
+    await page.route("**/api/projects/a", route => {
+      const n = ++reads;
+      if (n === 2) return route.fulfill({ status: 503, json: { detail: "详情服务忙" } });
+      return route.fulfill({ json: { ...project("a"), status: n === 1 ? "reviewing" : "completed" } });
+    });
+    await page.goto(url);
+    await page.getByText(/实时同步/).waitFor();
+    await page.getByRole("button", { name: "取消运行" }).waitFor();
+    socket.send(JSON.stringify({ type: "project_completed", seq: 1, ts: new Date().toISOString() }));
+    await page.getByRole("alert").filter({ hasText: "详情服务忙" }).waitFor();
+    await page.getByRole("button", { name: "继续迭代" }).waitFor();
+    assert.equal(await page.getByRole("alert").count(), 0);
+    assert.equal(reads, 3);
+    assert.equal(metrics, 2, "successful metrics should not be retried");
+    assert.equal(await page.locator("[data-event-seq]").count(), 1);
+  });
+
+  await t.test("metrics recover independently without reloading the project", async s => {
+    const page = await open(s);
+    let reads = 0, metrics = 0;
+    await page.routeWebSocket(/\/ws\/projects\//, () => {});
+    await page.route("**/api/projects/a", route => {
+      reads++;
+      return route.fallback();
+    });
+    await page.route("**/api/projects/a/metrics", route => ++metrics === 1
+      ? route.fulfill({ status: 503, json: {} })
+      : route.fulfill({ json: { total_runs: 1, total_tokens: 999, total_duration_ms: 42, runs: [] } }));
+    await page.goto(url);
+    await page.locator(".metrics-mini").getByText("999", { exact: true }).waitFor();
+    assert.equal(reads, 1);
+    assert.equal(metrics, 2);
+  });
+
+  await t.test("persistent failures stop retrying and leave manual reload available", async s => {
+    const page = await open(s);
+    await page.clock.install();
+    await page.routeWebSocket(/\/ws\/projects\//, () => {});
+    let reads = 0;
+    await page.route("**/api/projects/a", route => ++reads <= 4
+      ? route.fulfill({ status: 503, json: { detail: "服务忙 " + reads } })
+      : route.fallback());
+    await page.goto(url);
+    const alert = page.getByRole("alert");
+    await alert.filter({ hasText: "服务忙 1" }).waitFor();
+    for (let n = 2; n <= 4; n++) {
+      await page.clock.fastForward(15000);
+      await alert.filter({ hasText: "服务忙 " + n }).waitFor();
+    }
+    await page.clock.fastForward(60000);
+    await alert.getByRole("button", { name: "重新加载" }).click();
+    await page.getByRole("heading", { name: "a", exact: true }).waitFor();
+    assert.equal(reads, 5);
+  });
+
   await t.test("an empty REST replay recovers a failed load without WebSocket", async s => {
     const page = await open(s);
     await page.addInitScript(() => {
@@ -150,11 +213,14 @@ test("project synchronization", { timeout: 30000 }, async t => {
       };
     });
     let offline = true;
+    await page.route("**/api/projects/a/events?*", route => {
+      offline = false;
+      return route.fallback();
+    });
     await page.route("**/api/projects/a", route => offline
       ? route.fulfill({ status: 503, json: { detail: "临时不可用" } }) : route.fallback());
     await page.goto(url);
     await page.getByRole("alert").filter({ hasText: "临时不可用" }).waitFor();
-    offline = false;
     await page.getByRole("heading", { name: "a", exact: true }).waitFor({ timeout: 7000 });
     await page.getByText(/定时同步/).waitFor();
     assert.equal(await page.getByRole("alert").count(), 0);

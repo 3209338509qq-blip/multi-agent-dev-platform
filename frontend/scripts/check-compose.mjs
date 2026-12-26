@@ -9,7 +9,13 @@ try {
   page.setDefaultTimeout(15000);
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
-  await page.goto(origin + "/#/projects/" + id);
+  await page.goto(origin);
+  await page.getByRole("searchbox", { name: "搜索项目" }).fill("一个数字的两倍");
+  await page.getByText("匹配 1 / 1 个项目").waitFor();
+  const card = page.locator(".project-row", { hasText: name });
+  assert.match(await card.innerText(), /7\/7 任务/);
+  await card.click();
+  await page.waitForURL(origin + "/#/projects/" + id);
   await page.getByRole("heading", { name, exact: true }).waitFor();
   await page.getByText(/实时同步/).waitFor();
   const events = await page.evaluate(id => new Promise((resolve, reject) => {

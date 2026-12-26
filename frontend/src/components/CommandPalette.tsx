@@ -1,5 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { listProjects, type Project } from "../api";
+import { useEffect, useId, useLayoutEffect, useMemo, useState } from "react";
+import { searchProjects, type ProjectSummary } from "../api";
+import { projectStatus } from "../status";
+import { useModalDialog } from "./useModalDialog";
 
 interface CommandItem {
   id: string;
@@ -27,19 +29,29 @@ export default function CommandPalette({
   onSetTheme: (theme: string) => void;
 }) {
   const [query, setQuery] = useState("");
-  const [projects, setProjects] = useState<Project[]>([]);
+  const [composing, setComposing] = useState(false);
+  const [result, setResult] = useState<{ query: string; items: ProjectSummary[]; failed?: boolean } | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
-  const inputRef = useRef<HTMLInputElement>(null);
+  const dialog = useModalDialog(onClose);
+  const listId = useId();
+  const term = query.trim();
+  // Never let Enter jump to a project from the previous search during debounce.
+  const current = result?.query === term ? result : null;
 
   useEffect(() => {
-    inputRef.current?.focus();
-    let mounted = true;
-    listProjects().then(
-      rows => { if (mounted) setProjects(rows); },
-      () => { /* optional project jump list */ },
-    );
-    return () => { mounted = false; };
-  }, []);
+    if (composing) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      searchProjects({ query: term, scope: "name" }, controller.signal).then(
+        ({ items }) => { if (!controller.signal.aborted) setResult({ query: term, items }); },
+        () => { if (!controller.signal.aborted) setResult({ query: term, items: [], failed: true }); },
+      );
+    }, term ? 180 : 0);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [term, composing]);
 
   const items = useMemo<CommandItem[]>(() => {
     const actions: CommandItem[] = [
@@ -51,66 +63,76 @@ export default function CommandPalette({
       { id: "theme-system", group: "外观主题", label: "外观：跟随系统", run: () => { onSetTheme("system"); onClose(); } },
       { id: "theme-light", group: "外观主题", label: "外观：浅色模式", run: () => { onSetTheme("light"); onClose(); } },
       { id: "theme-dark", group: "外观主题", label: "外观：深色模式", run: () => { onSetTheme("dark"); onClose(); } },
-      ...projects.slice(0, 12).map(p => ({
+    ];
+    const needle = term.toLowerCase();
+    return [
+      ...actions.filter(item =>
+        `${item.label} ${item.hint ?? ""} ${item.group}`.toLowerCase().includes(needle),
+      ),
+      ...(current?.items ?? []).map(p => ({
         id: `proj-${p.id}`,
         group: "跳转项目",
         label: p.name,
-        hint: p.status,
+        hint: projectStatus(p.status),
         run: () => { onOpenProject(p.id); onClose(); },
       })),
     ];
-    const needle = query.trim().toLowerCase();
-    if (!needle) return actions;
-    return actions.filter(item =>
-      `${item.label} ${item.hint ?? ""} ${item.group}`.toLowerCase().includes(needle),
-    );
-  }, [demo, projects, query, onClose, onNavigateHome, onOpenProject, onOpenSettings, onOpenSkills, onSetTheme]);
+  }, [demo, current, term, onClose, onNavigateHome, onOpenProject, onOpenSettings, onOpenSkills, onSetTheme]);
 
-  useEffect(() => {
-    setActiveIndex(0);
-  }, [query]);
+  const active = items[activeIndex];
+  useLayoutEffect(() => {
+    dialog.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+  }, [dialog, active?.id]);
 
   function onKeyDown(e: React.KeyboardEvent) {
-    if (e.key === "Escape") {
-      e.preventDefault();
-      onClose();
-    } else if (e.key === "ArrowDown") {
+    if (composing || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+    if (e.key === "ArrowDown") {
       e.preventDefault();
       setActiveIndex(i => items.length ? (i + 1) % items.length : 0);
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       setActiveIndex(i => items.length ? (i - 1 + items.length) % items.length : 0);
-    } else if (e.key === "Enter" && items[activeIndex]) {
+    } else if (e.key === "Enter" && active) {
       e.preventDefault();
-      items[activeIndex].run();
+      active.run();
     }
   }
 
   return (
     <div className="modal-backdrop" role="presentation" onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="panel modal-card cmd-palette" role="dialog" aria-modal="true" aria-label="快捷命令面板" onKeyDown={onKeyDown}>
+      <div ref={dialog} tabIndex={-1} className="panel modal-card cmd-palette" role="dialog" aria-modal="true" aria-label="快捷命令面板">
         <div className="cmd-input-row">
           <input
-            ref={inputRef}
             type="search"
+            role="combobox"
+            aria-autocomplete="list"
+            aria-expanded="true"
+            aria-controls={listId}
+            aria-activedescendant={active ? listId + "-" + activeIndex : undefined}
+            maxLength={255}
             value={query}
-            onChange={e => setQuery(e.target.value)}
+            onCompositionStart={() => setComposing(true)}
+            onCompositionEnd={() => setComposing(false)}
+            onChange={e => { setQuery(e.target.value); setActiveIndex(0); }}
+            onKeyDown={onKeyDown}
             placeholder="输入命令或项目名…（↑↓ 选择，Enter 执行，Esc 关闭）"
             aria-label="搜索命令或项目"
           />
           <button type="button" onClick={onClose} className="button compact ghost" aria-label="关闭命令面板">Esc</button>
         </div>
-        <div className="cmd-list" role="listbox">
-          {items.length === 0 && <p className="empty">没有匹配的命令或项目</p>}
+        <div className="cmd-list" id={listId} role="listbox" aria-label="命令和项目" aria-busy={!current}>
           {items.map((item, idx) => (
             <button
               key={item.id}
+              id={listId + "-" + idx}
               type="button"
+              tabIndex={-1}
               role="option"
               aria-selected={idx === activeIndex}
               className="cmd-item"
               data-active={idx === activeIndex}
-              onMouseEnter={() => setActiveIndex(idx)}
+              onMouseMove={() => setActiveIndex(idx)}
+              onMouseDown={e => e.preventDefault()}
               onClick={item.run}
             >
               <span className="cmd-item-main">
@@ -121,6 +143,9 @@ export default function CommandPalette({
             </button>
           ))}
         </div>
+        {(current?.failed || !items.length) && <p className="empty" role="status">
+          {current?.failed ? "项目搜索暂不可用，仍可使用快捷命令" : current ? "没有匹配的命令或项目" : "正在搜索项目…"}
+        </p>}
       </div>
     </div>
   );

@@ -61,6 +61,9 @@ test("settings bind credentials to endpoints and skill changes preserve a projec
       skills = [builtIn];
       return respond({ status: "deleted" });
     }
+    if (path === "/api/projects/search") {
+      return respond({ items: [], page: 1, total: 0, matched: 0, active: 0, completed: 0, failed: 0 });
+    }
     if (path === "/api/projects") {
       if (req.method() === "POST") {
         submitted = req.postDataJSON();

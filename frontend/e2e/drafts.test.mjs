@@ -21,9 +21,14 @@ test("project drafts, skill selection and filters survive normal editing on a ph
   const status = { llm: { model: "fixture", base_url_host: "example.invalid", configured: true } };
   const projects = ["planning", "failed", "cancelled", "completed", "coding"].map((s, i) => ({
     id: String(i), name: "工作台" + i, status: s, requirement: "复习需求", created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(), completed_tasks: 0, task_count: 1,
   }));
   let skills = ["alpha", "beta", "gamma"];
   let submitOK = false;
+  let searchOffline = false;
+  let releaseSearch;
+  const delayed = new Promise(resolve => { releaseSearch = resolve; });
+  t.after(() => releaseSearch());
   const requests = [];
   await page.route("**/api/**", async route => {
     const request = route.request();
@@ -32,7 +37,13 @@ test("project drafts, skill selection and filters survive normal editing on a ph
     if (path === "/api/skills") return route.fulfill({
       json: skills.map(name => ({ name, title: name, description: "示例", roles: ["backend"] })),
     });
-    if (path === "/api/projects" && request.method() === "GET") return route.fulfill({ json: projects });
+    if (path === "/api/projects/search") {
+      const { query, category } = request.postDataJSON();
+      if (query === "工作台1") await delayed;
+      if (searchOffline) return route.fulfill({ status: 503, json: { detail: "暂时不可用" } });
+      const items = projects.filter(p => (category === "all" || p.status === category) && p.name.includes(query));
+      return route.fulfill({ json: { items, page: 1, matched: items.length, total: 5, active: 1, failed: 1, completed: 1 } });
+    }
     if (path === "/api/projects") {
       requests.push(request.postDataJSON());
       return submitOK ? route.fulfill({ status: 201, json: { id: "new" } })
@@ -50,14 +61,36 @@ test("project drafts, skill selection and filters survive normal editing on a ph
 
   await page.goto(base);
   await click("失败");
+  await page.getByText("工作台1").waitFor();
   assert.equal(await page.locator(".project-row").count(), 1);
   assert.match(await page.locator(".project-row").innerText(), /工作台1/);
   await click("已取消");
+  await page.getByText("工作台2").waitFor();
   assert.match(await page.locator(".project-row").innerText(), /工作台2/);
   await page.getByRole("searchbox", { name: "搜索项目" }).fill("工作台4");
   await page.getByText("匹配 0 / 5 个项目").waitFor();
   await click("清空筛选");
+  await page.getByText("工作台0").waitFor();
   assert.equal(await page.locator(".project-row").count(), 5);
+  const search = page.getByRole("searchbox", { name: "搜索项目" });
+  const oldRequest = req => req.url().endsWith("/projects/search") && req.postDataJSON().query === "工作台1";
+  const started = page.waitForRequest(oldRequest);
+  await search.fill("工作台1");
+  await started;
+  const aborted = page.waitForEvent("requestfailed", oldRequest);
+  await search.fill("工作台3");
+  await aborted;
+  releaseSearch();
+  await page.getByText("工作台3").waitFor();
+  assert.equal(await page.locator(".project-row").count(), 1);
+  searchOffline = true;
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.getByText(/当前显示上次加载的结果/).waitFor();
+  assert.match(await page.locator(".project-row").innerText(), /工作台3/);
+  searchOffline = false;
+  await click("重试");
+  await page.getByRole("alert").waitFor({ state: "detached" });
+  assert.equal(await search.inputValue(), "工作台3");
   await click(/新建项目/);
   await name.fill("课表");
   await req.fill("支持排课");
@@ -109,6 +142,30 @@ test("project drafts, skill selection and filters survive normal editing on a ph
   await click("创建项目");
   await page.waitForURL(url => url.hash === "#/projects/new");
   assert.equal(await stored(), null);
+
+  // Completing an older request must not navigate away or clear the next draft.
+  let releaseCreate;
+  const previous = new Promise(resolve => { releaseCreate = resolve; });
+  t.after(() => releaseCreate());
+  await page.route("**/api/projects", async route => {
+    await previous;
+    return route.fulfill({ json: { id: "late" }, status: 201 });
+  }, { times: 1 });
+  await page.goto(base + "?late=1");
+  await click(/新建项目/);
+  await click("班费收支管理");
+  const sent = page.waitForRequest("**/api/projects");
+  await click("创建项目");
+  await sent;
+  await page.evaluate(() => { location.hash = "/projects/other"; });
+  await page.getByRole("button", { name: /返回列表/ }).click();
+  await name.fill("另一个草稿");
+  const completed = page.waitForResponse("**/api/projects");
+  releaseCreate();
+  await (await completed).finished();
+  await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+  assert.equal(new URL(page.url()).hash, "#/");
+  assert.equal(JSON.parse(await stored()).name, "另一个草稿");
 
   await page.addInitScript(() => {
     Object.defineProperty(window, "sessionStorage", { get() { throw new Error("disabled"); } });

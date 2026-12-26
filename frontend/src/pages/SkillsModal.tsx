@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useModalDialog } from "../components/useModalDialog";
 import {
   listSkills, getSkillDetail, createSkill, updateSkill, deleteSkill,
   type AgentSkill, type AgentSkillDetail,
@@ -84,11 +85,7 @@ export default function SkillsModal({ onClose }: { onClose: () => void }) {
 
   const canLeave = useCallback(() => !busy && (!dirty || window.confirm("放弃尚未保存的技能修改？")), [busy, dirty]);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && !e.isComposing && canLeave()) onClose(); };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [canLeave, onClose]);
+  const dialog = useModalDialog(() => { if (canLeave()) onClose(); });
 
   function changeDraft(next: Draft | null) {
     ++detailRequest.current;
@@ -190,7 +187,7 @@ export default function SkillsModal({ onClose }: { onClose: () => void }) {
 
   return (
     <div className="modal-backdrop" role="presentation" onClick={e => { if (e.target === e.currentTarget && canLeave()) onClose(); }}>
-      <div className="panel modal-card modal-wide" role="dialog" aria-modal="true" aria-label="Agent 技能管理">
+      <div ref={dialog} tabIndex={-1} className="panel modal-card modal-wide" role="dialog" aria-modal="true" aria-label="Agent 技能管理">
         <div className="section-head">
           <h2>Agent 技能管理 ({skills.length})</h2>
           <div className="actions">
