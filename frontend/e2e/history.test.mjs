@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { chromium } from "playwright";
+import { browserType } from "./browser.mjs";
 import { createServer } from "vite";
 
 test("delivery history downloads snapshots and compares only successful versions", { timeout: 30000 }, async t => {
@@ -12,7 +12,7 @@ test("delivery history downloads snapshots and compares only successful versions
   });
   t.after(() => vite.close());
   await vite.listen();
-  const browser = await chromium.launch();
+  const browser = await browserType.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 375, height: 812 }, colorScheme: "dark" });
   page.setDefaultTimeout(5000);
@@ -79,6 +79,14 @@ test("delivery history downloads snapshots and compares only successful versions
     }
   });
   await page.goto("http://127.0.0.1:" + vite.httpServer.address().port + "/#/projects/demo");
+  const receipt = page.getByRole("region", { name: "本次交付" });
+  await receipt.getByRole("heading", { name: /交付快照 · 第 5 次运行.*5555555555/ }).waitFor();
+  assert.equal(await receipt.getByText(/测试通过|审查通过/).count(), 0);
+  for (const width of [320, 390, 768, 1280]) {
+    await page.setViewportSize({ width, height: 812 });
+    assert(await receipt.evaluate(node => node.scrollWidth <= node.clientWidth));
+  }
+  await page.setViewportSize({ width: 375, height: 812 });
   await page.getByRole("button", { name: "交付记录" }).click();
   const history = page.getByRole("region", { name: "交付记录" });
   await history.getByText("第 5 次运行").waitFor();
@@ -143,5 +151,9 @@ test("delivery history downloads snapshots and compares only successful versions
   assert.equal(await readFile(await dl.path(), "utf8"), "PK-fixture");
   assert.equal(await row.getByRole("alert").count(), 0);
   assert.equal(await row.getByText("迟到的文件").count(), 0);
+  failDownload = true;
+  await receipt.getByRole("button", { name: "下载交付 ZIP" }).click();
+  await receipt.getByRole("alert").filter({ hasText: "缺少源文件" }).waitFor();
+  assert.equal(await row.getByRole("alert").count(), 0);
   assert.deepEqual(errors, []);
 });

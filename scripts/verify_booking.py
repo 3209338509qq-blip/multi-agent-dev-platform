@@ -1,26 +1,13 @@
 """Verify an independently deployed booking delivery, including races across API workers."""
 import argparse
-from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import subprocess
-from threading import Barrier
 
-from delivery_stack import ROOT, deployment, read_delivery
+from delivery_stack import ROOT, deployment, read_delivery, together
 
 BASE = "/api/sessions"
 CONFIRMED, WAITING, CANCELLED = "confirmed", "waiting", "cancelled"
-
-
-def together(count, request):
-    barrier = Barrier(count, timeout=10)
-
-    def start(index):
-        barrier.wait()
-        return request(index)
-
-    with ThreadPoolExecutor(max_workers=count) as pool:
-        return list(pool.map(start, range(count)))
 
 
 class BookingChecks:

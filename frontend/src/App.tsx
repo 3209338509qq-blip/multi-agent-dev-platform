@@ -5,6 +5,7 @@ import { defaultFilters } from "./pages/useProjectDirectory";
 import SettingsModal from "./pages/SettingsModal";
 import SkillsModal from "./pages/SkillsModal";
 import CommandPalette from "./components/CommandPalette";
+import { modalTrigger } from "./components/useModalDialog";
 import useHashRoute from "./useHashRoute";
 import Icon from "./components/Icon";
 
@@ -22,6 +23,7 @@ export default function App() {
   const [showSettings, setShowSettings] = useState(false);
   const [showSkills, setShowSkills] = useState(false);
   const [showPalette, setShowPalette] = useState(false);
+  const [viewRequest, setViewRequest] = useState(0);
   const [theme, setTheme] = useState(() => {
     try { return localStorage.getItem("madp-theme") || "system"; }
     catch { return "system"; }
@@ -76,7 +78,7 @@ export default function App() {
             {demo && <span className="status-pill" data-status="running" title="使用固定示例，不调用在线模型">离线演示 · 固定示例</span>}
             <button
               type="button"
-              onClick={() => setShowPalette(true)}
+              onClick={modalTrigger(() => setShowPalette(true))} aria-haspopup="dialog"
               className="button compact ghost kbd-btn" aria-label="快捷命令"
               title="打开快捷命令面板 (⌘K / Ctrl+K)"
             >
@@ -84,7 +86,8 @@ export default function App() {
               <kbd>⌘K</kbd>
             </button>
             {!demo && (
-              <button type="button" onClick={() => setShowSkills(true)} className="button compact ghost skills-btn" aria-label="技能管理" title="技能管理">
+              <button type="button" onClick={modalTrigger(() => setShowSkills(true))} aria-haspopup="dialog"
+                className="button compact ghost skills-btn" aria-label="技能管理" title="技能管理">
                 <Icon name="layers" /><span>技能管理</span>
               </button>
             )}
@@ -93,7 +96,7 @@ export default function App() {
                 type="button"
                 className="status-pill status-pill-btn"
                 data-status={sysStatus.llm.configured ? "success" : "blocked"}
-                onClick={() => setShowSettings(true)}
+                onClick={modalTrigger(() => setShowSettings(true))} aria-haspopup="dialog"
                 title={sysStatus.llm.configured ? `点击修改模型设置 · ${sysStatus.llm.model} (${sysStatus.llm.base_url_host || ""})` : (sysStatus.llm.error || "点击配置模型参数")}
               >
                 {sysStatus.llm.configured ? <>模型就绪<span> · {sysStatus.llm.model}</span></> : "配置模型密钥"}
@@ -114,7 +117,8 @@ export default function App() {
         {page.type === "home" && <ProjectList supportsSkills={!demo} filters={filters} setFilters={setFilters} onDirtyChange={setDirty}
           onOpen={(id) => navigate({ type: "project", id })} />}
         {page.type === "project" && <Suspense fallback={<p className="empty" role="status">正在载入项目…</p>}>
-          <ProjectDetail key={page.id} projectId={page.id} view={page.view ?? "tasks"} onView={selectView} startSeq={page.startSeq}
+          <ProjectDetail key={page.id} projectId={page.id} view={page.view ?? "tasks"} onView={selectView}
+            startSeq={page.startSeq} viewRequest={viewRequest} onSettings={demo ? undefined : () => setShowSettings(true)}
             dirty={dirty} onDirtyChange={setDirty} onBack={() => navigate({ type: "home" })} />
         </Suspense>}
       </main>
@@ -132,6 +136,10 @@ export default function App() {
           demo={demo}
           onClose={() => setShowPalette(false)}
           onNavigateHome={() => navigate({ type: "home" })}
+          onSelectView={page.type === "project" ? view => {
+            selectView(view);
+            setViewRequest(n => n + 1);
+          } : undefined}
           onOpenProject={(id) => navigate({ type: "project", id })}
           onOpenSettings={() => setShowSettings(true)}
           onOpenSkills={() => setShowSkills(true)}

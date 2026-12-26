@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { chromium } from "playwright";
+import { browserType } from "./browser.mjs";
 import { createServer } from "vite";
 
 const tasks = ["a", "b"].map(id => ({
@@ -23,7 +23,7 @@ test("run history", { timeout: 30000 }, async t => {
   });
   t.after(() => vite.close());
   await vite.listen();
-  const browser = await chromium.launch();
+  const browser = await browserType.launch();
   t.after(() => browser.close());
 
   async function open(s, respond) {

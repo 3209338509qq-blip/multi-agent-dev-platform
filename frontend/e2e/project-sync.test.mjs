@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { chromium } from "playwright";
+import { browserType } from "./browser.mjs";
 import { createServer } from "vite";
 
 const project = (id, name = id) => ({
@@ -15,7 +15,7 @@ test("project synchronization", { timeout: 30000 }, async t => {
   });
   t.after(() => vite.close());
   await vite.listen();
-  const browser = await chromium.launch();
+  const browser = await browserType.launch();
   t.after(() => browser.close());
   const url = "http://127.0.0.1:" + vite.httpServer.address().port + "/#/projects/a";
 
@@ -47,6 +47,34 @@ test("project synchronization", { timeout: 30000 }, async t => {
     const metrics = page.locator(".metrics-mini");
     await metrics.getByText("未提供").waitFor();
     await metrics.getByText(/未上报的用量约为 12,345 Token/).waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+  });
+
+  await t.test("run budget separates estimates, caps the bar and handles missing historical data", async s => {
+    const page = await open(s);
+    let socket, seq = 0;
+    await page.routeWebSocket(/\/ws\/projects\//, ws => { socket = ws; });
+    await page.setViewportSize({ width: 320, height: 640 });
+    await page.goto(url);
+    await page.getByText(/实时同步/).waitFor();
+    const usage = (run_tokens, token_budget, estimated_tokens) => socket.send(JSON.stringify({
+      type: "agent_completed", seq: ++seq, task_id: "1", ts: new Date().toISOString(),
+      payload: { run_tokens, token_budget, estimated_tokens },
+    }));
+    const budget = page.locator(".run-budget");
+    usage(1500, 2000, 500);
+    await budget.getByText("剩余 500").waitFor();
+    await budget.locator("summary").press("Enter");
+    const amounts = budget.locator("dd");
+    assert.deepEqual(await amounts.allTextContents(), ["1,000", "500"]);
+    usage(1500, 1000, 1500);
+    await budget.getByText("已达到预算").waitFor();
+    assert.deepEqual(await amounts.allTextContents(), ["未提供", "1,500", "500"]);
+    assert.equal(await budget.locator(".budget-track > span").evaluate(el => el.style.width), "100%");
+    usage(12500000, 0, 13000000);
+    await budget.getByText("未设上限").waitFor();
+    await budget.getByText(/没有区分上报/).waitFor();
+    assert.equal(await budget.locator(".budget-track").count(), 0);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
   });
 

@@ -1,3 +1,4 @@
+.quality-panel .section-head { flex-wrap: wrap; }
 .quality-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
@@ -11,10 +12,57 @@
 .quality-grid h3 { color: var(--fg); margin: 0 0 8px; font-size: 14px; }
 .quality-grid p { margin: 0; white-space: pre-wrap; }
 .quality-grid small { color: var(--muted); }
-.quality-grid ol { padding-left: 20px; }
-.quality-grid li + li { margin-top: 10px; }
 .quality-warning { color: var(--warn); }
 .quality-result { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
 .quality-result .status-pill { justify-self: start; }
+.quality-result:has(.quality-warning) .status-pill[data-status="success"] {
+  background: var(--warn-soft);
+  border-color: var(--warn-border);
+  color: var(--warn);
+}
 .quality-result + .quality-result { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
 .quality-counts { display: flex; flex-wrap: wrap; gap: 6px 14px; font-variant-numeric: tabular-nums; }
+.review-filters, .review-matches, .review-location {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.review-filters { margin-top: 4px; }
+.review-filters button {
+  min-height: 34px;
+  padding: 4px 12px;
+  color: var(--fg-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: transparent;
+}
+.quality-grid [data-level="high"] { color: var(--crit); }
+.quality-grid [data-level="medium"] { color: var(--warn); }
+.review-filters button:hover, .review-filters [aria-pressed="true"] {
+  border-color: currentColor;
+  background: color-mix(in srgb, currentColor 8%, var(--surface));
+}
+.review-issues .search-input { min-width: 0; width: 100%; margin-top: 10px; }
+.review-matches { justify-content: space-between; min-height: 36px; margin-top: 4px; }
+.review-issues ol { margin: 0; padding-left: 20px; }
+.review-issues li { padding-block: 10px; border-top: 1px solid var(--line); }
+.review-location { margin-bottom: 6px; }
+.review-location b { font-weight: 650; }
+.review-location code { flex: 1 1 10em; min-width: 0; font: 12px/1.5 var(--font-mono); }
+.review-location .button { color: var(--accent); }
+.review-issues p { color: var(--fg); font-size: 13px; }
+.review-issues .review-suggestion { color: var(--fg-secondary); margin-top: 3px; }
+@media (max-width: 680px) {
+  .quality-grid { padding: 14px; }
+  .quality-panel .button, .quality-panel summary, .review-filters button, .review-issues .search-input {
+    min-height: 44px;
+  }
+  .review-filters button { min-width: 44px; padding-inline: 9px; }
+  .quality-panel summary { padding-block: 12px; }
+  .review-matches { min-height: 48px; }
+  .review-issues .search-input { font-size: 16px; margin: 0; }
+}

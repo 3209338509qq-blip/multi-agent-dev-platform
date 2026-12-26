@@ -9,7 +9,7 @@ import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { chromium } from "playwright";
+import { browserType } from "./browser.mjs";
 import { createServer as createViteServer } from "vite";
 
 const backendDir = fileURLToPath(new URL("../../backend/", import.meta.url));
@@ -89,7 +89,7 @@ async function verifyFile(page, scope, label, filename, content) {
   assert.deepEqual(await readFile(await download.path()), Buffer.from(content));
 }
 
-test("integrated demo with FastAPI, SQLite, Vite and Chromium", { timeout: 90000 }, async (t) => {
+test("integrated demo with FastAPI, SQLite, Vite and " + browserType.name(), { timeout: 90000 }, async (t) => {
   const state = await mkdtemp(join(tmpdir(), "madp-browser-"));
   let backendPort;
   let backendURL;
@@ -158,7 +158,7 @@ test("integrated demo with FastAPI, SQLite, Vite and Chromium", { timeout: 90000
   });
   await vite.listen();
   const base = "http://127.0.0.1:" + vite.httpServer.address().port;
-  browser = await chromium.launch();
+  browser = await browserType.launch();
 
   async function openPage() {
     const context = await browser.newContext({ baseURL: base, acceptDownloads: true });
@@ -449,8 +449,16 @@ test("integrated demo with FastAPI, SQLite, Vite and Chromium", { timeout: 90000
     assert((await renderedSeqs(page)).length < rest.length);
     await page.setViewportSize({ width: 375, height: 812 });
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    assert.equal(await page.getByText(/已启动第 .* 轮增量迭代/).count(), 0);
+    assert(await page.locator(".project-heading .actions button").evaluateAll(buttons =>
+      buttons.length === 3 && buttons.every(button => button.getBoundingClientRect().height >= 44)));
     await evidence(page, "05-mobile-iteration.png");
-    await page.getByRole("button", { name: "交付记录" }).click();
+    const receipt = page.getByRole("region", { name: "本次交付" });
+    await receipt.getByText("测试通过 1 / 1", { exact: true }).waitFor();
+    // The scripted review in browser_fixture succeeds without recording a verdict.
+    await receipt.getByText("未记录审查结论", { exact: true }).waitFor();
+    assert.equal(await receipt.getByText("审查通过", { exact: true }).count(), 0);
+    await receipt.getByRole("button", { name: "版本详情" }).click();
     const deliveries = page.getByRole("region", { name: "交付记录" });
     assert.equal(await deliveries.getByRole("article").count(), 2);
     await deliveries.getByText("第 2 次运行 · 迭代 #1").waitFor();
@@ -499,6 +507,13 @@ test("integrated demo with FastAPI, SQLite, Vite and Chromium", { timeout: 90000
     await current.getByText("两个版本的文件内容相同。").waitFor();
     const local = join(state, "workspace", "projects", id, "src/frontend/index.html");
     await writeFile(local, "<p>本地手动修改</p>\n");
+    const snapshot = page.waitForEvent("download");
+    await receipt.getByRole("button", { name: "下载交付 ZIP" }).click();
+    const archive = await snapshot;
+    assert.match(archive.suggestedFilename(), /-run-2-[a-f0-9]{10}\.zip$/);
+    assert.equal(execFileSync(python, ["-c",
+      "import sys,zipfile; print(zipfile.ZipFile(sys.argv[1]).read('src/frontend/index.html').decode().strip())",
+      await archive.path()], { encoding: "utf8" }).trim(), "<p>验收前端 · 新增筛选</p>");
     await current.getByRole("button", { name: "刷新差异" }).click();
     await current.locator(".delivery-changes summary").click();
     await current.getByText("+<p>本地手动修改</p>", { exact: true }).waitFor();
@@ -688,8 +703,21 @@ test("integrated demo with FastAPI, SQLite, Vite and Chromium", { timeout: 90000
     offline = false;
     await observer.getByText("project_cancelled", { exact: true }).waitFor();
     const seqs = rest.map((event) => event.seq);
-    assert.deepEqual(await renderedSeqs(observer), seqs);
-    assert.deepEqual(await renderedSeqs(controller), seqs);
+    for (const page of [observer, controller]) {
+      const latest = await renderedSeqs(page);
+      assert.deepEqual(latest, seqs.slice(-100));
+      const all = [...latest];
+      const older = page.getByRole("button", { name: "更早事件" });
+      while (await older.isEnabled()) {
+        await older.click();
+        const batch = await renderedSeqs(page);
+        assert(batch.length > 0 && batch.length <= 100 && batch.at(-1) < all[0]);
+        all.unshift(...batch);
+      }
+      assert.deepEqual(all, seqs);
+      await page.getByRole("button", { name: "回到最新事件" }).click();
+      assert.deepEqual(await renderedSeqs(page), latest);
+    }
     assert.equal(new Set(seqs).size, seqs.length);
     assert(cursorRequests.slice(1).includes(seen.at(-1) + 1));
     const hash = createHash("sha256").update(JSON.stringify(seqs)).digest("hex");

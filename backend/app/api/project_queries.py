@@ -1,4 +1,5 @@
 """Project details, task graphs, paginated activity and delivery reports."""
+from collections import defaultdict
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 from sqlalchemy import and_, func, select, true
@@ -19,6 +20,7 @@ from app.services.event_types import (
 from app.services.report import build_project_report
 
 router = APIRouter()
+LIVE_TASKS = (TaskStatus.RUNNING, TaskStatus.RETRYING)
 
 
 @router.get("", response_model=list[ProjectOut])
@@ -36,6 +38,11 @@ async def search_projects(body: ProjectSearch, db: AsyncSession = Depends(get_db
         matches.append(active)
     elif body.category != "all":
         matches.append(Project.status == ProjectStatus(body.category))
+    if body.stage:
+        statuses = LIVE_TASKS if body.category == "active" else (TaskStatus.FAILED,)
+        matches.append(select(Task.id).where(
+            Task.project_id == Project.id, Task.agent_role == body.stage, Task.status.in_(statuses),
+        ).exists())
     if body.query:
         text = Project.name.icontains(body.query, autoescape=True)
         if body.scope == "all":
@@ -61,13 +68,25 @@ async def search_projects(body: ProjectSearch, db: AsyncSession = Depends(get_db
             func.substr(Project.requirement, 1, 160).label("requirement"),
         ).where(predicate).order_by(order, Project.id)
             .offset((page - 1) * body.limit).limit(body.limit))).mappings().all()
-        tasks = await db.execute(select(
-            Task.project_id, func.count(), func.count().filter(Task.status == TaskStatus.SUCCESS),
-        ).where(Task.project_id.in_([row["id"] for row in rows])).group_by(Task.project_id))
-        progress = {key: (total, done) for key, total, done in tasks}
+        # A bounded number of enum groups per visible project, even for long histories.
+        grouped = (Task.project_id, Task.status, Task.agent_role)
+        tasks = await db.execute(select(*grouped, func.count()).where(
+            Task.project_id.in_([row["id"] for row in rows])
+        ).group_by(*grouped).order_by(*grouped))
+        progress = defaultdict(list)
+        for key, status, role, count in tasks:
+            progress[key].append((status, role, count))
         for row in rows:
-            total, done = progress.get(row["id"], (0, 0))
-            items.append(dict(row, task_count=total, completed_tasks=done))
+            groups = progress[row["id"]]
+            stages = [
+                {"role": role, "status": status.value, "count": n}
+                for status, role, n in groups
+                if (row["status"] in ACTIVE_PROJECT_STATUSES and status in LIVE_TASKS)
+                or (row["status"] == ProjectStatus.FAILED and status == TaskStatus.FAILED)
+            ]
+            items.append(dict(row, task_count=sum(n for _, _, n in groups), stages=stages,
+                              completed_tasks=sum(n for s, _, n in groups if s == TaskStatus.SUCCESS),
+                              blocked_tasks=sum(n for s, _, n in groups if s == TaskStatus.BLOCKED)))
     return dict(counts, page=page, items=items)
 
 

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { chromium } from "playwright";
+import { browserType, nextControlKey } from "./browser.mjs";
 import { createServer } from "vite";
 
 test("directory shortcuts, search scope and keyboard navigation", { timeout: 30000 }, async t => {
@@ -12,7 +12,7 @@ test("directory shortcuts, search scope and keyboard navigation", { timeout: 300
   });
   t.after(() => vite.close());
   await vite.listen();
-  const browser = await chromium.launch();
+  const browser = await browserType.launch();
   t.after(() => browser.close());
   const page = await browser.newPage();
   page.setDefaultTimeout(5000);
@@ -20,8 +20,10 @@ test("directory shortcuts, search scope and keyboard navigation", { timeout: 300
   page.on("pageerror", error => errors.push(error.message));
   const projects = [
     { id: "a", name: "研发 [A+]", status: "completed", requirement: "安全显示 <b>[A+]</b>" },
-    { id: "b", name: "排期", status: "failed", requirement: "排期".repeat(60) + "按 [A+] 分类" },
-    { id: "c", name: "试运行", status: "coding", requirement: "场次预约" },
+    { id: "b", name: "排期", status: "failed", requirement: "排期".repeat(60) + "按 [A+] 分类",
+      stages: [{ role: "test", status: "failed", count: 1 }], blocked_tasks: 2 },
+    { id: "c", name: "试运行", status: "coding", requirement: "场次预约",
+      stages: [{ role: "backend", status: "retrying", count: 2 }, { role: "frontend", status: "running", count: 1 }] },
     { id: "d", name: "D".repeat(255), status: "planning", requirement: "业务".repeat(80) + "尾部", updated_at: "bad" },
   ].map(project => ({
     completed_tasks: project.status === "completed" ? 7 : 0, task_count: 7,
@@ -32,8 +34,9 @@ test("directory shortcuts, search scope and keyboard navigation", { timeout: 300
     const path = new URL(route.request().url()).pathname;
     const send = json => route.fulfill({ json });
     if (path === "/api/projects/search") {
-      const { scope, category, query } = route.request().postDataJSON();
-      const items = projects.filter(p => (category === "all" || p.status === category) &&
+      const { scope, category, query, stage } = route.request().postDataJSON();
+      const items = projects.filter(p => (category === "all" || p.status === (category === "active" ? "coding" : category)) &&
+        (!stage || p.stages?.some(s => s.role === stage)) &&
         (p.name.includes(query) || (scope !== "name" && p.requirement.includes(query))))
         .map(p => ({ ...p, requirement: p.requirement.slice(0, 160) }));
       return send({ items, page: 1, matched: items.length, total: projects.length, active: 1, failed: 1, completed: 1 });
@@ -52,6 +55,7 @@ test("directory shortcuts, search scope and keyboard navigation", { timeout: 300
   await completed.waitFor();
   assert.equal(await completed.getByRole("link").count(), 3);
   assert.equal(await card("排期").getByRole("link", { name: /运行历史/ }).getAttribute("href"), "#/projects/b/runs");
+  assert.equal(await card("排期").getByRole("link", { name: /测试与审查/ }).getAttribute("href"), "#/projects/b/quality");
   assert.equal(await card("试运行").getByRole("link", { name: /交付记录/ }).count(), 0);
   assert.equal(await card("D".repeat(255)).getByRole("link", { name: /运行历史/ }).count(), 0);
   const button = name => page.getByRole("button", { name, exact: true });
@@ -62,6 +66,8 @@ test("directory shortcuts, search scope and keyboard navigation", { timeout: 300
       await button(name).click();
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       assert(await completed.evaluate(el => el.scrollWidth <= el.clientWidth), name + width);
+      assert(await card("试运行").getByText(/后端开发 重试中 × 2 · 前端开发 执行中/).isVisible());
+      assert(await card("排期").getByText(/自动测试 失败 · 2 项受阻/).isVisible());
       assert(await completed.locator(".project-links").evaluate(el =>
         el.firstElementChild.getBoundingClientRect().top < el.lastElementChild.getBoundingClientRect().bottom &&
         el.firstElementChild.getBoundingClientRect().bottom > el.lastElementChild.getBoundingClientRect().top
@@ -84,7 +90,7 @@ test("directory shortcuts, search scope and keyboard navigation", { timeout: 300
   assert.deepEqual(await completed.locator("mark").allTextContents(), ["[A+]"]);
   const runs = completed.getByRole("link", { name: /运行历史/ });
   await completed.getByRole("button").focus();
-  await page.keyboard.press("Tab");
+  await page.keyboard.press(nextControlKey);
   assert(await runs.evaluate(el => el === document.activeElement));
   await page.keyboard.press("Enter");
   await page.waitForURL(url => url.hash === "#/projects/a/runs");
@@ -102,6 +108,20 @@ test("directory shortcuts, search scope and keyboard navigation", { timeout: 300
   assert.equal(await search.inputValue(), "");
   assert.equal(await button("查看失败 · 1").getAttribute("aria-pressed"), "true");
   assert(await button("失败").evaluate(el => el === document.activeElement));
+  const failure = page.getByRole("combobox", { name: "失败环节" });
+  assert.equal(await failure.locator("option[value=debug]").count(), 0);
+  assert.equal(await failure.locator("option[value=test]").textContent(), "自动测试与修复");
+  await failure.selectOption("backend");
+  await page.getByText("匹配 0 / 4 个项目").waitFor();
+  await failure.selectOption("test");
+  await card("排期").waitFor();
+  await button("运行中").click();
+  const active = page.getByRole("combobox", { name: "执行环节" });
+  assert.equal(await active.inputValue(), "");
+  await active.selectOption("frontend");
+  await card("试运行").waitFor();
+  await button("失败").click();
+  assert.equal(await failure.inputValue(), "");
   await search.fill("[A+]");
   await card("排期").waitFor();
   assert(!(await nameOnly.isChecked()));

@@ -8,7 +8,7 @@ import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { chromium } from "playwright";
+import { browserType } from "./browser.mjs";
 import { createServer as createViteServer } from "vite";
 
 const backendDir = fileURLToPath(new URL("../../backend/", import.meta.url));
@@ -94,7 +94,7 @@ test("v1.5.0 workbench: edit project, export report, inline edit artifact, comma
   await vite.listen();
   const base = "http://127.0.0.1:" + vitePort;
 
-  browser = await chromium.launch();
+  browser = await browserType.launch();
   const context = await browser.newContext({ baseURL: base, acceptDownloads: true });
   const page = await context.newPage();
   page.setDefaultTimeout(10000);

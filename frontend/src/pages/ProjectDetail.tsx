@@ -1,6 +1,8 @@
 import ProjectEditor, { changedFields, startDraft, type ProjectDraft } from "./ProjectEditor";
 import DeliveryHistory from "./DeliveryHistory";
+import DeliveryReceipt from "./DeliveryReceipt";
 import RunHistory from "./RunHistory";
+import RunBudget, { type Usage } from "./RunBudget";
 import QualityPanel from "./QualityPanel";
 import ProjectArtifacts from "./ProjectArtifacts";
 import ProjectNavigation from "./ProjectNavigation";
@@ -19,15 +21,20 @@ const ACTIVE_STATUSES = new Set(["architecting", "coding", "testing", "reviewing
 
 type ProjectAction = "run" | "cancel" | "delete" | "iterate" | "publish" | "edit";
 
+function tokenCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
 function summarizeRun(events: Event[]) {
   const activeSkills = new Map<string, string[]>();
-  let usage: { used: number; limit: number; estimated: number } | undefined;
+  let usage: Usage | undefined;
   // Only the latest run contributes to the live counters and task badges.
   for (let i = events.length - 1; i >= 0; i--) {
     const event = events[i];
     const { run_tokens, token_budget, estimated_tokens } = event.payload ?? {};
-    if (!usage && typeof run_tokens === "number" && typeof token_budget === "number") {
-      usage = { used: run_tokens, limit: token_budget, estimated: typeof estimated_tokens === "number" ? estimated_tokens : 0 };
+    if (!usage && tokenCount(run_tokens) && tokenCount(token_budget)) {
+      const estimated = tokenCount(estimated_tokens) && estimated_tokens <= run_tokens ? estimated_tokens : undefined;
+      usage = { used: run_tokens, limit: token_budget, estimated };
     }
     const ids = event.payload?.skill_ids;
     if (event.type === "agent_started" && event.task_id && !activeSkills.has(event.task_id) && Array.isArray(ids)) {
@@ -59,14 +66,16 @@ function Requirement({ text }: { text: string }) {
   );
 }
 
-export default function ProjectDetail({ projectId, view, startSeq, onView, onBack, dirty, onDirtyChange }: {
+export default function ProjectDetail({ projectId, view, viewRequest, startSeq, onView, onSettings, onBack, dirty, onDirtyChange }: {
   projectId: string; view: ProjectView; startSeq?: number | null; onView: (view: ProjectView, startSeq?: number) => void;
+  viewRequest: number;
+  onSettings?: () => void;
   onBack: () => void; dirty: boolean; onDirtyChange: (dirty: boolean) => void;
 }) {
   const { project, setProject, metrics, connection, events, loadError, load, isCurrent } = useProjectSync(projectId);
   const [pendingAction, setPendingAction] = useState<ProjectAction | null>(null);
   const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState<string | { iteration: number }>("");
   const [deleteVersion, setDeleteVersion] = useState<string>();
 
   // 编辑项目面板状态
@@ -97,6 +106,7 @@ export default function ProjectDetail({ projectId, view, startSeq, onView, onBac
   const [restored, setRestored] = useState(0);
   const [selectedId, setSelectedId] = useState("");
   const [inspection, setInspection] = useState(0);
+  const [location, setLocation] = useState<{ path: string; line?: number; request: number }>();
   const onShowRuns = useCallback(() => onView("runs"), [onView]);
   const { usage, activeSkills, failure } = useMemo(() => summarizeRun(events), [events]);
 
@@ -146,7 +156,7 @@ export default function ProjectDetail({ projectId, view, startSeq, onView, onBac
       const res = await iterateProject(projectId, feedback.trim(), iterationVersion);
       setFeedback("");
       setShowIterate(false);
-      setNotice(`已启动第 ${res.iteration} 轮增量迭代`);
+      setNotice({ iteration: res.iteration });
     });
   };
 
@@ -203,6 +213,7 @@ export default function ProjectDetail({ projectId, view, startSeq, onView, onBac
   const tasks = project.tasks || [];
   const selected = tasks.find(t => t.id === selectedId);
   const isActive = ACTIVE_STATUSES.has(project.status);
+  const message = typeof notice === "string" ? notice : isActive ? `已启动第 ${notice.iteration} 轮增量迭代` : "";
   const canIterate = ["completed", "failed", "cancelled"].includes(project.status);
   const origin = project.config?.forked_from as { project_id?: string; commit?: string } | undefined;
   const githubUrl = typeof project.config?.github_url === "string" ? project.config.github_url : "";
@@ -228,7 +239,7 @@ export default function ProjectDetail({ projectId, view, startSeq, onView, onBac
         )}
       </div>
 
-      <section className="project-heading">
+      <section className="project-heading" data-state={project.status}>
         <div>
           <p className="eyebrow">研发工作台 / 项目详情</p>
           <h1 id="project-title" tabIndex={-1}>{project.name}</h1>
@@ -245,12 +256,7 @@ export default function ProjectDetail({ projectId, view, startSeq, onView, onBac
               </a>
             </p>
           )}
-          {usage && <p className="subtle mono" title="未返回用量时按输入和输出文本估算，仅用于预算控制">
-            本次运行 Token 用量 {usage.used.toLocaleString("zh-CN")}
-            {usage.limit > 0 && ` / ${usage.limit.toLocaleString("zh-CN")}`}
-            {usage.estimated > 0 && `（含估算 ${usage.estimated.toLocaleString("zh-CN")}）`}
-            {usage.limit > 0 && usage.used >= usage.limit && "（已达到预算）"}
-          </p>}
+          {usage && <RunBudget {...usage} />}
         </div>
         <div className="actions">
           <span className="status-pill" data-status={project.status}>{projectStatus(project.status)}</span>
@@ -288,8 +294,10 @@ export default function ProjectDetail({ projectId, view, startSeq, onView, onBac
         </div>
       </section>
 
+      {project.status === "completed" && <DeliveryReceipt projectId={projectId} events={events}
+        onDetails={() => { setInspection(n => n + 1); onView("deliveries"); }} />}
       {(isActive || project.status === "failed") && <ProjectActivity tasks={tasks}
-        failed={project.status === "failed"} reason={failure}
+        failed={project.status === "failed"} reason={failure} onSettings={onSettings}
         onInspect={id => {
           setSelectedId(id);
           setInspection(n => n + 1);
@@ -297,7 +305,7 @@ export default function ProjectDetail({ projectId, view, startSeq, onView, onBac
         }}
         onQuality={() => { setInspection(n => n + 1); onView("quality"); }} />}
       {error && <p role="alert" className="error-note">{error}</p>}
-      {notice && <p role="status" className="success-note">{notice}</p>}
+      {message && <p role="status" className="success-note">{message}</p>}
       {loadError && <div role="alert" className="error-note">
         项目状态刷新失败，当前信息可能已过期。{loadError}
         <button className="button compact" onClick={load}>重新加载</button>
@@ -383,7 +391,7 @@ export default function ProjectDetail({ projectId, view, startSeq, onView, onBac
 
       {metrics && metrics.total_runs > 0 && <ProjectMetricsBar metrics={metrics} />}
 
-      <ProjectNavigation view={view} onView={onView} inspection={inspection} filesDirty={filesDirty}>
+      <ProjectNavigation view={view} onView={onView} inspection={inspection + viewRequest} filesDirty={filesDirty}>
         {view === "runs" && startSeq === null && <section className="panel history" aria-label="运行记录">
           <div role="alert" className="error-note">运行链接的轮次参数无效。
             <button type="button" className="button compact" onClick={onShowRuns}>清除筛选</button>
@@ -395,12 +403,18 @@ export default function ProjectDetail({ projectId, view, startSeq, onView, onBac
         {view === "deliveries" && <DeliveryHistory events={events} project={project}
           onInspect={seq => onView("runs", seq)}
           workspaceRevision={saved + restored} onRestore={() => setRestored(n => n + 1)} />}
-        {view === "quality" && <QualityPanel tasks={tasks} projectId={projectId} />}
+        {(view === "quality" || location) && <div hidden={view !== "quality"}>
+          <QualityPanel tasks={tasks} projectId={projectId}
+          onLocate={(path, line) => {
+            setLocation(prev => ({ path, line, request: (prev?.request ?? 0) + 1 }));
+            onView("files");
+          }} />
+        </div>}
         <ProjectTasks visible={view === "tasks"} tasks={tasks} metrics={metrics} connection={connection}
           events={events} activeSkills={activeSkills} selectedId={selectedId} setSelectedId={setSelectedId}
           onShowRuns={onShowRuns} />
 
-        <ProjectArtifacts key={projectId} projectId={projectId} projectStatus={project.status}
+        <ProjectArtifacts key={projectId} projectId={projectId} projectStatus={project.status} location={location} focusLocation={view === "files"}
           restored={restored} onDirtyChange={setFilesDirty} onSave={() => setSaved(n => n + 1)} />
       </ProjectNavigation>
     </div>

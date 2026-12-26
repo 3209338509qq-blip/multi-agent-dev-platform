@@ -1,0 +1,32 @@
+.cmd-palette {
+  display: flex;
+  flex-direction: column;
+}
+
+.cmd-keys {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.cmd-view {
+  min-height: 44px;
+}
+
+.cmd-view .cmd-item-main {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+@media (max-width: 680px) {
+  .cmd-palette .cmd-input-row input {
+    font-size: 16px;
+  }
+
+  .cmd-keys {
+    display: none;
+  }
+}

@@ -23,13 +23,33 @@ from app.llm import (
 from app.llm.usage import charge_estimate, check_budget, mark_permanent_failure, record_usage
 
 
-class _PermanentHTTPError(httpx.HTTPStatusError):
-    """Some providers return 429 for exhausted credit, which backoff cannot fix."""
+class ModelHTTPError(httpx.HTTPStatusError):
+    """Expose only a locally generated hint, even if the gateway echoed the request."""
+
+    def __init__(self, response: httpx.Response, *, exhausted: bool) -> None:
+        status = response.status_code
+        self.permanent = exhausted or (status < 500 and status not in (408, 429))
+        hint = {
+            400: "请检查模型名称及请求参数",
+            401: "请检查 API Key 或上游登录状态",
+            403: "请检查模型访问权限",
+            404: "请检查接口地址及模型名称",
+            408: "模型请求超时，请稍后重试",
+            413: "请求内容过大，请缩短输入或检查网关限制",
+            429: "请求过于频繁，请稍后重试",
+            502: "模型网关未收到有效响应，请检查上游服务。使用本地中转时，请确认客户端仍已登录",
+            503: "模型服务暂不可用，请稍后重试",
+            504: "模型网关等待上游响应超时，请检查服务状态和网关超时设置",
+        }.get(status, "请检查接口地址或服务状态")
+        if exhausted:
+            hint = "模型服务额度不足，请检查余额及配额"
+        self.public_message = f"模型接口返回 HTTP {status}，{hint}"
+        super().__init__(self.public_message, request=response.request, response=response)
 
 
 def _is_retryable(exc: BaseException) -> bool:
-    if isinstance(exc, _PermanentHTTPError):
-        return False
+    if isinstance(exc, ModelHTTPError):
+        return not exc.permanent
     if isinstance(exc, httpx.HTTPStatusError):
         return exc.response.status_code in (408, 429) or exc.response.status_code >= 500
     return isinstance(exc, httpx.TransportError)
@@ -78,17 +98,10 @@ def _read_response(resp: httpx.Response, requested_model: str, api_key: str) -> 
     exhausted = any(c in ("insufficient_quota", "insufficient_balance", "billing_hard_limit_reached")
                     for c in codes)
     if not 200 <= status < 300:
-        permanent = exhausted or (status < 500 and status not in (408, 429))
-        if permanent:
+        failure = ModelHTTPError(resp, exhausted=exhausted)
+        if failure.permanent:
             mark_permanent_failure()
-        hint = {
-            400: "请检查模型名称及请求参数", 401: "请检查 API Key", 403: "请检查模型访问权限",
-            404: "请检查接口地址及模型名称", 429: "请求过于频繁，请稍后重试",
-        }.get(status, "请检查接口地址或服务状态")
-        if exhausted:
-            hint = "模型服务额度不足，请检查余额及配额"
-        error_type = _PermanentHTTPError if permanent else httpx.HTTPStatusError
-        raise error_type(f"模型接口返回 HTTP {status}，{hint}", request=resp.request, response=resp)
+        raise failure
     if not isinstance(data, dict):
         _reject("模型接口未返回 JSON 对象，请检查 Base URL 和 Chat Completions 兼容性。")
     if exhausted:

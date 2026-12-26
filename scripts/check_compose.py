@@ -7,7 +7,7 @@ import shlex
 import subprocess
 from tempfile import TemporaryDirectory
 import time
-from uuid import uuid4
+from uuid import UUID, uuid4
 from zipfile import ZipFile
 
 import httpx
@@ -89,18 +89,50 @@ def verify_delivery(client, path, event):
 
 
 def check_historical_usage(compose, client, path):
-    # Only the disposable database contains this single fixture project.
-    compose("exec", "-T", "postgres", "psql", "-U", "madp", "-d", "madp", "-v", "ON_ERROR_STOP=1", "-c", """
-        UPDATE events SET payload = jsonb_set(payload::jsonb, '{total_tokens}', '2147483648')::json
-            WHERE id = (SELECT min(id) FROM events WHERE type = 'agent_completed');
-        UPDATE events SET payload = jsonb_set(payload::jsonb, '{estimated_tokens}', '"invalid"')::json
-            WHERE type = 'project_completed';
+    project = UUID(path.rsplit("/", 1)[-1]).hex
+    compose("exec", "-T", "postgres", "psql", "-U", "madp", "-d", "madp", "-v", "ON_ERROR_STOP=1", "-c", f"""
+        UPDATE events SET payload = jsonb_set(payload::jsonb, '{{total_tokens}}', '2147483648')::json
+            WHERE id = (SELECT min(id) FROM events WHERE project_id = '{project}' AND type = 'agent_completed');
+        UPDATE events SET payload = jsonb_set(payload::jsonb, '{{estimated_tokens}}', '"invalid"')::json
+            WHERE project_id = '{project}' AND type = 'project_completed';
     """)
     metrics = client.get(path + "/metrics").raise_for_status().json()
     assert metrics["total_tokens"] == 2**31 + 4 * 36
     assert metrics["estimated_tokens"] == 0
     assert f"{metrics['total_tokens']:,}" in client.get(path + "/report").raise_for_status().text
     print("PostgreSQL large and malformed historical counters verified")
+
+
+def check_stage_search(compose, client, path):
+    # Exercise real PostgreSQL enum comparisons at the end of the disposable
+    # fixture's lifetime, without relying on timing the short scripted model calls.
+    project = UUID(path.rsplit("/", 1)[-1]).hex
+
+    def seed(statements):
+        compose("exec", "-T", "postgres", "psql", "-U", "madp", "-d", "madp",
+                "-v", "ON_ERROR_STOP=1", "-c", statements)
+
+    def search(category, stage):
+        return client.post("/api/projects/search", json={
+            "category": category, "stage": stage, "query": NAME, "limit": 1,
+        }).raise_for_status().json()
+
+    seed(f"""
+        UPDATE projects SET status = 'TESTING' WHERE id = '{project}';
+        UPDATE tasks SET status = 'RETRYING' WHERE project_id = '{project}' AND agent_role = 'TEST';
+    """)
+    row, = search("active", "test")["items"]
+    assert path.endswith("/" + row["id"]) and row["stages"] == [{"status": "retrying", "role": "test", "count": 1}]
+    assert search("active", "review")["matched"] == 0
+    seed(f"""
+        UPDATE projects SET status = 'FAILED' WHERE id = '{project}';
+        UPDATE tasks SET status = 'FAILED' WHERE project_id = '{project}' AND agent_role = 'TEST';
+        UPDATE tasks SET status = 'BLOCKED' WHERE project_id = '{project}' AND agent_role IN ('REVIEW', 'GIT');
+    """)
+    row, = search("failed", "test")["items"]
+    assert row["blocked_tasks"] == 2 and row["stages"] == [{"status": "failed", "role": "test", "count": 1}]
+    assert search("failed", "git")["matched"] == 0
+    print("PostgreSQL active, failed and blocked task filters verified")
 
 
 def check_stack(compose):
@@ -129,6 +161,7 @@ def check_stack(compose):
         subprocess.run(["node", "frontend/scripts/check-compose.mjs", web, path.split("/")[-1], NAME, "double"],
                        check=True, cwd=ROOT, timeout=60)
         check_historical_usage(compose, client, path)
+        check_stage_search(compose, client, path)
 
 
 @contextmanager

@@ -96,6 +96,8 @@ export type ProjectCategory = "all" | "planning" | "active" | "completed" | "fai
 export type ProjectSort = "updated" | "created" | "name";
 export type ProjectSummary = Pick<Project, "id" | "name" | "status" | "requirement" | "created_at" | "updated_at"> & {
   task_count: number; completed_tasks: number;
+  stages?: { role: string; status: "running" | "retrying" | "failed"; count: number }[];
+  blocked_tasks?: number;
 };
 export interface ProjectPage {
   total: number; active: number; completed: number; failed: number;
@@ -103,12 +105,14 @@ export interface ProjectPage {
 }
 export interface ProjectSearch {
   query: string; category?: ProjectCategory; scope?: "name" | "all";
+  stage?: string | null;
   sort?: ProjectSort; page?: number; limit?: number;
 }
 
 export function searchProjects(search: ProjectSearch, signal: AbortSignal): Promise<ProjectPage> {
   return request("/projects/search", {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(search),
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ...search, stage: search.stage ?? undefined }),
     signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
   });
 }

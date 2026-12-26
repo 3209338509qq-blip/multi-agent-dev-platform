@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { chromium } from "playwright";
+import { browserType } from "./browser.mjs";
 import { createServer } from "vite";
 
 test("artifact browser keeps source, clipboard and local preview scoped to their selection", { timeout: 30000 }, async t => {
@@ -11,7 +11,7 @@ test("artifact browser keeps source, clipboard and local preview scoped to their
   });
   t.after(() => vite.close());
   await vite.listen();
-  const browser = await chromium.launch();
+  const browser = await browserType.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
   page.setDefaultTimeout(5000);

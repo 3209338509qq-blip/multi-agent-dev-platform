@@ -5,7 +5,7 @@
 from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Annotated, Any, Literal
-from pydantic import BaseModel, Field, AfterValidator, ConfigDict
+from pydantic import BaseModel, Field, AfterValidator, ConfigDict, model_validator
 
 from app.models import AgentRole, ProjectStatus, RunStatus, TaskStatus
 
@@ -72,9 +72,22 @@ class ProjectSearch(BaseModel):
     query: str = Field("", max_length=255, pattern=r"^[^\x00]*$")
     scope: Literal["all", "name"] = "all"
     category: Literal["all", "active", "planning", "completed", "failed", "cancelled"] = "all"
+    stage: AgentRole | None = None
     sort: Literal["updated", "created", "name"] = "updated"
     page: int = Field(1, ge=1, strict=True)
     limit: int = Field(12, ge=1, le=50, strict=True)
+
+    @model_validator(mode="after")
+    def check_stage(self):
+        if self.stage and self.category not in ("active", "failed"):
+            raise ValueError("只能按执行中或失败的环节筛选")
+        return self
+
+
+class ProjectStage(BaseModel):
+    role: AgentRole
+    status: Literal["running", "retrying", "failed"]
+    count: int
 
 
 class ProjectSummary(BaseModel):
@@ -86,6 +99,8 @@ class ProjectSummary(BaseModel):
     updated_at: Timestamp
     task_count: int
     completed_tasks: int
+    stages: list[ProjectStage]
+    blocked_tasks: int
 
 
 class ProjectPage(BaseModel):

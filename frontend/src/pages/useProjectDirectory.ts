@@ -3,7 +3,7 @@ import { searchProjects, type ProjectPage, type ProjectSearch } from "../api";
 
 export type Filters = Required<Omit<ProjectSearch, "limit">>;
 
-export const defaultFilters: Filters = { query: "", scope: "all", category: "all", sort: "updated", page: 1 };
+export const defaultFilters: Filters = { query: "", scope: "all", category: "all", stage: null, sort: "updated", page: 1 };
 export const PAGE_SIZE = 12;
 
 type Result = { key: string; data: ProjectPage };

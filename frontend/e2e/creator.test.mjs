@@ -3,17 +3,17 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { chromium } from "playwright";
+import { browserType } from "./browser.mjs";
 import { createServer } from "vite";
 
-test("booking preset and local requirement checks preserve an editable draft", { timeout: 30000 }, async t => {
+async function openCreator(t) {
   const vite = await createServer({
     root: fileURLToPath(new URL("../", import.meta.url)), envFile: false,
     server: { host: "127.0.0.1", port: 0 },
   });
   t.after(() => vite.close());
   await vite.listen();
-  const browser = await chromium.launch();
+  const browser = await browserType.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 1280, height: 920 } });
   page.setDefaultTimeout(5000);
@@ -39,15 +39,20 @@ test("booking preset and local requirement checks preserve an editable draft", {
   const button = name => page.getByRole("button", { name, exact: typeof name === "string" });
   const form = page.getByRole("form", { name: "新建项目" });
   const requirement = form.getByLabel("软件需求", { exact: true });
-  const selection = () => requirement.evaluate(input => input.value.slice(input.selectionStart, input.selectionEnd));
   const fits = () => page.evaluate(() =>
     document.documentElement.scrollWidth <= innerWidth &&
-    [...document.querySelectorAll(".create-form, .template-grid, .preset-row")].every(el => el.scrollWidth <= el.clientWidth + 1));
+    [...document.querySelectorAll(".create-form, .template-grid, .preset-row, #template-preview")].every(el => el.scrollWidth <= el.clientWidth + 1));
   const evidence = process.env.MADP_E2E_EVIDENCE_DIR;
   if (evidence) await mkdir(evidence, { recursive: true });
 
   await page.goto("http://127.0.0.1:" + vite.httpServer.address().port);
   await button(/活动预约与候补/).waitFor();
+  return { page, button, errors, submissions, form, requirement, fits, evidence };
+}
+
+test("booking preset and local requirement checks preserve an editable draft", { timeout: 30000 }, async t => {
+  const { page, button, errors, submissions, form, requirement, fits, evidence } = await openCreator(t);
+  const selection = () => requirement.evaluate(input => input.value.slice(input.selectionStart, input.selectionEnd));
   if (evidence) await page.screenshot({ path: join(evidence, "templates.png"), fullPage: true });
   for (const width of [1440, 768, 360]) {
     await page.setViewportSize({ width, height: 800 });
@@ -77,8 +82,22 @@ test("booking preset and local requirement checks preserve an editable draft", {
   assert.equal(await requirement.evaluate(input => input.scrollTop), 0);
   assert.equal(await requirement.inputValue(), original);
 
-  // Add an optional sentence, edit it in place, then switch templates without losing changes.
+  // The keyword is in the middle of one long wrapped line. Counting newlines
+  // or always jumping to the start/end would leave the match invisible.
   await page.setViewportSize({ width: 390, height: 844 });
+  const side = "按单号显示库存变化，".repeat(45);
+  await requirement.fill(side + "手机" + side);
+  await requirement.evaluate(input => { input.scrollTop = 0; });
+  await button(/定位手机适配/).press("Enter");
+  await page.waitForFunction(() => document.activeElement.id === "project-requirement");
+  assert.equal(await selection(), "手机");
+  assert(await requirement.evaluate(input => {
+    const center = (input.scrollTop + input.clientHeight / 2) / input.scrollHeight;
+    return center > 0.35 && center < 0.65;
+  }));
+  await requirement.fill(original);
+
+  // Add an optional sentence, edit it in place, then switch templates without losing changes.
   await button(/补充验收测试/).click();
   await page.waitForFunction(() => document.activeElement.id === "project-requirement");
   const suggested = await selection();
@@ -107,5 +126,72 @@ test("booking preset and local requirement checks preserve an editable draft", {
   assert.equal(submissions.length, 1);
   assert.equal(submissions[0].requirement, updated);
   assert.equal(await requirement.inputValue(), updated);
+  assert.deepEqual(errors, []);
+});
+
+test("transfer template can be previewed by keyboard without replacing a mobile draft", { timeout: 30000 }, async t => {
+  const { page, button, errors, submissions, form, requirement, fits, evidence } = await openCreator(t);
+  const name = form.getByLabel("项目名称", { exact: true });
+  const preview = form.getByRole("region", { name: "模板预览" });
+  const stored = () => page.evaluate(() => sessionStorage.getItem("madp:project-draft:v1"));
+  await page.setViewportSize({ width: 320, height: 670 });
+  const theme = page.getByRole("combobox", { name: "外观" });
+  await theme.selectOption("dark");
+  await page.waitForFunction(() => document.documentElement.dataset.theme === "dark");
+  assert(await fits());
+  await theme.selectOption("light");
+  assert(await fits());
+  await button(/多仓调拨/).press("Enter");
+  const transfer = await requirement.inputValue();
+  assert.equal(await name.inputValue(), "多仓调拨");
+  for (const rule of ["SKU", "预留", "收货", "撤销", "分别使用唯一业务单号", "幂等", "正整数", "SQLite", "并发超卖", "重启恢复"]) {
+    assert(transfer.includes(rule), rule);
+  }
+  assert(await fits());
+  await name.fill("我的仓库");
+  await requirement.fill("周末暂停调拨");
+  await page.locator("#skill-review").uncheck();
+  const draft = await stored();
+  assert.deepEqual(JSON.parse(draft).skillIds, []);
+  await button("预览模板").press("Enter");
+  assert(await form.locator(".preset-chip").evaluateAll(chips => chips.every(chip => chip.getBoundingClientRect().height >= 44)));
+  await button("库存台账").press("Enter");
+  assert.match(await preview.innerText(), /补货提醒/);
+  await button("多仓调拨").press("Space");
+  assert.equal(await button("多仓调拨").getAttribute("aria-pressed"), "true");
+  assert.deepEqual(await preview.locator("p").allTextContents(), transfer.split("\n"));
+  assert.equal(await stored(), draft);
+  assert(await fits());
+  if (evidence) await form.screenshot({ path: join(evidence, "transfer-preview-mobile.png") });
+  await button("收起").click();
+  await button("继续编辑草稿").click();
+  assert(await preview.isHidden());
+  assert.equal(await stored(), draft);
+  await button("预览模板").press("Enter");
+  await page.keyboard.press("Escape");
+  assert(await preview.isHidden());
+  assert(await button("预览模板").evaluate(el => el === document.activeElement));
+  await button("预览模板").press("Enter");
+  page.once("dialog", dialog => dialog.dismiss());
+  await button("使用此模板").press("Enter");
+  assert(await preview.isVisible());
+  assert.equal(await stored(), draft);
+  assert.equal(await name.inputValue(), "我的仓库");
+  assert.equal(await requirement.inputValue(), "周末暂停调拨");
+  page.once("dialog", dialog => dialog.accept());
+  await button("使用此模板").press("Enter");
+  await page.waitForFunction(() => document.activeElement.id === "project-requirement");
+  assert(await preview.isHidden());
+  assert.equal(await requirement.inputValue(), transfer);
+  assert.equal(await requirement.evaluate(field => field.scrollTop), 0);
+  assert.equal(await button("多仓调拨").getAttribute("aria-current"), "true");
+  await page.reload();
+  await page.locator("#skill-review").waitFor();
+  assert.equal(await page.locator("#skill-review").isChecked(), false);
+  assert.equal(await requirement.inputValue(), transfer);
+  assert.equal(submissions.length, 0);
+  await button("创建项目").click();
+  await form.getByRole("alert").waitFor();
+  assert.deepEqual(submissions, [{ name: "多仓调拨", requirement: transfer }]);
   assert.deepEqual(errors, []);
 });

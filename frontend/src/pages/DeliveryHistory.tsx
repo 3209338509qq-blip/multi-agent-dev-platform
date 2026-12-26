@@ -1,45 +1,10 @@
 import { useEffect, useState } from "react";
 import "./DeliveryHistory.css";
 import { runTimeline } from "./runTimeline";
-import { request, forkDelivery, downloadArtifacts, restoreDeliveryFile, type DeliveryVersion as Version, type Event, type Project } from "../api";
+import { request, forkDelivery, restoreDeliveryFile, type DeliveryVersion as Version, type Event, type Project } from "../api";
+import { errorMessage, TestEvidence, useVersionDownload, versionFor, type Evidence } from "./DeliveryReceipt";
 import { projectStatus } from "../status";
 import ProjectArtifacts, { FileDownload } from "./ProjectArtifacts";
-
-type Evidence = {
-  iteration?: number;
-  repairs?: number;
-  failure?: string;
-  tests?: {
-    passed?: number; failed?: number; skipped?: number; total?: number; smoke_only?: boolean;
-    report_valid?: boolean; sandbox?: string; exit_code?: number; phase?: string; status?: string; reused?: boolean; image_id?: string;
-  };
-  review_reused?: boolean;
-  retest_reason?: "source_changed" | "missing_revision" | "environment_changed";
-  verdict?: string;
-  commit?: string;
-  files?: string[];
-};
-
-function TestEvidence({ test }: { test: NonNullable<Evidence["tests"]> }) {
-  const { passed, failed, skipped, total, report_valid, status, exit_code } = test;
-  if (status === "blocked" || status === "pending") return <span>未执行测试</span>;
-  if (status === "cancelled") return <span>测试已取消</span>;
-  if (test.phase === "install") return <span>依赖安装失败，未执行测试</span>;
-  if (test.phase === "environment") return <span>环境创建失败，未执行测试</span>;
-  if (test.smoke_only) return <span>仅基础检查</span>;
-  if (report_valid === false) return <span>测试报告缺失或无效</span>;
-  const valid = report_valid && [passed, failed, skipped, total].every(n => Number.isInteger(n) && Number(n) >= 0)
-    && Number(passed) + Number(failed) + Number(skipped) === total;
-  if (!valid) return <span>{status === "failed" ? "测试未通过，缺少有效统计" : "暂无有效测试统计"}</span>;
-  const failedRun = status === "failed" || !!failed || (exit_code !== undefined && exit_code !== 0);
-  const label = failedRun ? "测试未通过" : !passed ? "无通过用例"
-    : status === "success" ? "测试通过" : "通过用例";
-  return <span data-kind={failedRun || !passed ? "failed" : undefined}>
-    {test.reused && "沿用上次结果 · "}{label} {passed} / {total}
-    {!!failed && ` · 失败 ${failed}`}{!!skipped && ` · 跳过 ${skipped}`}
-    {!!exit_code && ` · 退出码 ${exit_code}`}
-  </span>;
-}
 
 type Sides = { projectId: string; before?: Version; after?: Version };
 type Change = {
@@ -51,11 +16,6 @@ type Change = {
   truncated: boolean;
 };
 const changes = { added: "新增", deleted: "删除", modified: "修改" };
-
-function errorMessage(error: unknown) {
-  if (error instanceof DOMException && error.name === "TimeoutError") return "请求超时，请重试。";
-  return error instanceof Error ? error.message : "请检查网络后重试。";
-}
 
 function FileChange({ file, projectId, before, after, onRestored }: Sides & { file: Change; onRestored?: (path: string) => void }) {
   const [open, setOpen] = useState(false);
@@ -209,22 +169,10 @@ function VersionTools({ project, version, previous, workspaceRevision, onRestore
   const [mode, setMode] = useState<"history" | "workspace" | "files" | "fork" | null>(null);
   const [refresh, setRefresh] = useState(0);
   const [restored, setRestored] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const { download, busy, error } = useVersionDownload(projectId, version);
   const root = `/projects/${encodeURIComponent(projectId)}/deliveries/${version.seq}`;
   const selected = base ?? String(previous[0]?.seq ?? "");
   const url = root + "/diff" + (selected ? "?base_seq=" + selected : "");
-  async function download() {
-    setBusy(true);
-    setError("");
-    try {
-      await downloadArtifacts(projectId, version);
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setBusy(false);
-    }
-  }
   return <div className="delivery-tools">
     <div className="delivery-controls">
       <button type="button" className="button compact" aria-expanded={mode === "files"}
@@ -275,11 +223,9 @@ export default function DeliveryHistory({ events, project, onInspect, ...sync }:
   events: Event[]; project: Project; onInspect: (seq: number) => void;
 }) {
   const rows = runTimeline(events);
-  const versions = rows.flatMap(({ end, number }) => {
-    const commit = (end?.payload?.delivery as Evidence | undefined)?.commit;
-    return end?.type === "project_completed" && typeof commit === "string" &&
-      /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(commit)
-      ? [{ seq: end.seq, run: number, commit }] : [];
+  const versions = rows.flatMap(row => {
+    const version = versionFor(row);
+    return version ? [version] : [];
   });
   const iterations = Array.isArray(project.config.iterations) ? project.config.iterations : [];
   return <section className="panel deliveries" aria-label="交付记录">

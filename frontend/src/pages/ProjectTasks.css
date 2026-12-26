@@ -1,0 +1,32 @@
+.event-stream .section-head, .event-pager { flex-wrap: wrap; }
+.event-stream .event-filter:has(select) input { flex-basis: 100%; }
+.event-stream .event-filter select {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  font-size: 13px;
+}
+.event-stream .event-log {
+  overflow-anchor: none;
+  overscroll-behavior: contain;
+  scroll-margin-top: calc(var(--nav-offset) + 68px);
+}
+.event-stream .empty p { margin: 0 0 8px; }
+.event-pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin: 0 12px 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.event-stream .event-pager button { padding-inline: 8px; }
+.event-stream .resume-events { color: var(--accent); }
+@media (max-width: 680px) {
+  .event-stream :is(.button.compact, select, input) { min-height: 44px; }
+  .event-stream .event-log { max-height: min(440px, 52vh); }
+}

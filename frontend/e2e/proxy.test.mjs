@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { createServer as createBackend } from "node:http";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { chromium } from "playwright";
+import { browserType } from "./browser.mjs";
 import { createServer } from "vite";
 
 test("proxy preserves health status and rejects HTML in API reads and downloads", { timeout: 30000 }, async t => {
@@ -41,7 +41,7 @@ test("proxy preserves health status and rejects HTML in API reads and downloads"
     assert.deepEqual(await response.json(), { path });
   }
 
-  const browser = await chromium.launch();
+  const browser = await browserType.launch();
   t.after(() => browser.close());
   const page = await browser.newPage();
   await page.goto(base);

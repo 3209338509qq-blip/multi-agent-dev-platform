@@ -1,25 +1,15 @@
 """Exercise a delivered inventory ZIP using a separate two-service Compose project."""
 import argparse
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import subprocess
-from threading import Barrier
 
-from delivery_stack import ROOT, deployment, read_delivery
+from delivery_stack import ROOT, deployment, read_delivery, together
 
 
 def withdraw_together(client, path, delta, count):
-    barrier = Barrier(count, timeout=10)
-
-    def withdraw():
-        barrier.wait()
-        return client.post(path, json={"delta": delta}).status_code
-
-    with ThreadPoolExecutor(max_workers=count) as pool:
-        pending = [pool.submit(withdraw) for _ in range(count)]
-        return Counter(f.result() for f in pending)
+    return Counter(together(count, lambda _: client.post(path, json={"delta": delta}).status_code))
 
 
 def check_contention(client):

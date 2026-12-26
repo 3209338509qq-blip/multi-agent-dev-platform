@@ -32,7 +32,15 @@ test-model: ## 用当前终端显式提供的临时配置测试真实模型
 test-live: ## 真实模型 + 本机 Docker 全流程验收（会调用模型）
 	cd backend && uv run --frozen python ../scripts/live_delivery.py
 
-.PHONY: test-compose-live test-inventory-live resume-inventory-live verify-inventory test-booking-live verify-booking
+.PHONY: test-compose-live test-inventory-live resume-inventory-live verify-inventory test-booking-live verify-booking test-transfer-live verify-transfer
+test-transfer-live: ## 从空白工作台通过浏览器开发多仓调拨系统并验收（真实模型，限单轮）
+	cd backend && COMPOSE="$(COMPOSE)" uv run --frozen python -u ../scripts/live_compose.py --scenario transfer
+
+verify-transfer: ## 从多仓调拨交付 ZIP 全新部署并验收（指定 RUN_DIR，不调用模型）
+	@test -n "$$RUN_DIR" || { echo '请指定 RUN_DIR=dist/live/compose-transfer-...'; exit 2; }
+	@case "$$RUN_DIR" in /*) ;; *) RUN_DIR="$$PWD/$$RUN_DIR" ;; esac; \
+	cd backend && COMPOSE="$(COMPOSE)" uv run --frozen python -u ../scripts/verify_transfer.py "$$RUN_DIR"
+
 test-booking-live: ## 从零开发活动预约系统并独立部署验收（调用真实模型，不允许续跑）
 	cd backend && COMPOSE="$(COMPOSE)" uv run --frozen python -u ../scripts/live_compose.py --scenario booking
 
@@ -61,8 +69,12 @@ test-docker: sandbox-image ## 构建镜像并运行真实 Docker 验收
 	mkdir -p dist/live
 	cd backend && TMPDIR="$(CURDIR)/dist/live" MADP_DOCKER_TEST=1 uv run --frozen python -m pytest -q tests/test_sandbox.py
 
+.PHONY: test-webkit
 test-frontend: ## 运行 Chromium 端到端测试（需先安装浏览器）
 	cd frontend && npm run test:e2e
+
+test-webkit: ## 使用 WebKit 复测同一套前端流程
+	cd frontend && MADP_E2E_BROWSER=webkit npm run test:e2e
 
 build: ## 前端生产构建
 	cd frontend && npm run build

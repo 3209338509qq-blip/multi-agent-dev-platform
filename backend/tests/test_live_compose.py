@@ -25,7 +25,7 @@ REQUEST = {
 }
 
 
-@pytest.mark.parametrize("value", ["1", "29", "601", "120.5", "nan", "300\nEXTRA=1"])
+@pytest.mark.parametrize("value", ["1", "29", "1201", "120.5", "nan", "300\nEXTRA=1"])
 def test_smoke_timeout_rejects_invalid_values(live, monkeypatch, value):
     monkeypatch.setenv("MADP_SMOKE_TIMEOUT_SECONDS", value)
     with pytest.raises(SystemExit, match="TIMEOUT"):
@@ -35,8 +35,9 @@ def test_smoke_timeout_rejects_invalid_values(live, monkeypatch, value):
 def test_smoke_timeout(live, monkeypatch):
     monkeypatch.delenv("MADP_SMOKE_TIMEOUT_SECONDS", raising=False)
     assert live.model_timeout() == 185
-    monkeypatch.setenv("MADP_SMOKE_TIMEOUT_SECONDS", "390")
-    assert live.model_timeout() == 390
+    for value in (30, 390, 600, 1200):
+        monkeypatch.setenv("MADP_SMOKE_TIMEOUT_SECONDS", str(value))
+        assert live.model_timeout() == value
 
 
 def test_requires_explicit_host_credentials(live, monkeypatch):

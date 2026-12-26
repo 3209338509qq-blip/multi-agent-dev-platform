@@ -1,9 +1,11 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   listArtifacts, previewArtifact, downloadArtifacts, saveArtifactFile,
   getPreviewStatus, startPreview, stopPreview,
   type Artifact, type ArtifactPreview, type DeliveryVersion, type PreviewStatus,
 } from "../api";
+import DraftDiff from "./DraftDiff";
+import SourceViewer from "./SourceViewer";
 import "./ProjectArtifacts.css";
 
 function formatSize(bytes: number): string {
@@ -18,6 +20,7 @@ type Mode = typeof modes[number];
 const labels: Record<Mode, string> = { fullstack: "全栈", frontend: "前端", backend: "后端 API" };
 
 type Props = { projectId: string; projectStatus?: string; version?: DeliveryVersion };
+type ReviewLocation = { path: string; line?: number; request: number };
 
 function LocalPreview({ projectId, projectStatus, revision }: Props & { revision: number }) {
   const [status, setStatus] = useState<PreviewStatus>();
@@ -176,95 +179,11 @@ function downloadDraft(path: string, text: string) {
   window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
 
-function SourceViewer({ content, wrap }: { content: string; wrap: boolean }) {
-  const input = useRef<HTMLInputElement>(null);
-  const viewport = useRef<HTMLPreElement>(null);
-  const marker = useRef<HTMLElement>(null);
-  const [query, setQuery] = useState("");
-  const [index, setIndex] = useState(0);
-  const offsets = useMemo(() => {
-    if (!query) return [];
-    // Escape the literal query and preserve original offsets across Unicode case folds.
-    const pattern = new RegExp(query.replace(/[.*+?^$()|[\]{}\\]/g, "\\$&"), "giu");
-    const found: number[] = [];
-    let match;
-    while ((match = pattern.exec(content))) found.push(match.index);
-    return found;
-  }, [content, query]);
-  const current = offsets[index] ?? -1;
-  const line = useMemo(() => {
-    const breaks = /\r\n?|\n/g;
-    let count = 1;
-    while (breaks.exec(content) && (current === -1 || breaks.lastIndex <= current)) count++;
-    return count;
-  }, [content, current]);
-
-  useLayoutEffect(() => {
-    // Move only the code pane. Scrolling the whole document can hide the search controls.
-    const pane = viewport.current;
-    const hit = marker.current?.getClientRects()[0];
-    if (!pane || !hit) return;
-    const box = pane.getBoundingClientRect();
-    if (hit.top < box.top || hit.bottom > box.bottom)
-      pane.scrollTop += hit.top - box.top - (pane.clientHeight - hit.height) / 2;
-    if (hit.left < box.left || hit.right > box.right)
-      pane.scrollLeft += hit.left - box.left - Math.max(0, (pane.clientWidth - hit.width) / 2);
-  }, [current, query, wrap]);
-
-  function move(step: number) {
-    if (offsets.length) setIndex(i => (i + step + offsets.length) % offsets.length);
-  }
-
-  return (
-    <div className="artifact-source" onKeyDown={event => {
-      if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "f") {
-        event.preventDefault();
-        input.current?.focus();
-        input.current?.select();
-      } else if (event.key === "Enter" && event.target === input.current) {
-        event.preventDefault();
-        move(event.shiftKey ? -1 : 1);
-      } else if (event.key === "Escape" && query) {
-        event.preventDefault();
-        setQuery("");
-        setIndex(0);
-        input.current?.focus();
-      }
-    }}>
-      <div className="source-find" role="group" aria-label="源码查找">
-        <input type="search" ref={input} aria-label="查找文件内容" placeholder="查找文件内容…"
-          title="在源码中按 ⌘F 或 Ctrl+F 查找，Enter 下一处，Shift+Enter 上一处，Esc 清空"
-          spellCheck={false} autoComplete="off" autoCapitalize="none" enterKeyHint="search"
-          value={query} maxLength={512} onChange={event => {
-            setQuery(event.target.value);
-            setIndex(0);
-          }} />
-        <div className="source-results">
-          <span role="status" aria-atomic="true">
-            {!query ? line + " 行" : !offsets.length ? "无匹配" :
-              "第 " + line + " 行 · " + (index + 1) + "/" + offsets.length}
-          </span>
-          {query && <>
-            <button type="button" className="button compact" aria-label="上一处" title="上一处 (Shift+Enter)"
-              disabled={offsets.length < 2} onClick={() => move(-1)}>↑</button>
-            <button type="button" className="button compact" aria-label="下一处" title="下一处 (Enter)"
-              disabled={offsets.length < 2} onClick={() => move(1)}>↓</button>
-          </>}
-        </div>
-      </div>
-      <pre ref={viewport} tabIndex={0} data-wrap={wrap} aria-label="文件源码"><code>{current < 0 ? content : <>
-        {content.slice(0, current)}
-        <mark ref={marker}>{content.slice(current, current + query.length)}</mark>
-        {content.slice(current + query.length)}
-      </>}</code></pre>
-    </div>
-  );
-}
-
 function FilePreview({
-  projectId, path, version, canEdit, onSaved, draft, updateDraft,
+  projectId, path, version, canEdit, onSaved, draft, updateDraft, location, focusReview,
 }: Props & {
+  location?: ReviewLocation;
+  focusReview: (node: HTMLParagraphElement | null) => void;
   path: string; canEdit: boolean; onSaved: (updated: ArtifactPreview) => void;
   draft?: Draft; updateDraft: (draft?: Draft) => void;
 }) {
@@ -275,12 +194,16 @@ function FilePreview({
   const copyId = useRef(0);
   const [live, setLive] = useState(false);
   const [wrap, setWrap] = useState(true);
+  const [showChanges, setShowChanges] = useState(false);
   const conflict = draft && preview && draft.base.revision !== preview.revision;
   const bytes = draft ? new TextEncoder().encode(draft.text).byteLength : 0;
   const tooLarge = bytes > 256 * 1024;
   const [saveState, setSaveState] = useState<"idle" | "saved">("idle");
-
+  // A previous instance can still be saving this path after A → B → A.
+  // Until it settles a GET might return old bytes and a stale revision.
+  const waitForWrite = !!draft?.saving && !preview;
   useEffect(() => {
+    if (waitForWrite) return;
     let active = true;
     setError("");
     setPreview(undefined);
@@ -290,7 +213,7 @@ function FilePreview({
       e => { if (active) setError(message(e)); },
     );
     return () => { active = false; };
-  }, [projectId, path, version?.seq, attempt]);
+  }, [projectId, path, version?.seq, attempt, waitForWrite]);
 
   useEffect(() => {
     if (copyState !== "copied") return;
@@ -352,6 +275,10 @@ function FilePreview({
 
   return (
     <div className="file-preview">
+      {location && <p className="review-pointer" ref={focusReview} tabIndex={-1}>
+        审查位置{location.line && " · 第 " + location.line + " 行"}　
+        {draft ? "已保留编辑中的草稿，行号可能已变化。" : "显示当前工作区，内容可能与审查时不同。"}
+      </p>}
       <div className="preview-bar">
         <p className="preview-path" title={path}>{path}</p>
         <div className="actions">
@@ -368,6 +295,7 @@ function FilePreview({
               <button type="button" className="button compact" onClick={() => {
                 resetCopy();
                 setSaveState("idle");
+                setShowChanges(false);
                 updateDraft({ base: preview, text: preview.content });
               }}>
                 编辑文件
@@ -409,14 +337,22 @@ function FilePreview({
           <details><summary>查看编辑前的内容</summary><pre data-wrap="true">{draft.base.content || "（空文件）"}</pre></details>
           <strong>工作区最新内容</strong>
           <pre data-wrap="true" tabIndex={0}>{preview.content || "（空文件）"}</pre>
-          <button type="button" className="button compact" onClick={() => updateDraft({ base: preview, text: draft.text })}>
+          <button type="button" className="button compact" disabled={draft.saving}
+            onClick={() => updateDraft({ base: preview, text: draft.text })}>
             已核对，继续编辑草稿
           </button>
         </div>}
         {!canEdit && <p className="subtle" role="status">项目运行中，结束后才能保存草稿。</p>}
-        <p className={tooLarge ? "error-note" : "subtle"} role="status">
-          我的草稿 · {formatSize(bytes)} / 256 KiB{tooLarge && " · 内容过大，请缩减后再保存"}
-        </p>
+        <div className="draft-meta">
+          <p className={tooLarge ? "error-note" : "subtle"} role="status">
+            我的草稿 · {formatSize(bytes)} / 256 KiB{tooLarge && " · 内容过大，请缩减后再保存"}
+          </p>
+          <button type="button" className="button compact" aria-expanded={showChanges}
+            onClick={() => setShowChanges(open => !open)}>
+            {showChanges ? "收起改动" : "预览改动"}
+          </button>
+        </div>
+        {showChanges && <DraftDiff original={draft.base.content} text={draft.text} tooLarge={tooLarge} conflict={conflict} />}
         <textarea
           className="artifact-editor"
           aria-label="编辑文件内容"
@@ -433,7 +369,7 @@ function FilePreview({
       </>}
       {preview && !draft && !live && (
         preview.content.length
-          ? <SourceViewer content={preview.content} wrap={wrap} />
+          ? <SourceViewer content={preview.content} wrap={wrap} initialLine={location?.line} />
           : <p className="empty" role="status">空文件</p>
       )}
       {preview && !draft && live && (
@@ -448,8 +384,10 @@ function FilePreview({
   );
 }
 
-export default function ProjectArtifacts({ projectId, projectStatus, version, restored, onSave, onDirtyChange }: Props & {
+export default function ProjectArtifacts({ projectId, projectStatus, version, restored, onSave, onDirtyChange, location, focusLocation }: Props & {
   restored?: number; onSave?: () => void; onDirtyChange?: (dirty: boolean) => void;
+  location?: ReviewLocation;
+  focusLocation?: boolean;
 }) {
   // Keep source code in this project's component only, never in browser storage.
   const [drafts, setDrafts] = useState(() => new Map<string, Draft>());
@@ -459,6 +397,24 @@ export default function ProjectArtifacts({ projectId, projectStatus, version, re
   const [files, setFiles] = useState<Artifact[]>([]);
   const [selected, setSelected] = useState("");
   const [fileQuery, setFileQuery] = useState("");
+  const [review, setReview] = useState<ReviewLocation>();
+  const focused = useRef(0);
+  function focusReview(node: HTMLParagraphElement | null) {
+    if (!node || !review || !focusLocation || focused.current === review.request) return;
+    focused.current = review.request;
+    node.focus({ preventScroll: true });
+    node.scrollIntoView({ block: "center" });
+  }
+  useLayoutEffect(() => {
+    if (!location || version) return;
+    setReview(location);
+    setFileQuery("");
+    setSelected(location.path);
+  }, [location, version]);
+  function selectFile(path: string) {
+    setReview(undefined);
+    setSelected(path);
+  }
   const [revision, setRevision] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -515,11 +471,14 @@ export default function ProjectArtifacts({ projectId, projectStatus, version, re
       {!version && <LocalPreview projectId={projectId} projectStatus={projectStatus} revision={revision} />}
       {downloadError && <p role="alert" className="error-note artifact-note">{downloadError}</p>}
       {error && <p role="alert" className="error-note artifact-note">文件列表加载失败，请刷新文件。{error}</p>}
+      {review && !activePath && !loading && !error && <p role="alert" className="error-note artifact-note">
+        当前成果文件中找不到审查指向的文件 <code>{review.path}</code>。请核对路径或刷新文件。
+      </p>}
       {drafts.size > 0 && <div className="artifact-drafts" role="group" aria-label="编辑中的文件">
         <span>编辑中 · 仅当前页面保留</span>
         {Array.from(drafts, ([path, draft]) => (
           <button type="button" className="button compact" key={path} aria-pressed={selected === path}
-            onClick={() => setSelected(path)}>{draft.text !== draft.base.content && "● "}{path}</button>
+            onClick={() => selectFile(path)}>{draft.text !== draft.base.content && "● "}{path}</button>
         ))}
       </div>}
       {loading && <p className="empty" role="status">正在读取成果文件…</p>}
@@ -536,11 +495,13 @@ export default function ProjectArtifacts({ projectId, projectStatus, version, re
             {!visibleFiles.length && (
               <div className="empty">无匹配文件 <button type="button" className="button compact" onClick={() => setFileQuery("")}>清空筛选</button></div>
             )}
-            <FileList key={query} files={visibleFiles} selected={selected} onSelect={setSelected} />
+            <FileList key={query} files={visibleFiles} selected={selected} onSelect={selectFile} />
           </div>
           {activePath ? (
             <FilePreview
-              key={selected}
+              key={JSON.stringify([selected, review?.request])}
+              location={review}
+              focusReview={focusReview}
               projectId={projectId}
               path={selected}
               version={version}
