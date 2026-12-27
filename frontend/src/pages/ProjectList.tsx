@@ -6,6 +6,7 @@ import { projectStatus } from "../status";
 import { projectViews } from "../useHashRoute";
 import ProjectCreator from "./ProjectCreator";
 import { PAGE_SIZE, useProjectDirectory, type Filters } from "./useProjectDirectory";
+import { escapeSearch } from "./textSearch";
 import "./ProjectList.css";
 
 const categories = [
@@ -50,13 +51,13 @@ function highlight(text: string, pattern?: RegExp, excerpt = false) {
   return parts.map((part, i) => i % 2 ? <mark key={i}>{part}</mark> : part);
 }
 
-function ProjectCard({ project: p, onOpen, pattern, nameOnly }: {
-  project: ProjectSummary; onOpen: (id: string) => void; pattern?: RegExp; nameOnly: boolean;
+function ProjectCard({ project: p, onOpen, pattern, nameOnly, term }: {
+  project: ProjectSummary; onOpen: Props["onOpen"]; pattern?: RegExp; nameOnly: boolean; term: string;
 }) {
   const updated = new Date(p.updated_at);
   const percent = p.task_count ? Math.round(100 * p.completed_tasks / p.task_count) : 0;
-  // The directory API searches the entire requirement but returns only its first 160 characters.
   const matchedRequirement = pattern && !nameOnly && !pattern.test(p.name);
+  const snippet = matchedRequirement && p.match_excerpt || p.requirement;
   const stages = (p.stages ?? []).map(({ role, status, count }) =>
     (ROLES[role]?.name ?? role) + " " + TASK_STATUS[status] + (count > 1 ? " × " + count : ""));
   if (p.status === "failed" && p.blocked_tasks) stages.push(p.blocked_tasks + " 项受阻");
@@ -67,7 +68,8 @@ function ProjectCard({ project: p, onOpen, pattern, nameOnly }: {
     (view.id === "deliveries" && p.status === "completed"));
   return (
     <article className="project-card" data-state={p.status} aria-label={p.name}>
-      <button type="button" className="project-row" data-state={p.status} onClick={() => onOpen(p.id)}
+      <button type="button" className="project-row" data-state={p.status}
+        onClick={() => onOpen(p.id, matchedRequirement ? term : undefined)}
         data-matched-requirement={matchedRequirement} data-stages={!!stages.length} aria-describedby={`summary-${p.id}`}
         aria-label={`打开项目 ${p.name} · ${projectStatus(p.status)} · ${p.completed_tasks}/${p.task_count} 任务`}>
         <span className="project-glyph"><Icon name="folder" size={20} /></span>
@@ -75,8 +77,8 @@ function ProjectCard({ project: p, onOpen, pattern, nameOnly }: {
         <span className="status-pill" data-status={p.status}>{projectStatus(p.status)}</span>
         <span id={`summary-${p.id}`} className="project-description">
           {!!stages.length && <span className="project-stages">{stages.join(" · ")}</span>}
-          <span className="project-summary">{matchedRequirement && !pattern.test(p.requirement)
-            ? "匹配内容在需求后文，打开项目查看" : highlight(p.requirement, nameOnly ? undefined : pattern, true)}</span>
+          <span className="project-summary">{matchedRequirement && !pattern.test(snippet)
+            ? "匹配内容在需求后文，打开项目查看" : highlight(snippet, nameOnly ? undefined : pattern, true)}</span>
         </span>
         <span className="project-completion">
           <span className="progress-track" aria-hidden="true"><span style={{ width: percent + "%" }} /></span>
@@ -97,7 +99,7 @@ function ProjectCard({ project: p, onOpen, pattern, nameOnly }: {
 }
 
 type Props = {
-  onOpen: (id: string) => void;
+  onOpen: (id: string, find?: string) => void;
   onDirtyChange: (dirty: boolean) => void;
   supportsSkills: boolean;
   filters: Filters;
@@ -108,7 +110,7 @@ export default function ProjectList({ onOpen, onDirtyChange, supportsSkills, fil
   const { stats, results, error, refresh } = useProjectDirectory(filters, setFilters);
   const { query, scope, category, sort, stage } = filters;
   const term = query.trim();
-  const pattern = term ? new RegExp("(" + term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + ")", "iu") : undefined;
+  const pattern = term ? new RegExp("(" + escapeSearch(term) + ")", "iu") : undefined;
   const [layout, setLayout] = useState(() => {
     try { return localStorage.getItem("madp-layout") === "list" ? "list" : "grid"; }
     catch { return "grid"; }
@@ -192,7 +194,7 @@ export default function ProjectList({ onOpen, onDirtyChange, supportsSkills, fil
         <section className="project-list" data-layout={layout} aria-label="项目">
           {!results.matched && <p className="panel empty">没有匹配当前筛选条件的项目</p>}
           {results.items.map(project => <ProjectCard key={project.id} project={project} onOpen={onOpen}
-            pattern={pattern} nameOnly={scope === "name"} />)}
+            pattern={pattern} nameOnly={scope === "name"} term={term} />)}
         </section>
       )}
       {results && pages > 1 && <nav className="pagination" aria-label="项目分页">

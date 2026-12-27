@@ -1,0 +1,51 @@
+.project-editor { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+.project-editor :is(h2, .error-note, input, textarea, button, summary, pre) {
+  scroll-margin-block: calc(84px + env(safe-area-inset-top, 0px)) 14px;
+}
+.project-editor .project-conflict summary { cursor: pointer; color: var(--fg-secondary); }
+.project-editor .project-conflict pre { margin: 6px 0 0; line-height: 1.65; }
+.edit-options mark { background: var(--accent-soft); color: var(--accent); }
+.edit-options mark:empty { border-left: 2px solid var(--accent); }
+.edit-compare { min-width: 0; padding: 0; border: none; }
+.edit-compare legend { font-weight: 650; }
+.edit-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin: 6px 0;
+}
+.edit-options > div {
+  padding: 0 12px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+.edit-options > [data-selected="true"] { border-color: var(--accent); }
+.edit-options label {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-bottom: 1px solid var(--line);
+  cursor: pointer;
+}
+.edit-options input[type="radio"] {
+  accent-color: var(--accent);
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  padding: 0;
+}
+.edit-summary {
+  display: flex;
+  align-items: center;
+  gap: 6px 10px;
+  flex-wrap: wrap;
+  color: var(--fg-secondary);
+  font-size: 13px;
+}
+.edit-summary span { padding: 3px 9px; border-radius: var(--radius-sm); background: var(--glass-recessed); }
+@media (max-width: 680px) {
+  .edit-options { grid-template-columns: minmax(0, 1fr); }
+  .project-editor .button { min-height: 44px; }
+}

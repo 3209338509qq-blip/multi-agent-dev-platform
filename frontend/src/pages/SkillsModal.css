@@ -1,0 +1,48 @@
+.skills-backdrop { grid-template-columns: minmax(0, 1fr); }
+.skills-dialog .section-head { flex-wrap: wrap; }
+.skills-dialog .form-panel,
+.skills-dialog .skill-preview,
+.skills-dialog .skills-list,
+.skills-dialog .skill-item-btn {
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
+}
+.skills-dialog .skills-list { align-content: start; }
+.skills-dialog .skill-item-btn { min-height: 44px; }
+.skills-dialog .skill-item-btn:focus-visible { border-radius: 4px; }
+.skills-dialog .skill-preview .preview-bar { flex-wrap: wrap; }
+.skills-dialog .skill-preview:focus { outline-offset: -2px; }
+.skill-filters {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(140px, 24%) auto auto;
+  align-items: center;
+  gap: 8px 12px;
+}
+.skill-filters :is(input, select) { min-width: 0; height: 42px; }
+.skill-filters span {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: var(--fg-secondary);
+}
+.skill-scope {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.skills-dialog .skill-filters .button { min-height: 38px; }
+@media (max-width: 680px) {
+  .skills-dialog .section-head { padding: 10px 16px; }
+  .skills-dialog .section-head .actions { margin-inline-start: auto; }
+  .skills-dialog .button.compact { min-height: 44px; }
+  .skills-dialog .skills-list { max-height: min(32dvh, 260px); }
+  .skills-dialog .skill-preview pre { max-height: 28dvh; }
+  .skill-filters { grid-template-columns: minmax(0, 1fr) auto; }
+  .skill-filters :is(input, select) { min-height: 44px; }
+  .skill-filters .button { justify-self: end; }
+}
+@media (max-width: 490px) {
+  .skill-filters :is(input, select) { grid-column: 1 / -1; }
+}

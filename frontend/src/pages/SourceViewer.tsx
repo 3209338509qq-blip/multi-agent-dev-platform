@@ -1,39 +1,75 @@
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { literalOffsets } from "./textSearch";
+import "./SourceViewer.css";
+
+const PAGE_SIZE = 5;
+
+// One-based line number. Repeated lookups near the end of a file must stay cheap.
+function lineAt(starts: number[], offset: number) {
+  let left = 0, right = starts.length;
+  while (left < right) {
+    const mid = (left + right) >>> 1;
+    if (starts[mid] <= offset) left = mid + 1;
+    else right = mid;
+  }
+  return left;
+}
+
+function Snippet({ content, starts, offset, length }: {
+  content: string; starts: number[]; offset: number; length: number;
+}) {
+  const line = lineAt(starts, offset);
+  const end = offset + length;
+  // Slice near this occurrence, even if the entire file is on one line.
+  const before = content.slice(Math.max(starts[line - 1], offset - 32), offset).replace(/^[\uDC00-\uDFFF]/, "");
+  const after = content.slice(end, Math.min(starts[line] ?? content.length, end + 64))
+    .replace(/[\r\n]+$|[\uD800-\uDBFF]$/g, "");
+  return <>
+    <span className="hit-line">第 {line} 行</span>
+    <span className="hit-context">
+      <span className="hit-before"><span>{before}</span></span>
+      <b>{content.slice(offset, end)}</b>
+      <span className="hit-after">{after}</span>
+    </span>
+  </>;
+}
 
 export default function SourceViewer({ content, wrap, initialLine }: { content: string; wrap: boolean; initialLine?: number }) {
   const input = useRef<HTMLInputElement>(null);
   const number = useRef<HTMLInputElement>(null);
   const viewport = useRef<HTMLPreElement>(null);
   const marker = useRef<HTMLElement>(null);
+  const activeHit = useRef<HTMLButtonElement>(null);
+  const focus = useRef<"hit" | "source" | null>(null);
+  const listId = useId();
+  const [matchCase, setMatchCase] = useState(false);
+  const [showList, setShowList] = useState(false);
   const [query, setQuery] = useState("");
   const [index, setIndex] = useState(0);
   const [target, setTarget] = useState(initialLine);
   const [jumping, setJumping] = useState(false);
+  // A bare CR in a DOM text node occupies no line in <pre>. Keep offsets and
+  // CRLF pairs intact, and leave the original clipboard/download data untouched.
+  const display = useMemo(() => content.replace(/\r(?!\n)/g, "\n"), [content]);
   const starts = useMemo(() => {
     const lines = [0];
     const breaks = /\r\n?|\n/g;
     while (breaks.exec(content)) lines.push(breaks.lastIndex);
     return lines;
   }, [content]);
-  const offsets = useMemo(() => {
-    if (!query) return [];
-    // Escape the literal query and preserve original offsets across Unicode case folds.
-    const pattern = new RegExp(query.replace(/[.*+?^$()|[\]{}\\]/g, "\\$&"), "giu");
-    const found: number[] = [];
-    let match;
-    while ((match = pattern.exec(content))) found.push(match.index);
-    return found;
-  }, [content, query]);
+  const offsets = useMemo(() => literalOffsets(content, query, matchCase), [content, query, matchCase]);
+  const expanded = showList && offsets.length > 0;
+  const first = Math.floor(index / PAGE_SIZE) * PAGE_SIZE;
+  const last = Math.min(first + PAGE_SIZE, offsets.length);
   const current = target ? starts[target - 1] ?? -1 : offsets[index] ?? -1;
   const length = target && current >= 0
     ? content.slice(current, starts[target]).replace(/(?:\r\n?|\n)$/, "").length : query.length;
-  const line = useMemo(() => {
-    if (target || current < 0) return target;
-    const next = starts.findIndex(start => start > current);
-    return next === -1 ? starts.length : next;
-  }, [target, current, starts]);
+  const line = target || lineAt(starts, current);
 
   useLayoutEffect(() => {
+    if (focus.current === "hit") activeHit.current?.focus();
+    if (focus.current === "source") viewport.current?.focus();
+    focus.current = null;
     // Move only the code pane. Scrolling the whole document can hide the search controls.
     const pane = viewport.current;
     const hit = marker.current?.getClientRects()[0];
@@ -43,10 +79,18 @@ export default function SourceViewer({ content, wrap, initialLine }: { content: 
       pane.scrollTop += hit.top - box.top - (pane.clientHeight - hit.height) / 2;
     if (hit.left < box.left || hit.right > box.right)
       pane.scrollLeft += hit.left - box.left - Math.max(0, (pane.clientWidth - hit.width) / 2);
-  }, [current, query, wrap, jumping]);
+  }, [current, query, wrap, jumping, expanded]);
 
   function move(step: number) {
     if (offsets.length) setIndex(i => (i + step + offsets.length) % offsets.length);
+  }
+
+  function browse(next: number) {
+    if (expanded && next === index) return activeHit.current?.focus();
+    focus.current = "hit";
+    setJumping(false);
+    setShowList(true);
+    setIndex(next);
   }
 
   return (
@@ -55,18 +99,24 @@ export default function SourceViewer({ content, wrap, initialLine }: { content: 
       const mod = event.metaKey || event.ctrlKey;
       if (mod && event.key.toLowerCase() === "g") {
         event.preventDefault();
+        setShowList(false);
         setJumping(true);
         number.current?.select();
-      } else if ((mod && event.key.toLowerCase() === "f") || (jumping && event.key === "Escape")) {
+      } else if ((mod && event.key.toLowerCase() === "f") || ((jumping || expanded) && event.key === "Escape")) {
         event.preventDefault();
         setJumping(false);
+        setShowList(false);
         input.current?.focus();
         input.current?.select();
+      } else if (event.key === "ArrowDown" && event.target === input.current && offsets.length && !mod) {
+        event.preventDefault();
+        browse(index);
       } else if (event.key === "Enter" && event.target === input.current) {
         event.preventDefault();
         move(event.shiftKey ? -1 : 1);
       } else if (event.key === "Escape" && (query || target)) {
         event.preventDefault();
+        setShowList(false);
         setTarget(undefined);
         setQuery("");
         setIndex(0);
@@ -74,30 +124,72 @@ export default function SourceViewer({ content, wrap, initialLine }: { content: 
       }
     }}>
       <div className="source-find" role="group" aria-label="源码查找">
-        <input type="search" ref={input} aria-label="查找文件内容" placeholder="查找文件内容…"
-          title="在源码中按 ⌘F 或 Ctrl+F 查找，Enter 下一处，Shift+Enter 上一处，Esc 清空"
-          spellCheck={false} autoComplete="off" autoCapitalize="none" enterKeyHint="search"
-          value={query} maxLength={512} onChange={event => {
-            setTarget(undefined);
-            setQuery(event.target.value);
-            setIndex(0);
-          }} />
+        <div className="source-query">
+          <input type="search" ref={input} aria-label="查找文件内容" placeholder="查找文件内容…"
+            title="⌘F 或 Ctrl+F 查找，Enter 下一处，Shift+Enter 上一处，↓ 查看列表，Esc 关闭或清空"
+            spellCheck={false} autoComplete="off" autoCapitalize="none" enterKeyHint="search"
+            value={query} maxLength={512} onChange={event => {
+              setTarget(undefined);
+              setJumping(false);
+              if (!event.target.value) setShowList(false);
+              setQuery(event.target.value);
+              setIndex(0);
+            }} />
+          <button className="button compact" type="button" aria-label="区分大小写" title="区分大小写"
+            aria-pressed={matchCase} onClick={() => { setMatchCase(!matchCase); setIndex(0); }}>Aa</button>
+        </div>
         <div className="source-results">
           <span role="status" aria-atomic="true">
             {target ? (current < 0 ? "行号超出范围，共 " + starts.length + " 行" : "第 " + target + " 行 · 共 " + starts.length + " 行")
               : !query ? starts.length + " 行" : !offsets.length ? "无匹配" :
               "第 " + line + " 行 · " + (index + 1) + "/" + offsets.length}
           </span>
-          {query && <>
-            <button type="button" className="button compact" aria-label="上一处" title="上一处 (Shift+Enter)"
-              disabled={offsets.length < 2} onClick={() => move(-1)}>↑</button>
-            <button type="button" className="button compact" aria-label="下一处" title="下一处 (Enter)"
-              disabled={offsets.length < 2} onClick={() => move(1)}>↓</button>
-          </>}
-          <button type="button" className="button compact source-jump-toggle" aria-label="跳转到行"
-            aria-expanded={jumping} title="跳转到行 (⌘G / Ctrl+G)" onClick={() => setJumping(!jumping)}>行号</button>
+          <div className="source-controls">
+            {query && <>
+              <button type="button" className="button compact" aria-label="上一处" title="上一处 (Shift+Enter)"
+                disabled={offsets.length < 2} onClick={() => move(-1)}>↑</button>
+              <button type="button" className="button compact" aria-label="下一处" title="下一处 (Enter)"
+                disabled={offsets.length < 2} onClick={() => move(1)}>↓</button>
+              <button type="button" className="button compact source-list-toggle" aria-label="匹配列表"
+                aria-expanded={expanded} aria-controls={expanded ? listId : undefined} disabled={!offsets.length}
+                title="查看匹配位置及上下文" onClick={() => { setJumping(false); setShowList(!expanded); }}>列表</button>
+            </>}
+            <button type="button" className="button compact source-jump-toggle" aria-label="跳转到行"
+              aria-expanded={jumping} title="跳转到行 (⌘G / Ctrl+G)"
+              onClick={() => { setShowList(false); setJumping(!jumping); }}>行号</button>
+          </div>
         </div>
       </div>
+      {expanded && <div className="source-hits" role="group" aria-label="文件内匹配位置" id={listId}>
+        <div className="hit-header">
+          <span>{first + 1}–{last} / {offsets.length}</span>
+          {offsets.length > PAGE_SIZE && <>
+            <button type="button" className="button compact" aria-label="上一页匹配" disabled={!first}
+              onClick={() => browse(first - PAGE_SIZE)}>上一页</button>
+            <button type="button" className="button compact" aria-label="下一页匹配" disabled={last === offsets.length}
+              onClick={() => browse(last)}>下一页</button>
+          </>}
+        </div>
+        {offsets.slice(first, last).map((offset, i) => {
+          const position = first + i;
+          const selected = position === index;
+          return <button key={offset} type="button" className="source-hit" ref={selected ? activeHit : null}
+            aria-current={selected ? "true" : undefined} tabIndex={selected ? 0 : -1}
+            title="↑ ↓ 浏览匹配，Enter 查看源码，Esc 返回查找"
+            onClick={() => { focus.current = "source"; setIndex(position); setShowList(false); }}
+            onKeyDown={event => {
+              if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+              const keys: Record<string, number> = { ArrowUp: position - 1, ArrowDown: position + 1,
+                PageUp: position - PAGE_SIZE, PageDown: position + PAGE_SIZE, Home: 0, End: offsets.length - 1 };
+              const next = keys[event.key];
+              if (typeof next !== "number") return;
+              event.preventDefault();
+              browse(Math.max(0, Math.min(offsets.length - 1, next)));
+            }}>
+            <Snippet content={content} starts={starts} offset={offset} length={length} />
+          </button>;
+        })}
+      </div>}
       {jumping && <form className="source-jump" onSubmit={event => {
         event.preventDefault();
         if (!number.current) return;
@@ -111,10 +203,10 @@ export default function SourceViewer({ content, wrap, initialLine }: { content: 
           aria-label="目标行号" placeholder={"1 – " + starts.length} />
         <button className="button compact" type="submit">定位</button>
       </form>}
-      <pre ref={viewport} tabIndex={0} data-wrap={wrap} aria-label="文件源码"><code>{current < 0 ? content : <>
-        {content.slice(0, current)}
-        <mark ref={marker}>{content.slice(current, current + length)}</mark>
-        {content.slice(current + length)}
+      <pre ref={viewport} tabIndex={0} data-wrap={wrap} aria-label="文件源码"><code>{current < 0 ? display : <>
+        {display.slice(0, current)}
+        <mark ref={marker}>{display.slice(current, current + length)}</mark>
+        {display.slice(current + length)}
       </>}</code></pre>
     </div>
   );

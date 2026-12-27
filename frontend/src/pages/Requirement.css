@@ -1,0 +1,47 @@
+.brief-reader { container-type: inline-size; }
+.brief-actions, .brief-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0 16px;
+  color: var(--fg-secondary);
+  font-size: 13px;
+}
+.brief-actions button { display: inline-flex; align-items: center; gap: 4px; min-height: 36px; }
+.brief-actions button:hover { text-decoration: underline; text-underline-offset: 3px; }
+.brief-tools {
+  margin-top: 12px;
+  max-width: 64ch;
+  gap: 6px;
+}
+.brief-tools input {
+  flex: 1 0 132px;
+  min-width: 0;
+  padding: 8px 12px;
+  border-radius: 12px;
+  font-size: 14px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--fg);
+}
+.brief-tools span { margin-inline: 4px; font-variant-numeric: tabular-nums; }
+.brief-tools button { min-width: 36px; padding-inline: 8px; }
+.brief-reader[data-search="true"] .requirement {
+  max-height: clamp(8rem, 30vh, 18rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  line-height: 1.7;
+  padding: 12px 14px;
+  border-inline-start: 3px solid var(--accent-border);
+  border-radius: 0 12px 12px 0;
+  background: var(--glass-recessed);
+}
+.brief-reader mark { background: #f7cd81; color: #1b2340; border-radius: 3px; }
+@container (max-width: 370px) {
+  .brief-tools input { flex-basis: 100%; }
+  .brief-tools span { margin-inline-end: auto; }
+}
+@media (max-width: 680px) {
+  .brief-actions button, .brief-tools button { min-height: 44px; }
+  .brief-actions { gap: 0 14px; }
+}

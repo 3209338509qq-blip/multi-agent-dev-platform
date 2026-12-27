@@ -264,6 +264,10 @@ async def test_workspace_search_summaries_and_paging():
         assert (await search(query="SKU", scope="name"))["items"] == []
         result = await search(category="active", query="SKU%_/")
         assert result["matched"] == 1 and result["items"] == [item]
+        excerpt = await search(category="active", query="SKU%_/", include_match=True)
+        assert excerpt["items"] == [{**item, "match_excerpt": "库" * 24 + "sku%_/"}]
+        assert (await search(query="APP", include_match=True, limit=3)) == first
+        assert all("match_excerpt" not in row for row in (await search(query="库", include_match=True))["items"])
         assert result["active"] == 4 and result["total"] == 8
         assert (await search(category="failed", query="SKU%_/"))["matched"] == 0
         assert len((await client.get("/api/projects")).json()) == 8
@@ -272,7 +276,7 @@ async def test_workspace_search_summaries_and_paging():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("body", [
     {"page": 0}, {"limit": 51}, {"limit": True}, {"query": "x" * 256}, {"query": "a\0b"},
-    {"sort": "other"}, {"category": "unknown"}, {"scope": "config"},
+    {"sort": "other"}, {"category": "unknown"}, {"scope": "config"}, {"include_match": 1},
 ])
 async def test_workspace_rejects_invalid_search(body):
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:

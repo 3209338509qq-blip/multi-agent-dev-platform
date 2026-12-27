@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -49,6 +49,42 @@ async function openCreator(t) {
   await button(/活动预约与候补/).waitFor();
   return { page, button, errors, submissions, form, requirement, fits, evidence };
 }
+
+test("production fulfillment template previews the complete contract without submitting or losing edits", { timeout: 30000 }, async t => {
+  const { page, button, errors, submissions, requirement, fits, evidence } = await openCreator(t);
+  const spec = JSON.parse(await readFile(new URL("../src/templates/fulfillment.json", import.meta.url), "utf8"));
+  const name = page.locator("#project-name");
+  for (const width of [320, 390, 768, 850, 1160, 1440]) {
+    await page.setViewportSize({ width, height: 840 });
+    assert(await fits(), "templates fit " + width);
+  }
+  await button("新建项目").click();
+  await button("预览模板").click();
+  await button(spec.label).click();
+  const preview = page.getByRole("region", { name: "需求全文" });
+  assert.deepEqual(await preview.locator("p").allTextContents(), spec.requirement);
+  assert.equal(await requirement.inputValue(), "");
+  for (const width of [1440, 1024, 768, 390, 320]) {
+    await page.setViewportSize({ width, height: 800 });
+    assert(await fits(), "preview fits " + width);
+    assert(await preview.evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight > el.clientHeight));
+  }
+  await preview.focus();
+  await page.keyboard.press("End");
+  await page.waitForFunction(() => document.querySelector(".template-body").scrollTop > 0);
+  if (evidence) await page.screenshot({ path: join(evidence, "fulfillment-preview.png"), fullPage: true });
+  await button("使用此模板").click();
+  assert.equal(await name.inputValue(), spec.name);
+  assert.equal(await requirement.inputValue(), spec.requirement.join("\n"));
+  assert(await fits());
+  await page.locator("#skill-review").uncheck();
+  await requirement.fill("新增一项验收\n" + spec.requirement.join("\n"));
+  await page.reload();
+  await page.locator("#skill-review").waitFor();
+  assert.match(await requirement.inputValue(), /^新增一项验收/);
+  assert.equal(submissions.length, 0);
+  assert.deepEqual(errors, []);
+});
 
 test("booking preset and local requirement checks preserve an editable draft", { timeout: 30000 }, async t => {
   const { page, button, errors, submissions, form, requirement, fits, evidence } = await openCreator(t);
@@ -172,6 +208,7 @@ test("transfer template can be previewed by keyboard without replacing a mobile 
   assert(await preview.isHidden());
   assert(await button("预览模板").evaluate(el => el === document.activeElement));
   await button("预览模板").press("Enter");
+  assert.equal(await button("多仓调拨").getAttribute("aria-pressed"), "true");
   page.once("dialog", dialog => dialog.dismiss());
   await button("使用此模板").press("Enter");
   assert(await preview.isVisible());

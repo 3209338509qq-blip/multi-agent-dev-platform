@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { listRuns, type Event, type Task } from "../api";
+import { listRuns, type AgentRun, type Event, type Task } from "../api";
 import { projectStatus } from "../status";
 import { runTimeline } from "./runTimeline";
 import "./RunHistory.css";
@@ -106,6 +106,31 @@ function RunError({ message }: { message: string }) {
   );
 }
 
+function duration(ms: number) {
+  if (ms < 1000) return ms + " ms";
+  const tenths = Math.round(ms / 100);
+  if (tenths < 600) return (tenths / 10).toFixed(1) + " s";
+  const seconds = Math.round(ms / 1000);
+  return Math.floor(seconds / 60) + "分" + (seconds % 60) + "秒";
+}
+
+function count(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+// A provider can report just a total. Estimated usage belongs to the whole
+// project run and cannot be attributed to an individual attempt.
+function usage(run: AgentRun) {
+  if (run.status === "running") return { tokens: 0, detail: "结束后更新用量" };
+  const { prompt_tokens: input, completion_tokens: output, total_tokens: total } = run;
+  const parts = count(input) && count(output) ? input + output : 0;
+  const tokens = Math.max(parts, count(total) ? total : 0);
+  const detail = !tokens ? (run.model ? "服务商未上报 Token 用量" : "未记录用量")
+    : tokens > parts ? `共 ${tokens.toLocaleString("zh-CN")} Token · 服务商未提供完整明细`
+    : `输入 ${input.toLocaleString("zh-CN")} · 输出 ${output.toLocaleString("zh-CN")} Token`;
+  return { tokens, detail };
+}
+
 function RunScope({ events, startSeq, onScope }: Pick<Props, "events" | "startSeq" | "onScope">) {
   const rows = useMemo(() => runTimeline(events).filter(row => row.start), [events]);
   if (!rows.length && !startSeq) return null;
@@ -128,7 +153,7 @@ function RunScope({ events, startSeq, onScope }: Pick<Props, "events" | "startSe
     {!startSeq && <span>选择一次运行，单独查看其中的任务和重试。</span>}
     {date && Number.isFinite(date.getTime()) && <time dateTime={date.toISOString()}>{date.toLocaleString("zh-CN")} 开始</time>}
     {typeof summary?.repairs === "number" && <span>自动修复 {summary.repairs} 轮</span>}
-    {typeof payload?.run_tokens === "number" && <span>本轮用量 {payload.run_tokens.toLocaleString("zh-CN")} Token
+    {count(payload?.run_tokens) && <span>本轮用量 {payload.run_tokens.toLocaleString("zh-CN")} Token
       {Number(payload.estimated_tokens) > 0 && "（含估算）"}</span>}
     {typeof summary?.commit === "string" && <code>Git {summary.commit.slice(0, 10)}</code>}
     {typeof failure === "string" && <p className="task-error">{failure}</p>}
@@ -138,8 +163,19 @@ function RunScope({ events, startSeq, onScope }: Pick<Props, "events" | "startSe
 export default function RunHistory({ projectId, tasks, initialTask, events, startSeq, onScope }: Props) {
   const { query, setQuery, page, error, loading, refresh } = useRuns(projectId, initialTask, events.length, startSeq);
   const heading = useRef<HTMLHeadingElement>(null);
+  const longest = useRef<HTMLElement>(null);
   const { taskId, status, offset } = query;
   const filtered = !!(taskId || status || startSeq);
+  const rows = (page?.items ?? []).map(run => ({
+    run, title: tasks.find(t => t.id === run.task_id)?.title || run.agent_role,
+    ms: run.status !== "running" && count(run.duration_ms) ? run.duration_ms : undefined,
+    ...usage(run),
+  }));
+  const finished = rows.filter(row => row.run.status !== "running");
+  const max = Math.max(0, ...finished.map(row => row.ms ?? 0));
+  const slowest = max > 0 && finished.find(row => row.ms === max);
+  const reported = finished.reduce((sum, row) => sum + row.tokens, 0);
+  const unreported = finished.filter(row => row.run.model && !row.tokens).length;
 
   function move(next: Query) {
     // The pager may disappear on the next page. Keep keyboard focus with the results.
@@ -188,29 +224,49 @@ export default function RunHistory({ projectId, tasks, initialTask, events, star
       {page?.total === 0 && <p className="empty" role="status">
         {filtered ? "没有符合筛选条件的执行记录。请切换任务或清除筛选。" : "暂无执行记录，任务启动后将在这里显示每次尝试。"}
       </p>}
-      {page?.items.map(run => (
-        <article className="run-row" key={run.id}>
+      {finished.length > 0 && <div className="run-insights" role="group" aria-label="本页已结束的执行记录">
+        <span>本页已结束 {finished.length} / {rows.length} 次</span>
+        {slowest && <button type="button" className="button compact"
+          title={slowest.title + " · 耗时条以本页最长记录为基准"}
+          aria-label={`定位本页耗时最长 ${duration(max)}，${slowest.title}`}
+          onClick={() => {
+            longest.current?.focus({ preventScroll: true });
+            longest.current?.scrollIntoView({ block: "center" });
+          }}>耗时最长 {duration(max)} <span aria-hidden="true">↓</span></button>}
+        {reported > 0 && <span>已上报 <strong>{reported.toLocaleString("zh-CN")}</strong> Token</span>}
+        {unreported > 0 && <span>{unreported} 次用量未上报</span>}
+      </div>}
+      {rows.map(row => {
+        const { run, title, ms, detail } = row;
+        const started = Date.parse(run.started_at);
+        return <article className="run-row" key={run.id} tabIndex={-1}
+          ref={row === slowest ? longest : null} aria-label={title + " · " + (labels[run.status] ?? run.status)}>
           <div>
-            <strong>{tasks.find(t => t.id === run.task_id)?.title || run.agent_role}</strong>
-            <small>{run.agent_role} · {new Date(run.started_at).toLocaleString("zh-CN")}</small>
+            <strong>{title}</strong>
+            <small>{run.agent_role} · {Number.isFinite(started) ? new Date(started).toLocaleString("zh-CN") : "开始时间未知"}</small>
+            {run.task_id && (run.status === "failed" || run.status === "timeout") &&
+              (taskId !== run.task_id || status) && <button className="run-attempts" type="button"
+                aria-label={`查看同任务全部尝试，${title}`}
+                onClick={() => move({ ...query, taskId: run.task_id, status: "", offset: 0 })}>
+                查看同任务全部尝试
+              </button>}
           </div>
           <div>{run.model || (run.status === "running" ? "正在执行" : "未记录模型")}
-            <small>{run.status === "running"
-              ? "结束后更新用量"
-              : run.model && !run.total_tokens && !run.prompt_tokens && !run.completion_tokens
-              ? "服务商未上报 Token 用量"
-              : run.total_tokens && run.total_tokens > run.prompt_tokens + run.completion_tokens
-              ? `共 ${run.total_tokens.toLocaleString()} Token · 服务商未提供完整明细`
-              : `输入 ${run.prompt_tokens.toLocaleString()} · 输出 ${run.completion_tokens.toLocaleString()} Token`}</small>
+            <small>{detail}</small>
           </div>
-          <span className="mono">{run.status === "running" ? "—" :
-            run.duration_ms < 1000 ? run.duration_ms + " ms" : (run.duration_ms / 1000).toFixed(1) + " s"}</span>
+          <span className="mono run-duration">
+            {ms === undefined ? "—" : duration(ms)}
+            {ms !== undefined && ms > 0 && <span className="run-track" role="img"
+              aria-label={`耗时 ${ms} 毫秒，本页最长 ${max} 毫秒`}>
+              <span style={{ width: 100 * ms / max + "%" }} />
+            </span>}
+          </span>
           <span className="status-pill" data-status={run.status === "timeout" ? "failed" : run.status}>
             {labels[run.status] ?? run.status}
           </span>
           {run.error && <RunError message={run.error} />}
-        </article>
-      ))}
+        </article>;
+      })}
       {page && page.total > PAGE_SIZE && <nav className="run-pager" aria-label="执行记录分页">
         <button className="button compact" disabled={!offset}
           onClick={() => move({ ...query, offset: offset - PAGE_SIZE })}>上一页</button>
