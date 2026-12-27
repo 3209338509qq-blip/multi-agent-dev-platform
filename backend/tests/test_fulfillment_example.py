@@ -1,0 +1,65 @@
+"""Keep the reviewed sample separate from model receipts, secrets and local databases."""
+from hashlib import sha256
+from io import BytesIO
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+from zipfile import ZipFile
+
+import pytest
+
+
+@pytest.fixture
+def example(tmp_path, monkeypatch):
+    root = Path(__file__).resolve().parents[2]
+    monkeypatch.syspath_prepend(str(root / "scripts"))
+    import fulfillment_example as demo
+    sample = tmp_path / "sample"
+    for name in demo.SOURCES:
+        destination = sample / name
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(root / "examples/fulfillment" / name, destination)
+    return demo, sample
+
+
+def test_reviewed_package_is_reproducible_and_only_includes_tracked_sources(example, tmp_path):
+    demo, root = example
+    source = demo.source_zip(root)
+    (root / "src/backend/orders.db").write_bytes(b"do not copy this")
+    (root / "src/backend/.env").write_bytes(b"do not copy this")
+    (root / "src/backend/app.py").touch()
+    assert demo.source_zip(root) == source
+    digest = demo.write_bundle(tmp_path, source, "fulfillment", example=True)
+    output = tmp_path / "fulfillment-compose.zip"
+    assert sha256(output.read_bytes()).hexdigest() == digest
+    with ZipFile(BytesIO(source)) as original, ZipFile(output) as result:
+        assert set(original.namelist()) == demo.SOURCES
+        assert result.testzip() is None
+        for name in demo.SOURCES:
+            assert result.read("fulfillment-compose/" + name) == (root / name).read_bytes()
+        readme = result.read("fulfillment-compose/README.md").decode()
+        assert "改进版示例" in readme and "原始交付" not in readme
+        assert sha256(source).hexdigest() in readme
+    assert digest == demo.write_bundle(tmp_path, source, "fulfillment", example=True)
+    assert digest != demo.write_bundle(tmp_path, source, "fulfillment")
+    with pytest.raises(ValueError, match="changed"):
+        demo.verify(output, digest, tmp_path)
+
+
+@pytest.mark.parametrize("symlink", ["src/frontend", "src/backend/app.py"])
+def test_example_rejects_linked_files_and_parent_directories(example, symlink):
+    demo, root = example
+    file = root / symlink
+    moved = file.rename(root / "other")
+    file.symlink_to(moved, target_is_directory=moved.is_dir())
+    with pytest.raises(ValueError, match="Invalid example source"):
+        demo.source_zip(root)
+
+
+def test_checked_in_example_works_in_a_clean_backend(example):
+    # Start a separate interpreter: the sample and platform both import 'app'.
+    _, root = example
+    subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                    "-o", "asyncio_default_fixture_loop_scope=function", "tests/test_app.py"],
+                   cwd=root / "src/backend", timeout=60, check=True)

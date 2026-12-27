@@ -32,6 +32,21 @@ test-model: ## 用当前终端显式提供的临时配置测试真实模型
 test-live: ## 真实模型 + 本机 Docker 全流程验收（会调用模型）
 	cd backend && uv run --frozen python ../scripts/live_delivery.py
 
+.PHONY: test-fulfillment-live verify-fulfillment fulfillment-example test-fulfillment-example
+fulfillment-example: ## 打包可独立试用的改进版订单示例（不调用模型）
+	cd backend && uv run --frozen python ../scripts/fulfillment_example.py
+
+test-fulfillment-example: ## 全新构建并验收改进版订单示例 ZIP（临时卷，不调用模型）
+	cd backend && COMPOSE="$(COMPOSE)" uv run --frozen python -u ../scripts/fulfillment_example.py --test
+
+test-fulfillment-live: ## 用真实模型从浏览器模板一次启动订单履约应用并独立验收
+	cd backend && COMPOSE="$(COMPOSE)" uv run --frozen python -u ../scripts/live_compose.py --scenario fulfillment
+
+verify-fulfillment: ## 从已交付的订单 ZIP 全新部署复验（指定 RUN_DIR，不调用模型）
+	@test -n "$$RUN_DIR" || { echo '请指定 RUN_DIR=dist/live/compose-fulfillment-...'; exit 2; }
+	@case "$$RUN_DIR" in /*) ;; *) RUN_DIR="$$PWD/$$RUN_DIR" ;; esac; \
+	cd backend && COMPOSE="$(COMPOSE)" uv run --frozen python -u ../scripts/verify_fulfillment.py "$$RUN_DIR"
+
 .PHONY: test-compose-live test-inventory-live resume-inventory-live verify-inventory test-booking-live verify-booking test-transfer-live verify-transfer
 test-transfer-live: ## 从空白工作台通过浏览器开发多仓调拨系统并验收（真实模型，限单轮）
 	cd backend && COMPOSE="$(COMPOSE)" uv run --frozen python -u ../scripts/live_compose.py --scenario transfer
