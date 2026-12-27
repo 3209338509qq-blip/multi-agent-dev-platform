@@ -40,6 +40,19 @@ def test_smoke_timeout(live, monkeypatch):
         assert live.model_timeout() == value
 
 
+@pytest.mark.parametrize(("seconds", "agent_seconds"), [(185, 1800), (1200, 2460)])
+def test_live_settings_allow_one_full_retry_within_existing_limits(live, seconds, agent_seconds):
+    from app.config import Settings
+
+    env = dict(line.split("=", 1) for line in live.live_settings(seconds).splitlines())
+    settings = Settings(_env_file=None, **{key.lower(): value for key, value in env.items()})
+    assert settings.llm_timeout_seconds == seconds + 15
+    assert settings.agent_timeout_seconds == agent_seconds
+    assert settings.llm_max_retries == settings.task_max_retries == 1
+    assert settings.project_token_budget == 100000
+    assert live.MAX_CALLS == 12
+
+
 def test_requires_explicit_host_credentials(live, monkeypatch):
     monkeypatch.delenv("MADP_SMOKE_API_KEY", raising=False)
     monkeypatch.setenv("MADP_SMOKE_MODEL", "test-model")
@@ -64,6 +77,19 @@ def test_relay_allows_only_bounded_text_requests(live):
         live.check_request(REQUEST, "test-model", live.MAX_CALLS)
 
 
+def _mock_relay(live, monkeypatch, upstream, count):
+    client = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+    monkeypatch.setattr(live.httpx, "AsyncClient", lambda **kwargs: client)
+    stream = asyncio.StreamReader()
+    stream.feed_data((json.dumps(REQUEST) + "\n").encode() * count)
+    stream.feed_eof()
+    output = Mock(drain=AsyncMock())
+    calls = []
+    forward = live.forward(SimpleNamespace(stdout=stream, stdin=output),
+                           "https://upstream.invalid/v1/chat/completions", "test-model", "test-key", calls)
+    return forward, calls, output
+
+
 async def test_relay_does_not_forward_credentials_or_follow_redirects(live, monkeypatch):
     responses = iter([
         httpx.Response(302, headers={"location": "https://wrong.invalid"}),
@@ -79,20 +105,171 @@ async def test_relay_does_not_forward_credentials_or_follow_redirects(live, monk
         assert json.loads(request.content) == REQUEST
         return next(responses)
 
-    client = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
-    monkeypatch.setattr(live.httpx, "AsyncClient", lambda **kwargs: client)
-    stream = asyncio.StreamReader()
-    stream.feed_data((json.dumps(REQUEST) + "\n").encode() * 5)
-    stream.feed_eof()
-    output = Mock(drain=AsyncMock())
-    calls = []
+    forward, calls, output = _mock_relay(live, monkeypatch, upstream, 5)
     with pytest.raises(RuntimeError, match="closed unexpectedly"):
-        await live.forward(SimpleNamespace(stdout=stream, stdin=output), "https://upstream.invalid/v1/chat/completions",
-                           "test-model", "test-key", calls)
+        await forward
     assert calls == [302, 429, 401, 502, 200]
     wire = b"".join(call.args[0] for call in output.write.call_args_list)
     assert b"test-key" not in wire and b"sensitive" not in wire
     assert b"insufficient_quota" in wire and b"OK" in wire
+
+
+async def test_relay_bounds_the_whole_response_and_recovers_after_transport_errors(live, monkeypatch, capsys):
+    class StalledBody(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b'{"choices":'
+            await asyncio.Event().wait()
+
+    ok = {"choices": [{"text": "OK"}]}
+    responses = iter([
+        httpx.Response(200, stream=StalledBody()),
+        httpx.ReadTimeout("private diagnostic test-key"),
+        httpx.ConnectError("private diagnostic test-key"),
+        httpx.Response(200, json=ok),
+    ])
+
+    async def upstream(request):
+        response = next(responses)
+        if isinstance(response, Exception):
+            raise response
+        return response
+
+    monkeypatch.setattr(live, "model_timeout", lambda: 0.05)
+    forward, calls, output = _mock_relay(live, monkeypatch, upstream, 4)
+    with pytest.raises(RuntimeError, match="closed unexpectedly"):
+        await asyncio.wait_for(forward, timeout=2)
+    assert calls == [504, 504, 502, 200]
+    assert [json.loads(call.args[0]) for call in output.write.call_args_list] == [
+        [504, {}], [504, {}], [502, {}], [200, ok],
+    ]
+    captured = capsys.readouterr()
+    for secret in ("private diagnostic", "test-key"):
+        assert secret not in captured.out + captured.err
+
+
+async def test_relay_propagates_external_cancellation_without_reply(live, monkeypatch):
+    entered = asyncio.Event()
+
+    async def upstream(request):
+        entered.set()
+        await asyncio.Event().wait()
+
+    forward, calls, output = _mock_relay(live, monkeypatch, upstream, 1)
+    task = asyncio.create_task(forward)
+    await asyncio.wait_for(entered.wait(), timeout=2)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert calls == [0]
+    output.write.assert_not_called()
+
+
+async def test_relay_only_forwards_known_quota_codes_and_numeric_usage(live, monkeypatch, capsys):
+    errors = [
+        "private diagnostic", ["private diagnostic"],
+        {"error": {"type": "private diagnostic", "code": {"message": "private diagnostic"}},
+         "usage": {"prompt_tokens": True, "completion_tokens": -3, "total_tokens": "20",
+                   "details": "private diagnostic"}},
+        {"error": "private diagnostic", "usage": ["private diagnostic"]},
+        {"error": {"code": "unsupported_code"}, "usage": {"total_tokens": 2.5}},
+        {"error": {"type": "insufficient_balance", "code": "billing_hard_limit_reached"},
+         "usage": {"prompt_tokens": 0, "completion_tokens": 2, "total_tokens": 2,
+                   "details": "private diagnostic"}},
+    ]
+    responses = iter(errors)
+    forward, calls, output = _mock_relay(
+        live, monkeypatch, lambda request: httpx.Response(429, json=next(responses)), len(errors),
+    )
+    with pytest.raises(RuntimeError, match="closed unexpectedly"):
+        await forward
+    assert calls == [429] * len(errors)
+    wire = b"".join(call.args[0] for call in output.write.call_args_list)
+    captured = capsys.readouterr()
+    assert "private diagnostic" not in wire.decode() + captured.out + captured.err
+    assert b"unsupported_code" not in wire
+    bodies = [json.loads(line)[1] for line in wire.splitlines()]
+    assert bodies[:2] == [{}, {}]
+    for body in bodies[2:-1]:
+        assert not body.get("usage")
+    assert bodies[-1]["usage"] == {"prompt_tokens": 0, "completion_tokens": 2, "total_tokens": 2}
+    assert bodies[-1]["error"] == errors[-1]["error"]
+
+
+async def _generate_relayed(live, monkeypatch, reply):
+    from app.llm.openai_compat import OpenAICompatProvider
+
+    with monkeypatch.context() as host:
+        forward, calls, output = _mock_relay(live, host, lambda request: httpx.Response(200, json=reply), 1)
+        with pytest.raises(RuntimeError, match="closed unexpectedly"):
+            await forward
+    assert calls == [200]
+    wire = output.write.call_args.args[0]
+    assert b"private diagnostic" not in wire
+    status, body = json.loads(wire)
+
+    # Feed the sanitized response to the same client that runs inside Compose.
+    url = "https://relay.invalid/v1"
+    provider = OpenAICompatProvider(url, "relay-token", "test-model", max_retries=0)
+    transport = httpx.MockTransport(lambda request: httpx.Response(status, json=body))
+    async with httpx.AsyncClient(base_url=url, transport=transport) as client:
+        provider._client = client
+        return await provider.generate([])
+
+
+@pytest.mark.parametrize(("signal", "expected", "permanent"), [
+    ({}, "接口返回错误", True),
+    ({"code": "overloaded_error"}, "模型服务繁忙", False),
+    ({"type": "insufficient_quota"}, "额度不足", True),
+])
+async def test_relay_preserves_error_semantics_on_http_200(live, monkeypatch, signal, expected, permanent):
+    from app.llm import SchemaValidationError
+    from app.llm.usage import RunBudget, track_usage
+
+    reply = {
+        "error": {**signal, "message": "private diagnostic"},
+        "usage": {"input_tokens": 3, "output_tokens": 5, "detail": "private diagnostic"},
+        "metadata": "private diagnostic",
+    }
+    with track_usage(RunBudget(100)) as meter:
+        with pytest.raises(SchemaValidationError, match=expected):
+            await _generate_relayed(live, monkeypatch, reply)
+        assert meter.permanent_failure is permanent
+        assert (meter.prompt_tokens, meter.completion_tokens, meter.budget.used) == (3, 5, 8)
+
+
+async def test_relay_keeps_answer_text_without_tracing_or_reasoning(live, monkeypatch):
+    message = {
+        "reasoning_content": "private diagnostic",
+        "content": [
+            {"type": "reasoning", "text": "private diagnostic"},
+            {"type": "text", "text": "订单", "metadata": "private diagnostic"},
+            {"type": "output_text", "text": "已发货"},
+        ],
+    }
+    reply = {
+        "id": "private diagnostic",
+        "choices": [{"message": message, "finish_reason": "stop"}, {"message": {"content": "private diagnostic"}}],
+        "usage": {"prompt_tokens": "3", "completion_tokens": 5},
+    }
+    response = await _generate_relayed(live, monkeypatch, reply)
+    assert response.text == "订单已发货"
+    assert response.finish_reason == "stop" and response.total_tokens == 8
+
+
+@pytest.mark.parametrize(("message", "expected"), [
+    ({"content": {"value": "private diagnostic"}}, "content"),
+    ({"content": [{"type": "text", "text": {"value": "private diagnostic"}}]}, "文本块"),
+    ({"content": [{"type": "refusal", "text": "private diagnostic"}]}, "拒绝"),
+    ({"tool_calls": [{"arguments": "private diagnostic"}]}, "工具调用"),
+])
+async def test_relay_keeps_invalid_or_refused_messages_invalid(live, monkeypatch, message, expected):
+    from app.llm import SchemaValidationError
+    from app.llm.usage import RunBudget, track_usage
+
+    with track_usage(RunBudget(100)) as meter:
+        with pytest.raises(SchemaValidationError, match=expected):
+            await _generate_relayed(live, monkeypatch, {"choices": [{"message": message}]})
+        assert meter.permanent_failure
 
 
 def test_export_reads_only_public_source_files(live, tmp_path):

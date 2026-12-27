@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import "./DeliveryHistory.css";
 import { runTimeline } from "./runTimeline";
 import { request, forkDelivery, restoreDeliveryFile, type DeliveryVersion as Version, type Event, type Project } from "../api";
@@ -160,8 +160,8 @@ function ForkForm({ project, version }: { project: Project; version: Version }) 
 
 type WorkspaceSync = { workspaceRevision: number; onRestore: () => void };
 
-function VersionTools({ project, version, previous, workspaceRevision, onRestore }: WorkspaceSync & {
-  project: Project; version: Version; previous: Version[];
+function VersionTools({ project, version, versions, visible, workspaceRevision, onRestore }: WorkspaceSync & {
+  project: Project; version: Version; versions: Version[]; visible: boolean;
 }) {
   const projectId = project.id;
   const [forkStarted, setForkStarted] = useState(false);
@@ -170,8 +170,12 @@ function VersionTools({ project, version, previous, workspaceRevision, onRestore
   const [refresh, setRefresh] = useState(0);
   const [restored, setRestored] = useState("");
   const { download, busy, error } = useVersionDownload(projectId, version);
+  if (!visible && !forkStarted) return null;
   const root = `/projects/${encodeURIComponent(projectId)}/deliveries/${version.seq}`;
-  const selected = base ?? String(previous[0]?.seq ?? "");
+  // Keep the fork draft mounted. Hiding a comparison must discard its restore
+  // confirmation and fetch the latest workspace revision when opened again.
+  const previous = visible && mode === "history" ? versions.filter(v => v.seq < version.seq) : [];
+  const selected = base === "" || previous.some(v => String(v.seq) === base) ? base : String(previous[0]?.seq ?? "");
   const url = root + "/diff" + (selected ? "?base_seq=" + selected : "");
   return <div className="delivery-tools">
     <div className="delivery-controls">
@@ -193,8 +197,8 @@ function VersionTools({ project, version, previous, workspaceRevision, onRestore
     </div>
     {forkStarted && <div hidden={mode !== "fork"}><ForkForm project={project} version={version} /></div>}
     {error && <p role="alert" className="task-error">版本下载失败。{error}</p>}
-    {mode === "files" && <ProjectArtifacts key={version.seq} projectId={projectId} version={version} />}
-    {mode === "workspace" && <div className="delivery-compare">
+    {visible && mode === "files" && <ProjectArtifacts key={version.seq} projectId={projectId} version={version} />}
+    {visible && mode === "workspace" && <div className="delivery-compare">
       <div className="delivery-bases">
         <span>第 {version.run} 次运行 → 当前工作区</span>
         <button type="button" className="button compact" onClick={() => { setRestored(""); setRefresh(n => n + 1); }}>刷新差异</button>
@@ -203,7 +207,7 @@ function VersionTools({ project, version, previous, workspaceRevision, onRestore
       <Comparison key={workspaceRevision + ":" + refresh} url={root + "/workspace-diff"} projectId={projectId} before={version}
         onRestored={path => { setRestored(path); onRestore(); }} />
     </div>}
-    {mode === "history" && <div className="delivery-compare">
+    {visible && mode === "history" && <div className="delivery-compare">
       <label className="delivery-bases">对比基准
         <select value={selected} onChange={event => setBase(event.target.value)}>
           {previous.map(item => <option key={item.seq} value={item.seq}>
@@ -219,31 +223,73 @@ function VersionTools({ project, version, previous, workspaceRevision, onRestore
   </div>;
 }
 
+const results = [["all", "全部"], ["snapshot", "有快照"], ["failed", "失败"], ["cancelled", "已取消"]] as const;
+
 export default function DeliveryHistory({ events, project, onInspect, ...sync }: WorkspaceSync & {
   events: Event[]; project: Project; onInspect: (seq: number) => void;
 }) {
-  const rows = runTimeline(events);
-  const versions = rows.flatMap(row => {
+  const [filter, setFilter] = useState<typeof results[number][0]>("all");
+  const [query, setQuery] = useState("");
+  const search = useRef<HTMLInputElement>(null);
+  // Number runs and resolve comparison bases against the entire timeline,
+  // including runs hidden by the current filters.
+  const rows = useMemo(() => runTimeline(events).map(row => {
+    const data = row.end?.payload;
+    const summary = data?.delivery as Evidence | undefined;
     const version = versionFor(row);
-    return version ? [version] : [];
-  });
-  const iterations = Array.isArray(project.config.iterations) ? project.config.iterations : [];
+    const result = version ? "snapshot" : row.end?.type === "project_failed" ? "failed"
+      : row.end?.type === "project_cancelled" ? "cancelled" : "other";
+    const round = summary?.iteration;
+    const iterations = project.config.iterations;
+    const feedback = round && Array.isArray(iterations) ? iterations[round - 1]?.feedback : undefined;
+    const failure = summary?.failure || data?.reason;
+    const paths = Array.isArray(summary?.files) ? summary.files.filter(p => typeof p === "string") : [];
+    return { ...row, summary, version, result, round, feedback, failure, paths };
+  }), [events, project.config.iterations]);
+  const versions = rows.flatMap(({ version }) => version ? [version] : []);
+  const term = query.trim().toLowerCase();
+  const run = /^#\d+$/.test(term) ? Number(term.slice(1)) : null;
+  const filtered = !!term || filter !== "all";
+  const matches = new Set(rows.filter(row => {
+    if (filter !== "all" && row.result !== filter) return false;
+    if (run !== null) return !row.beforeStart && row.number === run;
+    return !term || [row.version?.commit, row.failure, row.feedback, ...row.paths]
+      .some(value => typeof value === "string" && value.toLowerCase().includes(term));
+  }));
   return <section className="panel deliveries" aria-label="交付记录">
-    <div className="section-head"><h2>交付记录</h2><span className="subtle">按运行时间倒序</span></div>
+    <div className="section-head">
+      <h2>交付记录</h2>
+      <span className="subtle" role="status">
+        {filtered ? `匹配 ${matches.size} / ${rows.length} 条` : "按运行时间倒序"}
+      </span>
+    </div>
+    {(rows.length > 1 || filtered || query) && <div className="delivery-filters">
+      <div className="filter-tabs" role="group" aria-label="按交付结果筛选">
+        {results.map(([key, label]) => <button key={key} type="button" className="filter-tab"
+          aria-pressed={filter === key} onClick={() => setFilter(key)}>
+          {label} {key === "all" ? rows.length : rows.filter(row => row.result === key).length}
+        </button>)}
+      </div>
+      <input type="search" className="search-input" ref={search} aria-label="搜索交付记录"
+        placeholder="提交、文件、原因或 #轮次" title="按提交号、文件路径、失败原因或迭代反馈搜索。输入 #3 精确查找第 3 次运行。"
+        value={query} maxLength={255}
+        onChange={e => setQuery(e.target.value)} />
+      {(filtered || query) && <button type="button" className="button compact" onClick={() => {
+        setFilter("all"); setQuery(""); search.current?.focus();
+      }}>清除交付筛选</button>}
+    </div>}
     {!rows.length && <p className="empty">暂无记录。运行项目后，可在这里对照每次测试和交付结果。</p>}
-    {rows.map(({ start, end, number, incomplete, beforeStart }) => {
+    {!!rows.length && !matches.size && <p className="empty">没有符合条件的记录。请修改关键词或清除交付筛选。</p>}
+    {rows.map(row => {
+      const { start, end, number, incomplete, beforeStart, summary, version, round, feedback, failure, paths } = row;
+      const visible = matches.has(row);
       const data = end?.payload;
-      const summary = data?.delivery as Evidence | undefined;
-      const version = versions.find(v => v.seq === end?.seq);
       const test = summary?.tests;
       const status = end ? end.type.slice("project_".length) : incomplete ? "未记录结果" : project.status;
-      const round = summary?.iteration;
-      const feedback = round ? iterations[round - 1]?.feedback : undefined;
-      const failure = summary?.failure || data?.reason;
       const date = start?.ts ?? end?.ts;
       const seconds = start && end && (Date.parse(end.ts) - Date.parse(start.ts)) / 1000;
-      const paths = Array.isArray(summary?.files) ? summary.files : [];
-      return <article key={start?.seq ?? end?.seq} className="delivery">
+      const matchedPath = visible && term && run === null && paths.find(path => path.toLowerCase().includes(term));
+      return <article key={project.id + ":" + (start?.seq ?? end?.seq)} className="delivery" hidden={!visible}>
         <div className="delivery-title">
           <strong>{beforeStart ? "启动前取消" : `第 ${number} 次运行`}{round ? " · 迭代 #" + round : ""}</strong>
           <span className="status-pill" data-status={status}>{projectStatus(status)}</span>
@@ -270,8 +316,9 @@ export default function DeliveryHistory({ events, project, onInspect, ...sync }:
           {summary?.verdict === "REQUEST_CHANGES" && <span>审查要求修改</span>}
           {version && <code title={version.commit}>Git {version.commit.slice(0, 10)}</code>}
         </div>
-        {version && <VersionTools {...sync} project={project} version={version}
-          previous={versions.filter(v => v.seq < version.seq)} />}
+        {version && <VersionTools {...sync} key={version.seq + ":" + version.commit} project={project}
+          version={version} versions={versions} visible={visible} />}
+        {matchedPath && <small>匹配文件 · <code>{matchedPath}</code></small>}
         {paths.length > 0 && <details className="task-diagnostic">
           <summary>查看变更文件（{paths.length}）</summary><pre>{paths.join("\n")}</pre>
         </details>}

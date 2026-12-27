@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createProject, listSkills, type AgentSkill } from "../api";
 import Icon from "../components/Icon";
+import fulfillment from "../templates/fulfillment.json";
 import "./ProjectCreator.css";
 
 type Draft = { name: string; requirement: string; skillIds: string[] | null };
@@ -61,6 +62,7 @@ function revealSelection(field: HTMLTextAreaElement, start: number, end: number)
 }
 
 const PRESETS = [
+  { ...fulfillment, icon: "box", requirement: fulfillment.requirement.join("\n") },
   {
     label: "多仓调拨", icon: "refresh", summary: "跨仓预留、收货与撤销，防止重复记账",
     name: "多仓调拨",
@@ -105,8 +107,8 @@ const PRESETS = [
 
 type Preset = typeof PRESETS[number];
 
-function TemplatePicker({ current, disabled, onApply }: {
-  current?: Preset; disabled: boolean; onApply: (preset: Preset) => boolean;
+function TemplatePicker({ current, preferred, disabled, onApply }: {
+  current?: Preset; preferred?: Preset; disabled: boolean; onApply: (preset: Preset) => boolean;
 }) {
   const [preview, setPreview] = useState<Preset | null>(null);
   const toggle = useRef<HTMLButtonElement>(null);
@@ -121,7 +123,7 @@ function TemplatePicker({ current, disabled, onApply }: {
       <h2>新建项目</h2>
       <button ref={toggle} type="button" disabled={disabled} className="button compact ghost"
         aria-expanded={!!preview} aria-controls="template-preview"
-        onClick={() => setPreview(preview ? null : current ?? PRESETS[0])}>
+        onClick={() => setPreview(preview ? null : current ?? preferred ?? PRESETS[0])}>
         <Icon name={preview ? "close" : "book"} size={15} />{preview ? "退出预览" : "预览模板"}
       </button>
       <div className="preset-row" role="group" aria-label={preview ? "选择预览模板" : "快速模板"}>
@@ -138,7 +140,9 @@ function TemplatePicker({ current, disabled, onApply }: {
       <section id="template-preview" aria-label="模板预览" hidden={!preview}>
         {preview && <>
           <h3 aria-live="polite">{preview.name}</h3>
-          {preview.requirement.split("\n").map(line => <p key={line}>{line}</p>)}
+          <div key={preview.label} className="template-body" tabIndex={0} aria-label="需求全文" role="region">
+            {preview.requirement.split("\n").map(line => <p key={line}>{line}</p>)}
+          </div>
           <div className="actions">
             <button type="button" className="button compact" disabled={disabled}
               onClick={() => { if (onApply(preview)) setPreview(null); }}>使用此模板</button>
@@ -160,6 +164,7 @@ export default function ProjectCreator({ onOpen, supportsSkills, empty, onDirtyC
   onOpen: (id: string) => void; supportsSkills: boolean; empty: boolean; onDirtyChange: (dirty: boolean) => void;
 }) {
   const [initialDraft] = useState(readDraft);
+  const [lastApplied, setLastApplied] = useState<Preset>();
   const [showCreate, setShowCreate] = useState(!!initialDraft);
   const [name, setName] = useState(initialDraft?.name ?? "");
   const [req, setReq] = useState(initialDraft?.requirement ?? "");
@@ -197,6 +202,7 @@ export default function ProjectCreator({ onOpen, supportsSkills, empty, onDirtyC
 
   function clearDraft() {
     discardDraft();
+    setLastApplied(undefined);
     onDirtyChange(false);
     setName("");
     setReq("");
@@ -210,6 +216,7 @@ export default function ProjectCreator({ onOpen, supportsSkills, empty, onDirtyC
     if (!currentPreset && (name || req) &&
         !window.confirm("使用模板会替换当前项目名称和需求，保留已选技能。继续吗？")) return false;
     setShowCreate(true);
+    setLastApplied(preset);
     setName(preset.name);
     setReq(preset.requirement);
     setError("");
@@ -299,17 +306,22 @@ export default function ProjectCreator({ onOpen, supportsSkills, empty, onDirtyC
         <h2>{hasDraft ? "继续编辑草稿，或选择模板" : "从模板开始"}</h2>
         <p>选择模板后可以修改需求。创建项目后，由你决定何时启动 Agent。</p>
         <div className="template-grid">
-          {PRESETS.map(preset => <button type="button" key={preset.label} onClick={() => applyPreset(preset)}>
+          {PRESETS.map(preset => <button type="button" key={preset.label} onClick={() => applyPreset(preset)}
+            className={preset.label === fulfillment.label ? "featured-preset" : undefined}>
             <Icon name={preset.icon} size={24} />
             <strong>{preset.label}</strong>
             <span>{preset.summary}</span>
+            {preset.label === fulfillment.label && <span aria-hidden="true" className="preset-flow">
+              {["入库", "预留", "发货", "退货"].map((label, i) =>
+                <span key={label}><b>0{i + 1}</b>{label}</span>)}
+            </span>}
             <Icon name="arrow" />
           </button>)}
         </div>
       </section>}
       {showCreate && (
         <form className="panel form-panel create-form" aria-label="新建项目" onSubmit={event => { event.preventDefault(); void handleCreate(); }}>
-          <TemplatePicker current={currentPreset} disabled={loading} onApply={applyPreset} />
+          <TemplatePicker current={currentPreset} preferred={lastApplied} disabled={loading} onApply={applyPreset} />
           <div className="creator-editor">
             <div className="creator-fields">
               <div>
@@ -318,7 +330,10 @@ export default function ProjectCreator({ onOpen, supportsSkills, empty, onDirtyC
               </div>
               <input disabled={loading} id="project-name" maxLength={255} value={name} onChange={e => setName(e.target.value)}
                 placeholder="项目名称" required autoFocus />
-              <label htmlFor="project-requirement">软件需求</label>
+              <div className="requirement-label">
+                <label htmlFor="project-requirement">软件需求</label>
+                {hasRequirement && <small>{Array.from(req).length.toLocaleString("zh-CN")} 字符</small>}
+              </div>
               <textarea ref={requirement} disabled={loading} id="project-requirement" value={req}
                 onChange={e => setReq(e.target.value)} placeholder="描述你的软件需求..." rows={4} required />
               {hasDraft && <div className="project-draft">

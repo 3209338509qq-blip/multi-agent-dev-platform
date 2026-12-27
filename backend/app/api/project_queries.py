@@ -2,7 +2,7 @@
 from collections import defaultdict
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
-from sqlalchemy import and_, func, select, true
+from sqlalchemy import and_, case, func, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -29,7 +29,23 @@ async def list_projects(db: AsyncSession = Depends(get_db)):
     return list(result.scalars().all())
 
 
-@router.post("/search", response_model=ProjectPage)
+SUMMARY_LENGTH = 160
+
+
+def _match_excerpt(db: AsyncSession, body: ProjectSearch):
+    """Select just the matched text and nearby context, never an unbounded requirement."""
+    if not (body.include_match and body.query and body.scope == "all"):
+        return ()
+    locate = func.strpos if db.get_bind().dialect.name == "postgresql" else func.instr
+    pos = locate(func.lower(Project.requirement), func.lower(body.query))
+    start = case((pos <= 24, 1), else_=pos - 24)
+    # Both databases count Unicode characters and return a one-based position.
+    late = (pos > 0) & (pos + len(body.query) - 1 > SUMMARY_LENGTH)
+    return (case((late & ~Project.name.icontains(body.query, autoescape=True),
+                  func.substr(Project.requirement, start, len(body.query) + 72))).label("match_excerpt"),)
+
+
+@router.post("/search", response_model=ProjectPage, response_model_exclude_none=True)
 async def search_projects(body: ProjectSearch, db: AsyncSession = Depends(get_db)):
     """The search text may include requirements. Keep it out of access log URLs."""
     active = Project.status.in_(ACTIVE_PROJECT_STATUSES)
@@ -65,7 +81,8 @@ async def search_projects(body: ProjectSearch, db: AsyncSession = Depends(get_db
         # Only aggregate task rows for visible projects. No configs, paths or task payloads.
         rows = (await db.execute(select(
             Project.id, Project.name, Project.status, Project.created_at, Project.updated_at,
-            func.substr(Project.requirement, 1, 160).label("requirement"),
+            func.substr(Project.requirement, 1, SUMMARY_LENGTH).label("requirement"),
+            *_match_excerpt(db, body),
         ).where(predicate).order_by(order, Project.id)
             .offset((page - 1) * body.limit).limit(body.limit))).mappings().all()
         # A bounded number of enum groups per visible project, even for long histories.

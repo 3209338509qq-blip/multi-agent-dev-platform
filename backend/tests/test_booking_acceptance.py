@@ -13,7 +13,7 @@ def scripts(monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "scripts"))
 
 
-@pytest.mark.parametrize("problem", [None, "files", "runs", "no_start", "restart", "failed"])
+@pytest.mark.parametrize("problem", [None, "files", "runs", "hidden_runs", "missing_total", "no_start", "restart", "failed"])
 async def test_booking_requires_an_empty_project_and_one_start(problem):
     from live_delivery import BOOKING, run_project
 
@@ -27,7 +27,10 @@ async def test_booking_requires_an_empty_project_and_one_start(problem):
         if path.endswith("/artifacts"):
             return httpx.Response(200, json={"files": ["old"] if problem == "files" else []})
         if path.endswith("/runs"):
-            return httpx.Response(200, json={"items": [{}] if problem == "runs" else []})
+            runs_page = {"items": [{}] if problem == "runs" else []}
+            if problem != "missing_total":
+                runs_page["total"] = 1 if problem in ("runs", "hidden_runs") else 0
+            return httpx.Response(200, json=runs_page)
         if path.endswith("/run"):
             runs.append(path)
             return httpx.Response(202)
@@ -49,7 +52,7 @@ async def test_booking_requires_an_empty_project_and_one_start(problem):
         else:
             *_, payload = await run_project(client, BOOKING)
             assert payload["fresh_run"] == {"initial_files": 0, "initial_runs": 0, "starts": 1}
-    assert len(runs) == (0 if problem in ("files", "runs") else 1)
+    assert len(runs) == (0 if problem in ("files", "runs", "hidden_runs", "missing_total") else 1)
 
 
 @pytest.mark.parametrize("change", [

@@ -30,6 +30,7 @@ class AgentContext:
     config: dict[str, Any] = field(default_factory=dict)
     skills: tuple[AgentSkill, ...] = ()
     tested_revision: str | None = None
+    retry_count: int = 0
 
 
 @dataclass

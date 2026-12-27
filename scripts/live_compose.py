@@ -18,13 +18,15 @@ from zipfile import ZipFile
 import httpx
 
 from check_compose import ROOT, UP, isolated_stack, wait_ready
-from live_delivery import BOOKING, DISCOUNT, INVENTORY, TRANSFER, run_project, verify
+from live_delivery import BOOKING, DISCOUNT, FULFILLMENT, INVENTORY, TRANSFER, run_project, verify
 
-SCENARIOS = {"discount": DISCOUNT, "inventory": INVENTORY, "booking": BOOKING, "transfer": TRANSFER}
+SCENARIOS = {"discount": DISCOUNT, "inventory": INVENTORY, "booking": BOOKING, "transfer": TRANSFER,
+             "fulfillment": FULFILLMENT}
 
 sys.path.insert(0, str(ROOT / "backend"))
 MAX_CALLS = 12
-SETTINGS = """LLM_MAX_RETRIES=1
+MODEL_RETRIES = 1
+SETTINGS = f"""LLM_MAX_RETRIES={MODEL_RETRIES}
 MAX_PARALLEL_TASKS=1
 TASK_MAX_RETRIES=1
 DEBUG_MAX_ROUNDS=2
@@ -40,6 +42,15 @@ def model_timeout():
     except ValueError:
         pass
     raise SystemExit("MADP_SMOKE_TIMEOUT_SECONDS must be an integer between 30 and 1200")
+
+
+def live_settings(seconds):
+    # A slow provider can spend the entire read timeout before a retry starts.
+    # Keep the agent alive long enough to collect the retried response and usage.
+    # The overall development deadline and the call and token caps still apply.
+    response = seconds + 15
+    agent = max(1800, (1 + MODEL_RETRIES) * response + 30)
+    return SETTINGS + f"LLM_TIMEOUT_SECONDS={response}\nAGENT_TIMEOUT_SECONDS={agent}\n"
 
 
 def credentials():
@@ -73,10 +84,72 @@ def check_request(request, model, count):
             raise RuntimeError("Expected a text-only model request")
 
 
+def _public_choice(choice):
+    # Preserve signals used by OpenAICompatProvider without private reasoning,
+    # tracking identifiers, tool arguments or the provider's refusal text.
+    public = {}
+    reason = choice.get("finish_reason")
+    if reason in ("stop", "length", "max_tokens", "content_filter", "safety", "refusal", "tool_calls", "function_call"):
+        public["finish_reason"] = reason
+    if isinstance(choice.get("text"), str):
+        public["text"] = choice["text"]
+    message = choice.get("message")
+    if not isinstance(message, dict):
+        return public
+    clean = {k: True for k in ("reasoning_content", "tool_calls", "function_call", "refusal") if message.get(k)}
+    if "content" in message:
+        content = message["content"]
+        if isinstance(content, list):
+            parts = []
+            for block in content:
+                if not isinstance(block, dict):
+                    continue
+                if block.get("type") == "refusal":
+                    parts.append({"type": "refusal"})
+                elif block.get("type") in ("text", "output_text"):
+                    text = block.get("text")
+                    parts.append({"type": block["type"], "text": text if isinstance(text, str) else None})
+            content = parts
+        # Keep malformed content invalid, without forwarding the object.
+        clean["content"] = content if content is None or isinstance(content, (list, str)) else {}
+    public["message"] = clean
+    return public
+
+
+def _public_reply(body, success):
+    """Forward text and billing/retry signals, never upstream diagnostics."""
+    if not isinstance(body, dict):
+        return {}
+    usage = body.get("usage")
+    result = {}
+    if isinstance(usage, dict):
+        tokens = {}
+        for name in ("prompt_tokens", "completion_tokens", "total_tokens", "input_tokens", "output_tokens"):
+            value = usage.get(name)
+            if success and isinstance(value, str) and value.isascii() and value.isdecimal() and len(value) <= 10:
+                value = int(value)
+            if type(value) is int and 0 <= value <= 2_147_483_647:
+                tokens[name] = value
+        if tokens:
+            result["usage"] = tokens
+    error = body.get("error")
+    if error:
+        known = ("insufficient_quota", "insufficient_balance", "billing_hard_limit_reached",
+                 "rate_limit_exceeded", "server_error", "overloaded_error")
+        codes = {k: error[k] for k in ("type", "code") if isinstance(error, dict) and error.get(k) in known}
+        result["error"] = codes or {"type": "unknown"}
+    elif success:
+        choices = body.get("choices")
+        if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+            result["choices"] = [_public_choice(choices[0])]
+    return result
+
+
 async def forward(proc, endpoint, model, key, calls):
     # Only forward the selected model to the fixed host endpoint. Never accept a
     # destination or headers from the container. No host listening socket is needed.
-    async with httpx.AsyncClient(timeout=httpx.Timeout(model_timeout(), connect=15), trust_env=False) as client:
+    seconds = model_timeout()
+    async with httpx.AsyncClient(timeout=httpx.Timeout(seconds, connect=15), trust_env=False) as client:
         while line := await proc.stdout.readline():
             request = json.loads(line)
             check_request(request, model, len(calls))
@@ -84,22 +157,23 @@ async def forward(proc, endpoint, model, key, calls):
             started = time.monotonic()
             print(f"Model call {len(calls)}/{MAX_CALLS}", flush=True)
             try:
-                resp = await client.post(endpoint, json=request, headers={"Authorization": "Bearer " + key})
+                # httpx's read timeout is per chunk. Bound the complete exchange too.
+                async with asyncio.timeout(seconds):
+                    resp = await client.post(endpoint, json=request, headers={"Authorization": "Bearer " + key})
                 status = resp.status_code
                 try:
                     body = resp.json()
-                except ValueError:
+                except (ValueError, RecursionError):
                     body = {}
                     if resp.is_success:
                         status = 502
                 if key in json.dumps(body, ensure_ascii=False):
                     status, body = 502, {}
-                if not resp.is_success and isinstance(body, dict):
-                    # Preserve quota and usage signals without forwarding provider diagnostics.
-                    error = body.get("error")
-                    body = {"usage": body.get("usage"), "error": {
-                        name: error.get(name) for name in ("type", "code") if isinstance(error, dict)
-                    }}
+                else:
+                    body = _public_reply(body, resp.is_success)
+            except (TimeoutError, httpx.TimeoutException):
+                print("Upstream model request timed out", flush=True)
+                status, body = 504, {}
             except httpx.TransportError as exc:
                 print("Upstream transport failure:", type(exc).__name__, flush=True)
                 status, body = 502, {}
@@ -211,7 +285,7 @@ async def develop(root, stack, upstream, scenario, repair_seconds=0, starting_sh
     async def browser(action, payload):
         # Separate cold loads also verify the newly created project survives a reload.
         result = await asyncio.to_thread(
-            subprocess.run, ["node", "frontend/scripts/start-transfer.mjs", web, str(root), action],
+            subprocess.run, ["node", "frontend/scripts/start-delivery.mjs", web, str(root), action, scenario.template],
             cwd=ROOT, input=json.dumps(payload), text=True, stdout=subprocess.PIPE, check=True, timeout=60)
         return json.loads(result.stdout)
 
@@ -221,12 +295,16 @@ async def develop(root, stack, upstream, scenario, repair_seconds=0, starting_sh
         async with preserve_failure(client, root, calls):
             async with relay(command, env, upstream, calls) as settings:
                 response = (await client.put("/api/system/config", json=settings)).raise_for_status()
-                if not (response.json()["compose_mode"] and response.json()["has_api_key"]):
-                    raise RuntimeError("Expected an authenticated model inside Compose")
+                applied = response.json()
+                if (not isinstance(applied, dict) or applied.get("compose_mode") is not True
+                        or applied.get("has_api_key") is not True
+                        or any(not settings.get(key) or applied.get(key) != settings[key]
+                               for key in ("llm_model", "llm_base_url"))):
+                    raise RuntimeError("Expected the selected authenticated model inside Compose")
                 prepare = (lambda project: copy_backend(compose, root, project)) if starting_sha else None
                 project, path, seq, payload = await run_project(
                     client, scenario, repair_seconds=repair_seconds, prepare_workspace=prepare,
-                    browser=browser if scenario == TRANSFER else None)
+                    browser=browser if scenario.browser else None)
             head = compose("exec", "-T", "backend", "git", "-C", project["workspace_path"],
                            "rev-parse", "HEAD", capture=True).strip()
             evidence = await verify(client, root, path, seq, payload, head, sandbox="local", scenario=scenario)
@@ -239,8 +317,11 @@ async def develop(root, stack, upstream, scenario, repair_seconds=0, starting_sh
                 raise RuntimeError("Token accounting differs between run events and project metrics")
             evidence.update(model_calls=calls, reported_tokens=metrics["total_tokens"], compose=True,
                             scenario=next(name for name, spec in SCENARIOS.items() if spec == scenario))
-            if scenario == TRANSFER:
+            if scenario.browser:
                 evidence["launch"] = "chromium"
+            if scenario.template:
+                evidence["template"] = scenario.template
+                evidence["requirement_sha256"] = sha256(project["requirement"].encode()).hexdigest()
             if starting_sha:
                 evidence["starting_archive_sha256"] = starting_sha
             export_sources(root)
@@ -293,8 +374,8 @@ async def main():
     if scenario.single_run and args.repair_seconds:
         parser.error(f"{args.scenario} requires a single run without manual repair")
     upstream = credentials()
-    # Leave room for transport over compose exec before the backend retries.
-    settings = SETTINGS + f"LLM_TIMEOUT_SECONDS={model_timeout() + 15}\n"
+    seconds = model_timeout()
+    settings = live_settings(seconds)
     # The relay alone needs the key. Do not inherit it into Docker or Chromium CLIs.
     for name, value in list(os.environ.items()):
         if name == "MADP_SMOKE_API_KEY" or value.strip() == upstream[2]:
@@ -311,7 +392,7 @@ async def main():
     with isolated_stack(settings) as stack:
         compose, _, _ = stack
         compose(*UP, "--build")
-        timeout = max(1800, 6 * model_timeout()) if scenario.single_run else 1800
+        timeout = max(1800, 6 * seconds) if scenario.single_run else 1800
         await asyncio.wait_for(develop(root, stack, upstream, scenario, args.repair_seconds, starting_sha), timeout)
     if scenario != DISCOUNT:
         # The verifier owns its Compose stack. Bound each operation there so

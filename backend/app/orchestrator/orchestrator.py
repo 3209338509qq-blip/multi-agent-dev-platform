@@ -247,6 +247,7 @@ class Orchestrator:
                 **self._memory.context(self._project_id, task.id, role.value),
                 config=config,
                 skills=skills,
+                retry_count=task.retry_count,
                 tested_revision=self._tested_revision if role == AgentRole.GIT else None,
             )
 

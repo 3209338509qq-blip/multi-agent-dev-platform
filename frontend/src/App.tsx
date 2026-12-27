@@ -115,9 +115,9 @@ export default function App() {
       </header>
       <main className="workspace">
         {page.type === "home" && <ProjectList supportsSkills={!demo} filters={filters} setFilters={setFilters} onDirtyChange={setDirty}
-          onOpen={(id) => navigate({ type: "project", id })} />}
+          onOpen={(id, find) => navigate({ type: "project", id, find })} />}
         {page.type === "project" && <Suspense fallback={<p className="empty" role="status">正在载入项目…</p>}>
-          <ProjectDetail key={page.id} projectId={page.id} view={page.view ?? "tasks"} onView={selectView}
+          <ProjectDetail key={page.id} projectId={page.id} view={page.view ?? "tasks"} onView={selectView} find={page.find}
             startSeq={page.startSeq} viewRequest={viewRequest} onSettings={demo ? undefined : () => setShowSettings(true)}
             dirty={dirty} onDirtyChange={setDirty} onBack={() => navigate({ type: "home" })} />
         </Suspense>}

@@ -1,0 +1,801 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#142949">
+<title>拾单 · 订单履约</title>
+<style>
+:root {
+  --paper:#f6f5f0; --panel:#fff; --soft:#f3f5f8; --field:#fcfcfa; --line:#d9dfe6;
+  --ink:#152840; --sub:#536479; --navy:#152e51; --bright:#ffd576; --brand:#245ca8;
+  --action:#1b3e69; --accent:#ffcb62; --accentInk:#3b2a0b; --shadow:0 3px 9px #20375408;
+  --ok:#116750; --okBg:#e4f5ed; --warn:#84510a; --warnBg:#fff1d3;
+  --bad:#a73322; --badBg:#ffede7; --ring:#3483dd; --radius:16px;
+  font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  color:var(--ink); background:var(--paper); font-variant-numeric:tabular-nums;
+  -webkit-text-size-adjust:100%; scroll-padding-top:136px;
+}
+@media (prefers-color-scheme:dark) {
+  :root {
+    color-scheme:dark; --paper:#0d1826; --panel:#162435; --field:#111e2e; --soft:#203248;
+    --line:#344962; --ink:#f1f5fa; --sub:#afc1d5; --brand:#9bcaff; --action:#285181;
+    --ok:#86e9c2; --okBg:#143f39; --warn:#ffcf76; --warnBg:#473617; --ring:#6ac3fc;
+    --bad:#ffac99; --badBg:#4d2729;
+  }
+}
+* { box-sizing:border-box; min-width:0 }
+[hidden] { display:none!important }
+body,h1,h2,h3,p,ul,fieldset { margin:0 }
+a { color:inherit; text-decoration:none }
+button,input { font:inherit; color:inherit }
+a,button { -webkit-tap-highlight-color:transparent; touch-action:manipulation }
+button { display:inline-flex; align-items:center; justify-content:center; gap:6px; cursor:pointer;
+  padding:8px 13px; min-height:38px; border:1px solid var(--line); border-radius:9px;
+  background:var(--panel); font-weight:600; font-size:14px; line-height:1.35 }
+button:disabled { cursor:default; opacity:.53 }
+button:active:not(:disabled) { transform:translateY(1px) }
+:is(input,button,a):focus-visible { outline:3px solid var(--ring); outline-offset:2px }
+input { display:block; min-height:42px; width:100%; padding:8px 10px; border-radius:9px;
+  background:var(--field); border:1px solid var(--line); box-shadow:inset 0 1px 2px #14203604 }
+input::placeholder { color:var(--sub); opacity:.8; font-weight:400 }
+input[aria-invalid] { border-color:var(--bad); background:var(--badBg) }
+label,.eyebrow { font-size:13px; font-weight:600; display:block; margin-bottom:5px }
+label span { color:var(--sub); font-weight:400 }
+fieldset { border:none; padding:0; display:flex; flex-direction:column; gap:13px; flex:1 }
+h1 { font-size:clamp(23px,2vw,28px); letter-spacing:.02em; line-height:1.35 }
+h2 { font-size:18px; line-height:1.4 }
+h3 { font-size:16px }
+small,.sub { font-size:13px; color:var(--sub) }
+small { display:block }
+svg.ico { width:18px; height:18px; flex:none; fill:none; stroke:currentColor;
+  stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round }
+.wrap { width:min(1220px,94%); margin:0 auto }
+.row { display:flex; align-items:center; gap:10px }
+.split { justify-content:space-between }
+.primary { background:var(--action); border-color:transparent; color:white }
+.amber { background:var(--accent); color:var(--accentInk); border-color:transparent }
+.flat { color:var(--brand); background:transparent; border-color:transparent; padding:6px }
+.pill { display:inline-flex; align-items:center; border-radius:6px; padding:3px 9px;
+  color:var(--sub); background:var(--soft); white-space:nowrap; font-size:13px; font-weight:600 }
+.pending { color:var(--warn); background:var(--warnBg) }
+.shipped,.returned { color:var(--ok); background:var(--okBg) }
+.partial { color:var(--brand); background:var(--soft) }
+.skip { position:fixed; left:12px; top:10px; z-index:10; padding:10px; background:var(--panel); transform:translateY(-160%) }
+.skip:focus { transform:none }
+header { position:sticky; top:0; z-index:5; background:var(--panel); border-bottom:1px solid var(--line) }
+.bar { min-height:65px; gap:28px }
+.brand { font-size:21px; font-weight:800; letter-spacing:.06em; flex-shrink:0 }
+.brandmark { background:var(--navy); color:var(--bright); border-radius:11px; width:36px; height:36px; display:grid; place-items:center }
+.brand svg { width:26px; height:26px }
+nav { gap:4px!important }
+nav a { padding:10px 12px; font-size:14px; font-weight:600; color:var(--sub); border-radius:8px }
+.sync { margin-left:auto }
+#feedback { position:sticky; top:65px; z-index:4; margin:0 auto; text-align:center;
+  font-size:14px; line-height:1.5; overflow-wrap:anywhere; font-weight:600; box-shadow:var(--shadow) }
+#feedback p:not(:empty) { padding:10px 15px }
+#success { color:var(--ok); background:var(--okBg) }
+#success button,.return-row button { min-height:24px; padding:0 3px; border-radius:5px; color:inherit; font-size:inherit; text-decoration:underline; text-underline-offset:3px }
+#success button { margin-left:9px }
+#error { color:var(--bad); background:var(--badBg) }
+main { padding:20px 0 44px }
+.hero { display:grid; grid-template-columns:1.05fr 230px 1.3fr; align-items:center; position:relative;
+  isolation:isolate; padding:22px 30px; background:linear-gradient(115deg,#112846,#1a3963); color:#fff;
+  border-radius:19px; overflow:hidden; gap:12px; box-shadow:0 6px 14px #152e5110 }
+.hero .eyebrow { color:var(--bright); letter-spacing:.12em; font-size:12px }
+.hero p { margin-top:6px; color:#d0dff2; font-size:13px }
+.hero .art { height:155px; width:100%; margin:-21px 0 }
+.stats { display:grid; grid-template-columns:repeat(3,1fr) }
+.stats > * { display:flex; flex-direction:column; align-items:flex-start; padding:7px 0 7px 19px;
+  color:#e3edfb; border-left:1px solid #ffffff30; font-size:14px }
+.stats strong { font-size:clamp(25px,2.5vw,33px); font-weight:600; color:white; overflow-wrap:anywhere; max-width:100% }
+.stats strong span { font-size:13px; margin-left:4px; font-weight:500 }
+#show-pending strong { color:var(--bright) }
+.section-title { margin:23px 0 13px; flex-wrap:wrap; gap:5px 14px }
+.forms { display:grid; grid-template-columns:.92fr 1.24fr 1fr; gap:16px; align-items:stretch }
+.panel { background:var(--panel); border-radius:var(--radius); border:1px solid var(--line); box-shadow:var(--shadow); padding:20px }
+form { display:flex; flex-direction:column }
+form h3 { font-size:17px; margin-bottom:17px }
+.step { width:33px; height:33px; display:inline-grid; place-items:center; color:var(--brand); background:var(--soft); border-radius:10px }
+#sale .step { background:var(--warnBg); color:var(--warn) }
+#refund-panel .step { background:var(--okBg); color:var(--ok) }
+form .submit { margin-top:auto; width:100%; min-height:44px; font-size:15px }
+.pair,.line-fields { display:grid; grid-template-columns:1.3fr 1fr; gap:10px }
+.line-fields { grid-template-columns:1fr minmax(68px,.6fr) 38px; align-items:end; gap:8px }
+.remove { min-height:42px; padding:0 }
+.line + .line { margin-top:10px }
+.hint { font-size:13px; color:var(--sub); margin-top:4px; min-height:20px; overflow-wrap:anywhere }
+.hint.limit { color:var(--warn); font-weight:600 }
+.add { margin-top:-6px }
+#add-line { justify-content:flex-start; padding-left:0 }
+#lines { max-height:360px; overflow:auto; padding:5px; margin:-5px }
+#lines > * { scroll-margin:6px }
+#return-hint { margin-top:0 }
+.grid { display:grid; grid-template-columns:minmax(0,.82fr) minmax(0,1.18fr); gap:16px; align-items:start; margin-top:22px }
+.side { display:grid; gap:16px }
+table { border-collapse:collapse; width:100%; font-size:14px; table-layout:fixed; margin-top:14px }
+th,td { text-align:right; padding:10px 7px; border-bottom:1px solid var(--line); overflow-wrap:anywhere }
+th { color:var(--sub); background:var(--soft); font-weight:500; font-size:13px }
+tr:last-child td { border-bottom:none }
+td:first-child,th:first-child { text-align:left; width:37% }
+td:last-child { color:var(--ok); font-weight:700 }
+.sku-link { text-align:left; font:inherit; font-weight:650; padding:2px; min-height:34px; max-width:100%; overflow-wrap:anywhere }
+#orders-title,.search,.filters { margin-bottom:14px }
+.search { position:relative }
+.search .ico { position:absolute; top:50%; transform:translateY(-50%); left:12px; color:var(--sub) }
+#order-search { padding-left:39px }
+.filters { display:flex; gap:6px; flex-wrap:wrap }
+.filters button { font-size:13px; min-height:35px; padding:6px 10px; border-color:transparent; background:var(--soft); color:var(--sub) }
+.filters [aria-pressed="true"] { background:var(--action); color:white }
+.order { padding:16px 0; border-top:1px solid var(--line); overflow-wrap:anywhere }
+.order:last-child { padding-bottom:0 }
+.order .row { flex-wrap:wrap }
+.order h3,.code { font-family:ui-monospace,"SFMono-Regular",Consolas,monospace; letter-spacing:.02em }
+.item { margin-top:9px; font-size:14px; gap:6px 12px }
+.item .line-units { color:var(--sub) }
+.action-group { justify-content:flex-end; margin-top:11px }
+.refund-item { padding:4px 9px; margin-left:auto; font-size:13px; min-height:34px; color:var(--brand) }
+.return-row { display:grid; grid-template-columns:1fr .9fr auto; gap:6px; padding:14px 0; font-size:14px;
+  align-items:center; overflow-wrap:anywhere; border-bottom:1px solid var(--line) }
+.return-row:last-child { border:0; padding-bottom:0 }
+.return-row .quantity { color:var(--ok); font-weight:650 }
+.return-row button { max-width:100%; padding:0; font-weight:500; text-align:left; overflow-wrap:anywhere }
+.return-row small { color:var(--brand) }
+#stock-count { flex-shrink:0 }
+.inventory-search { margin:14px 0 0 }
+.inventory-search label:not(.sr-only) { display:flex; align-items:center; gap:4px; margin:0; flex-shrink:0; font-size:13px; color:var(--sub); cursor:pointer }
+.inventory-search input[type=checkbox] { width:16px; height:16px; min-height:0; accent-color:var(--action) }
+.inventory-search input[type=search],#order-search { font-size:16px }
+.order-tools { display:flex; gap:8px; align-items:center; margin-bottom:14px }
+.order-tools .search { flex:1; margin:0 }
+.order-tools button { flex-shrink:0; font-size:13px }
+.empty { text-align:center; padding:26px 0 16px; color:var(--sub); font-size:14px }
+.empty .ico { height:27px; width:27px; display:block; margin:0 auto 8px }
+.empty p { margin-bottom:6px; font-weight:600; color:var(--ink) }
+.empty a,.more { color:var(--brand); font-size:14px; font-weight:600 }
+.sr-only { position:absolute; width:1px; height:1px; padding:0; overflow:hidden; clip-path:inset(50%); white-space:nowrap }
+footer { text-align:center; padding-top:24px; font-size:13px; color:var(--sub) }
+@media (hover:hover) {
+  button:hover:not(:disabled) { border-color:var(--brand) }
+  .primary:hover:not(:disabled) { background:#285685 }
+  .amber:hover:not(:disabled) { background:#ffda8e; border-color:#dfa03e }
+  nav a:hover,.flat:hover:not(:disabled) { color:var(--brand); background:var(--soft) }
+  .stats a:hover { background:#ffffff0b }
+}
+@media (max-width:1040px) {
+  .forms,.grid { gap:12px }
+  .panel { padding:16px }
+  .bar { gap:17px }
+  .hero { grid-template-columns:1fr 140px 1.45fr; padding:20px }
+  .stats > * { padding-left:13px }
+  .filters button { padding:6px 8px }
+}
+@media (max-width:900px) {
+  .forms { grid-template-columns:1fr 1fr }
+  .bar { gap:10px }
+  .stamp { display:none }
+  .hero { grid-template-columns:1fr 1.3fr }
+  .hero .art { display:none }
+  .grid { grid-template-columns:1fr }
+  .side { grid-template-columns:1fr 1fr; align-items:start }
+}
+@media (min-width:701px) and (max-width:900px) {
+  #receipt { grid-column:1/-1 }
+  #receipt fieldset { display:grid; grid-template-columns:.9fr 1.5fr auto; align-items:end; gap:6px 12px }
+  #receipt-hint { grid-column:1/-1 }
+  #receive { grid-column:3; grid-row:1; min-height:42px }
+  input { font-size:16px }
+}
+@media (max-width:700px) {
+  .wrap { width:min(92%,540px) }
+  .bar { min-height:58px; gap:6px }
+  .brand { font-size:17px; gap:6px }
+  .brandmark { width:30px; height:30px; border-radius:9px }
+  .brand svg { width:22px; height:22px }
+  nav { margin:auto }
+  nav a { padding:8px 5px; font-size:14px }
+  .sync { margin-left:0 }
+  #refresh { width:37px; padding:0 }
+  #refresh span,.full { display:none }
+  #feedback { top:58px }
+  main { padding-top:14px }
+  .hero { grid-template-columns:1fr 115px; gap:14px 0; padding:18px; border-radius:16px }
+  .hero .art { display:block; height:105px; width:128px; margin:-12px 0 -12px -6px }
+  .hero p { max-width:19em }
+  .hero .eyebrow { font-size:11px; margin-bottom:4px }
+  .stats { grid-column:1/-1; border-top:1px solid #ffffff24; padding-top:12px }
+  .stats > * { padding:0 0 0 10px; font-size:13px }
+  .stats > *:first-child { border:0; padding:0 }
+  .stats strong { font-size:23px }
+  .section-title { margin:18px 0 12px }
+  .forms,.side { grid-template-columns:1fr }
+  .grid { margin-top:14px }
+  .side { display:contents }
+  #return-history { order:1 }
+  input { font-size:16px; min-height:44px }
+  .remove,.action-group button,#add-line,.refund-item { min-height:42px }
+  .action-group button { flex:1 }
+  .filters { display:grid; grid-template-columns:repeat(3,1fr) }
+  .filters button { min-height:39px }
+  .panel { padding:17px }
+  th,td { padding:10px 4px }
+  fieldset { gap:12px }
+  form h3 { margin-bottom:14px }
+}
+@media (max-width:380px) {
+  .wrap { width:94% }
+  nav a { padding:8px 3px; font-size:13px }
+  .hero { grid-template-columns:1fr 80px; padding:14px }
+  .hero .art { height:89px; width:100px; margin-left:-10px }
+  .panel { padding:14px }
+  .filters button { font-size:13px; padding:5px 4px }
+}
+</style>
+</head>
+<body>
+<svg aria-hidden="true" width="0" height="0" style="position:absolute">
+  <defs>
+    <symbol id="box" viewBox="0 0 24 24"><path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5m-9 5v10M7.5 4.5l9 5V13"/></symbol>
+    <symbol id="in" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 14v6h16v-6"/></symbol>
+    <symbol id="list" viewBox="0 0 24 24"><path d="M15 4h4v17H5V4h4m0-2h6v5H9zm0 10h6m-6 4h4"/></symbol>
+    <symbol id="back" viewBox="0 0 24 24"><path d="M4 8h10a6 6 0 0 1 0 12H8M9 3 4 8l5 5"/></symbol>
+    <symbol id="sync" viewBox="0 0 24 24"><path d="M20 10a8 8 0 0 0-14-4L3 9m0-5v5h5m-4 5a8 8 0 0 0 14 4l3-3m0 5v-5h-5"/></symbol>
+    <symbol id="search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></symbol>
+    <symbol id="plus" viewBox="0 0 24 24"><path d="M12 4v16M4 12h16"/></symbol>
+    <symbol id="minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+    <symbol id="go" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></symbol>
+  </defs>
+</svg>
+<a class="skip" href="#operations">跳到单据录入</a>
+<header>
+  <div class="wrap row bar">
+    <a class="brand row" href="#" aria-label="拾单首页">
+      <span class="brandmark"><svg class="ico" aria-hidden="true"><use href="#box"/></svg></span>拾单
+    </a>
+    <nav class="row" aria-label="快捷操作">
+      <a href="#receipt">入库</a><a href="#sale">下单</a>
+      <a href="#ledger">订单</a><a href="#refund-panel">退货</a><a href="#inventory">库存</a>
+    </nav>
+    <div class="sync row">
+      <small class="stamp" id="stamp">正在同步</small>
+      <button type="button" id="refresh" aria-label="刷新数据"><svg class="ico" aria-hidden="true"><use href="#sync"/></svg><span>刷新</span></button>
+    </div>
+  </div>
+</header>
+<div id="feedback"><p id="error" role="alert"></p><p id="success" role="status"></p></div>
+<main class="wrap">
+  <section class="hero" aria-labelledby="home">
+    <div>
+      <div class="eyebrow">仓库总览</div>
+      <h1 id="home">订单履约工作台</h1>
+      <p id="next-step">正在核对库存与单据…</p>
+    </div>
+    <svg class="art" viewBox="0 0 236 162" fill="none" aria-hidden="true">
+      <defs>
+        <pattern id="grid" width="36" height="20" patternUnits="userSpaceOnUse">
+          <path d="M0 0 36 20M0 20 36 0" stroke="#a0cfff" stroke-opacity=".13" stroke-width=".7"/>
+        </pattern>
+        <linearGradient id="parcel" x2="1" y2="1"><stop stop-color="#ffdd90"/><stop offset="1" stop-color="#f6b54a"/></linearGradient>
+      </defs>
+      <path d="M0 93 144 13l92 51v49l-87 49H88L0 113Z" fill="url(#grid)"/>
+      <path d="m7 91 34-18m-16 65 30-17m120-66 44-25m-39 96 42-23" stroke="#d1e3ff" stroke-linecap="round" stroke-width="1.6" stroke-dasharray="3 6"/>
+      <g stroke-linejoin="round" stroke="#173356" stroke-width="2">
+        <path fill="#91c1f1" d="m35 64 46-26 40 22-46 26z"/>
+        <path fill="#658cc6" d="m35 64 40 22v41l-40-22z"/><path fill="#436598" d="m75 86 46-26v41l-46 26z"/>
+        <path d="m54 53 40 22v11l9-5V70L63 48" fill="#cbe4fc" stroke="none"/>
+        <path fill="#ffdf98" d="m83 64 55-30 53 29-55 31z"/>
+        <path fill="url(#parcel)" d="m83 64 53 30v54l-53-30z"/>
+        <path fill="#e2953b" d="m136 94 55-31v54l-55 31z"/>
+        <path d="m104 52 53 30v18l12-7V76l-53-30" fill="#fff2ce" stroke="none"/>
+        <path d="m92 86 21 12v14l-21-12z" fill="#fffbef" stroke="none"/>
+        <path d="m96 92 13 7m-13-3 8 5m47 23v-11m-4 6 4-7 4 2m6 4v-11m-4 6 4-7 4 2" stroke-width="1.7"/>
+      </g>
+      <circle cx="176" cy="42" r="18" fill="#f8fcff" stroke="#18365b" stroke-width="3"/>
+      <path d="m168 42 5 5 10-11" stroke="#18715e" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M37 27h12m-6-6v12m161 47h10m-5-5v10" stroke="#ffcf66" stroke-width="2" stroke-linecap="round"/>
+    </svg>
+    <div class="stats">
+      <a href="#inventory"><span>可用库存</span><strong><b id="available">—</b><span>件</span></strong></a>
+      <a id="show-pending" href="#ledger"><span>待发货 ↗</span><strong><b id="pending">—</b><span>单</span></strong></a>
+      <a href="#return-history"><span>退货记录</span><strong><b id="returned">—</b><span>笔</span></strong></a>
+    </div>
+  </section>
+  <div class="row split section-title" id="operations">
+    <h2>单据录入</h2>
+    <p class="sub">单号和 SKU 限 1–16 位大写字母或数字，数量限 1–1000 件</p>
+  </div>
+  <div class="forms">
+    <form class="panel" id="receipt" aria-labelledby="receipt-title" novalidate autocomplete="off">
+      <h3 class="row" id="receipt-title"><span class="step"><svg class="ico" aria-hidden="true"><use href="#in"/></svg></span>商品入库</h3>
+      <fieldset>
+        <div><label for="receipt-ref">入库单号</label><input id="receipt-ref" placeholder="例如 RC001"></div>
+        <div class="pair">
+          <div><label for="receipt-sku">商品 SKU</label><input id="receipt-sku" placeholder="例如 A01"></div>
+          <div><label for="receipt-qty">入库数量</label><input id="receipt-qty" inputmode="numeric" placeholder="件数"></div>
+        </div>
+        <p class="hint" id="receipt-hint">每张入库单记录一种商品。</p>
+        <button class="submit primary" id="receive">确认入库</button>
+      </fieldset>
+    </form>
+    <form class="panel" id="sale" aria-labelledby="sale-title" novalidate autocomplete="off">
+      <h3 class="row" id="sale-title"><span class="step"><svg class="ico" aria-hidden="true"><use href="#list"/></svg></span>创建订单</h3>
+      <fieldset>
+        <div><label for="order-ref">订单号</label><input id="order-ref" placeholder="例如 OD001"></div>
+        <div id="lines"></div>
+        <div class="row split add">
+          <button id="add-line" type="button" class="flat"><svg class="ico" aria-hidden="true"><use href="#plus"/></svg>添加商品</button>
+          <small id="line-count" role="status"></small>
+        </div>
+        <button class="submit amber" id="reserve">预留库存并下单<svg class="ico" aria-hidden="true"><use href="#go"/></svg></button>
+      </fieldset>
+    </form>
+    <template id="line-template">
+      <div class="line">
+        <div class="line-fields">
+          <div><label>商品 SKU</label><input class="sku" placeholder="商品编码" list="skus"></div>
+          <div><label>数量</label><input class="qty" inputmode="numeric" placeholder="件数"></div>
+          <button type="button" class="remove"><svg class="ico" aria-hidden="true"><use href="#minus"/></svg></button>
+        </div>
+        <p class="hint"></p>
+      </div>
+    </template>
+    <form class="panel" id="refund-panel" aria-labelledby="refund-title" novalidate autocomplete="off">
+      <h3 class="row" id="refund-title"><span class="step"><svg class="ico" aria-hidden="true"><use href="#back"/></svg></span>退货入库</h3>
+      <fieldset>
+        <div class="pair">
+          <div><label for="return-ref">退货单号</label><input id="return-ref" placeholder="例如 RT001"></div>
+          <div><label for="return-order">原订单号</label><input id="return-order" placeholder="OD001" list="refundable"></div>
+        </div>
+        <div class="pair">
+          <div><label for="return-sku">商品 SKU</label><input id="return-sku" placeholder="商品编码" list="order-skus"></div>
+          <div><label for="return-qty">退货数量</label><input id="return-qty" inputmode="numeric" placeholder="件数"></div>
+        </div>
+        <p class="hint" id="return-hint">从已发货订单中选择商品，可自动填单。</p>
+        <button class="submit primary" id="refund">确认退货</button>
+      </fieldset>
+    </form>
+  </div>
+  <div class="grid">
+    <div class="side">
+      <section class="panel" id="inventory" aria-labelledby="inventory-title">
+        <div class="row split"><h2 id="inventory-title">库存明细</h2><span class="pill" id="stock-count"></span></div>
+        <div class="inventory-search row">
+          <label class="sr-only" for="stock-search">搜索库存商品</label>
+          <input type="search" id="stock-search" placeholder="搜索商品 SKU" autocomplete="off">
+          <label for="out-of-stock"><input type="checkbox" id="out-of-stock">仅看缺货</label>
+        </div>
+        <table id="stock" aria-label="商品库存">
+          <thead><tr><th scope="col">商品 SKU</th><th scope="col">在库</th><th scope="col">预留</th><th scope="col">可用</th></tr></thead>
+          <tbody></tbody>
+        </table>
+        <div id="stock-message"></div>
+      </section>
+      <section class="panel" id="return-history" aria-labelledby="returns-title">
+        <div class="row split"><h2 id="returns-title">退货记录</h2><span class="sub">最近入库在前</span></div>
+        <div id="returns"></div>
+      </section>
+    </div>
+    <section class="panel" id="ledger" aria-labelledby="orders-title">
+      <div class="row split" id="orders-title"><h2>订单管理</h2><span class="sub" id="order-count" role="status"></span></div>
+      <div class="order-tools">
+        <div class="search">
+          <label class="sr-only" for="order-search">按订单号、商品 SKU 或退货单号搜索</label>
+          <svg class="ico" aria-hidden="true"><use href="#search"/></svg>
+          <input type="search" id="order-search" placeholder="搜索订单、商品或退货单" autocomplete="off">
+        </div>
+        <button class="flat" id="clear-filter" type="button" hidden>清空筛选</button>
+      </div>
+      <div class="filters" role="group" aria-label="订单状态"></div>
+      <div id="orders"></div>
+    </section>
+  </div>
+  <footer>本机演示 · 仅使用测试数据</footer>
+</main>
+<datalist id="skus"></datalist><datalist id="refundable"></datalist><datalist id="order-skus"></datalist>
+<script>
+"use strict";
+const $ = selector => document.querySelector(selector);
+const labels = { all:"全部", pending:"待发货", shipped:"已发货", partial:"部分退货", returned:"全部退货", cancelled:"已取消" };
+const search = $("#order-search");
+let state = { stock:[], orders:[], returns:[] };
+let filter = "all", busy = false, synced = false, serial = 0;
+const rows = () => [...document.querySelectorAll("#lines .line")];
+const refundable = order => ["shipped","partial"].includes(order.status);
+function el(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text != null) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+function button(title, className, click) {
+  const node = el("button", title, className);
+  node.type = "button";
+  node.addEventListener("click", click);
+  return node;
+}
+function empty(message, action, href) {
+  const block = el("div", null, "empty");
+  block.append(el("p", message));
+  if (href) {
+    const link = el("a", action + " →");
+    link.href = href;
+    block.append(link);
+  } else if (action) block.append(el("span", action));
+  return block;
+}
+function options(selector, values) {
+  $(selector).replaceChildren(...values.map(value => new Option(value, value)));
+}
+function hint(node, text, warn = false) {
+  node.textContent = text;
+  node.classList.toggle("limit", warn);
+}
+function notify(error = "", success = "") {
+  $("#error").textContent = error;
+  $("#success").textContent = success;
+}
+function bringTo(node) {
+  node.focus({ preventScroll:true });
+  node.scrollIntoView({ block:"center", inline:"nearest" });
+}
+function lineHint(row) {
+  const code = row.querySelector(".sku").value;
+  const qty = Number(row.querySelector(".qty").value);
+  const stock = state.stock.find(item => item.sku === code);
+  const note = row.querySelector(".hint");
+  if (!synced || !code) hint(note, "全部商品可用库存充足时才能下单。");
+  else if (!stock) hint(note, "未找到商品，请先入库。", true);
+  else hint(note, "可用 " + stock.available + " 件" + (qty > stock.available ? "，数量不足" : ""), qty > stock.available);
+}
+function hints() {
+  rows().forEach(lineHint);
+  const sku = $("#receipt-sku").value;
+  const stock = state.stock.find(item => item.sku === sku);
+  hint($("#receipt-hint"), !sku || !synced ? "每张入库单记录一种商品。" :
+    stock ? "当前在库 " + stock.on_hand + " 件，可用 " + stock.available + " 件。" : "新商品，入库后将加入库存明细。");
+  const order = state.orders.find(item => item.ref === $("#return-order").value);
+  const item = order?.items.find(line => line.sku === $("#return-sku").value);
+  const note = $("#return-hint");
+  const choices = order && refundable(order) ? order.items.filter(row => row.qty > row.returned) : [];
+  options("#order-skus", choices.map(line => line.sku));
+  if (!synced || !$("#return-order").value) hint(note, "从已发货订单中选择商品，可自动填单。");
+  else if (!order) hint(note, "未找到原订单，请核对单号。", true);
+  else if (!refundable(order)) hint(note, "订单" + labels[order.status] + "，无可退商品。", true);
+  else if (!item) hint(note, "可退商品有 " + choices.map(line => line.sku).join("、"));
+  else {
+    const left = item.qty - item.returned;
+    hint(note, "已退 " + item.returned + " 件，还可退 " + left + " 件。", Number($("#return-qty").value) > left);
+  }
+}
+function numberLines() {
+  const lines = rows();
+  lines.forEach((row, index) => {
+    const remove = row.querySelector(".remove");
+    remove.disabled = lines.length === 1;
+    remove.setAttribute("aria-label", "删除第 " + (index + 1) + " 行商品");
+    row.querySelector("label").textContent = "商品 SKU " + (index + 1);
+  });
+  $("#line-count").textContent = lines.length + " / 8 种商品";
+  $("#add-line").disabled = lines.length >= 8;
+}
+function addLine(focus = true) {
+  if (rows().length >= 8) return;
+  const row = $("#line-template").content.firstElementChild.cloneNode(true);
+  const note = row.querySelector(".hint");
+  note.id = "hint-" + ++serial;
+  for (const name of ["sku", "qty"]) {
+    const input = row.querySelector("." + name);
+    input.id = name + "-" + serial;
+    input.previousElementSibling.htmlFor = input.id;
+    input.setAttribute("aria-describedby", note.id);
+  }
+  row.querySelector(".remove").onclick = () => {
+    const target = row.nextElementSibling || row.previousElementSibling;
+    if (!target) return;
+    row.remove();
+    numberLines();
+    target.querySelector(".sku").focus();
+  };
+  row.oninput = () => lineHint(row);
+  $("#lines").append(row);
+  numberLines();
+  lineHint(row);
+  if (focus) row.querySelector(".sku").focus();
+  return row;
+}
+function useStock(sku) {
+  const lines = rows();
+  const row = lines.find(line => line.querySelector(".sku").value === sku) ||
+    lines.find(line => !line.querySelector(".sku").value) || addLine(false);
+  if (!row) {
+    notify("一张订单最多 8 种商品，请先移除一行。");
+    return;
+  }
+  const input = row.querySelector(".sku");
+  input.value = sku;
+  input.removeAttribute("aria-invalid");
+  lineHint(row);
+  bringTo(row.querySelector(".qty"));
+}
+function prepareReturn(ref, item) {
+  const form = $("#refund-panel");
+  $("#return-order").value = ref;
+  $("#return-sku").value = item.sku;
+  $("#return-qty").value = item.qty - item.returned;
+  form.querySelectorAll("[aria-invalid]").forEach(node => node.removeAttribute("aria-invalid"));
+  hints();
+  bringTo($("#return-ref"));
+}
+function displayStock() {
+  const table = $("#stock tbody");
+  const query = $("#stock-search").value.trim().toUpperCase();
+  const out = $("#out-of-stock").checked;
+  const shown = state.stock.filter(item => item.sku.includes(query) && (!out || item.available === 0));
+  table.replaceChildren();
+  for (const line of shown) {
+    const row = table.insertRow();
+    const link = button(line.sku, "sku-link flat", () => useStock(line.sku));
+    link.disabled = busy;
+    link.setAttribute("aria-label", "用 " + line.sku + " 下单");
+    row.insertCell().append(link);
+    for (const count of [line.on_hand, line.reserved, line.available]) row.insertCell().textContent = count;
+  }
+  $("#stock-count").textContent = (query || out ? shown.length + " / " : "") + state.stock.length + " 种商品";
+  const note = $("#stock-message");
+  if (shown.length) note.replaceChildren(el("small", "点击商品编码可带入订单。"));
+  else if (query || out) note.replaceChildren(empty(out && !query ? "目前没有缺货商品" : "没有匹配的商品"),
+    button("清空库存筛选", "flat", () => {
+      $("#stock-search").value = "";
+      $("#out-of-stock").checked = false;
+      displayStock();
+      $("#stock-search").focus();
+    }));
+  else note.replaceChildren(empty("库存还没有商品", "录入第一张入库单", "#receipt"));
+}
+function showOrder(ref) {
+  search.value = ref;
+  selectStatus("all");
+  bringTo([...document.querySelectorAll("[data-order]")].find(node => node.dataset.order === ref) || search);
+}
+function displayReturns() {
+  const list = $("#returns");
+  list.replaceChildren();
+  if (!state.returns.length) list.append(empty("还没有退货记录", "已退回的商品会自动计入可用库存。"));
+  for (const item of state.returns) {
+    const row = el("div", null, "return-row");
+    const refs = el("div");
+    const source = el("small");
+    source.append(button("订单 " + item.order, "flat", () => showOrder(item.order)));
+    refs.append(el("b", item.ref, "code"), source);
+    row.append(refs, el("span", item.sku, "code"), el("span", "+" + item.qty + " 件", "quantity"));
+    list.append(row);
+  }
+}
+function orderCard(order) {
+  const card = el("article", null, "order");
+  card.dataset.order = order.ref;
+  card.tabIndex = -1;
+  const title = el("div", null, "row split");
+  title.append(el("h3", order.ref), el("span", labels[order.status], "pill " + order.status));
+  card.append(title);
+  for (const item of order.items) {
+    const line = el("div", null, "row item");
+    line.append(el("b", item.sku, "code"), el("span", "× " + item.qty), el("span", "已退 " + item.returned, "line-units"));
+    if (refundable(order) && item.qty > item.returned) {
+      const refund = button("办理退货", "refund-item", () => prepareReturn(order.ref, item));
+      refund.setAttribute("aria-label", "办理退货 " + order.ref + " " + item.sku);
+      line.append(refund);
+    }
+    card.append(line);
+  }
+  if (order.status === "pending") {
+    const actions = el("div", null, "row action-group");
+    for (const [action, title] of [["cancel","取消订单"],["ship","确认发货"]]) {
+      const control = button(title, action === "ship" ? "primary" : "", () => {
+        write("orders/" + order.ref + "/" + action, null, "订单 " + order.ref + (action === "ship" ? " 已发货" : " 已取消"), null, order.ref);
+      });
+      control.dataset[action] = order.ref;
+      control.setAttribute("aria-label", title + " " + order.ref);
+      actions.append(control);
+    }
+    card.append(actions);
+  }
+  return card;
+}
+function displayOrders() {
+  const query = search.value.trim().toUpperCase();
+  const fromReturns = new Set(state.returns.filter(item => query && item.ref.includes(query)).map(item => item.order));
+  const orders = state.orders.filter(order => (filter === "all" || filter === order.status) &&
+    (order.ref.includes(query) || fromReturns.has(order.ref) || order.items.some(item => item.sku.includes(query))));
+  const list = $("#orders");
+  const filtered = !!query || filter !== "all";
+  $("#clear-filter").hidden = !filtered;
+  $("#order-count").textContent = (filtered ? orders.length + " / " : "") + state.orders.length + " 笔";
+  for (const tab of document.querySelectorAll("[data-filter]")) {
+    tab.setAttribute("aria-pressed", String(filter === tab.dataset.filter));
+  }
+  list.replaceChildren(...orders.map(orderCard));
+  if (!orders.length) list.append(filtered ? empty("没有匹配的订单", "换个关键词或清空筛选。") :
+    empty("还没有订单", "创建第一张订单", "#sale"));
+  if (busy) list.querySelectorAll("button").forEach(item => item.disabled = true);
+}
+function selectStatus(status, clear = false) {
+  filter = status;
+  if (clear) search.value = "";
+  displayOrders();
+}
+function render() {
+  const count = state.orders.filter(order => order.status === "pending").length;
+  $("#available").textContent = state.stock.reduce((n, item) => n + item.available, 0).toLocaleString("zh-CN");
+  $("#pending").textContent = count;
+  $("#returned").textContent = state.returns.length;
+  $("#next-step").textContent = count ? "有 " + count + " 笔订单等待出库，点击待发货查看。" :
+    state.stock.length ? "待发订单已清空，可以继续录入新订单。" : "先录入商品，再创建第一张订单。";
+  displayStock();
+  options("#skus", state.stock.map(line => line.sku));
+  displayOrders();
+  displayReturns();
+  options("#refundable", state.orders.filter(refundable).map(order => order.ref));
+  hints();
+}
+
+// Serialize reads and writes so a slow, older snapshot never wins a refresh.
+function lock(value) {
+  busy = value;
+  $("main").setAttribute("aria-busy", String(value));
+  $("#refresh").disabled = value;
+  for (const fieldset of document.querySelectorAll("fieldset")) fieldset.disabled = value || !synced;
+  for (const button of document.querySelectorAll("#orders button, #stock button")) button.disabled = value || !synced;
+}
+async function request(path, options = {}) {
+  const control = new AbortController();
+  const timer = setTimeout(() => control.abort(), 30000);
+  try {
+    const response = await fetch("/api/" + path, { ...options, signal:control.signal, cache:"no-store" });
+    if (!response.ok) {
+      const data = await response.json().catch(() => null);
+      if ([404, 409, 422].includes(response.status)) {
+        const error = new Error();
+        error.reason = typeof data?.detail === "string" && /[\u4e00-\u9fff]/.test(data.detail)
+          ? data.detail : "请核对单号、商品编码和数量。";
+        throw error;
+      }
+      throw new Error();
+    }
+    return options.method === "POST" ? response : await response.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+async function loadSnapshot() {
+  const next = await request("dashboard");
+  if (![next.stock, next.orders, next.returns].every(Array.isArray)) throw new Error();
+  state = next;
+  synced = true;
+  render();
+  $("#stamp").textContent = new Date().toLocaleTimeString("zh-CN", { hour12:false }) + " 已更新";
+}
+function stale(committed) {
+  $("#stamp").textContent = "等待刷新";
+  $("#next-step").textContent = synced ? "当前显示上次同步的数据，请刷新核对。" : "暂时无法加载数据，请点击刷新。";
+  notify(committed ? "单据已提交，列表刷新失败。请点击刷新，无需重复提交。" : "暂时无法加载数据，请点击刷新重试。");
+}
+async function refresh(initial = false) {
+  if (busy) return;
+  lock(true);
+  notify();
+  $("#stamp").textContent = "正在同步";
+  try {
+    await loadSnapshot();
+    if (!initial) notify("", "已同步库存、订单和退货记录");
+  } catch {
+    stale(false);
+  } finally {
+    lock(false);
+  }
+}
+async function write(path, body, message, form, orderRef) {
+  if (busy || !synced) return;
+  lock(true);
+  notify("", "正在提交…");
+  let saved = false;
+  try {
+    const response = await request(path, body ? {
+      method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body),
+    } : { method:"POST" });
+    saved = true;
+    if (form) {
+      form.reset();
+      if (form.id === "sale") {
+        $("#lines").replaceChildren();
+        addLine(false);
+        search.value = "";
+        filter = "all";
+      }
+      hints();
+      if (response.status === 200) message = "单号 " + body.ref + " 已处理，未重复记账";
+    }
+    await loadSnapshot();
+    notify("", message);
+    if (path === "receipts") $("#success").append(button("用该商品下单", "flat", () => useStock(body.sku)));
+    else if (body) $("#success").append(button("查看订单", "flat", () => showOrder(body.order || body.ref)));
+  } catch (error) {
+    if (saved) stale(true);
+    else notify(error.reason || "未能确认提交结果，请刷新核对。原单可安全重试。");
+  } finally {
+    lock(false);
+  }
+  if (orderRef && saved) {
+    const card = [...document.querySelectorAll("[data-order]")].find(node => node.dataset.order === orderRef);
+    (card || search).focus({ preventScroll:true });
+  }
+}
+function read(input) {
+  const quantity = input.inputMode === "numeric";
+  const valid = quantity ? /^(?:[1-9]\d{0,2}|1000)$/ : /^[A-Z0-9]{1,16}$/;
+  if (valid.test(input.value)) return quantity ? Number(input.value) : input.value;
+  const name = input.labels[0].textContent;
+  return invalid(input, name + (quantity ? "须为 1 至 1000 的整数" : "须为 1 至 16 位大写字母或数字"));
+}
+function invalid(input, reason) {
+  input.setAttribute("aria-invalid", "true");
+  input.setAttribute("aria-errormessage", "error");
+  notify(reason);
+  bringTo(input);
+  return null;
+}
+function submit(formId, path, title, fields) {
+  const form = $(formId);
+  form.onsubmit = event => {
+    event.preventDefault();
+    if (busy || !synced) return;
+    form.querySelectorAll("[aria-invalid]").forEach(node => node.removeAttribute("aria-invalid"));
+    const body = {};
+    for (const [key, selector] of Object.entries(fields)) {
+      body[key] = read($(selector));
+      if (body[key] === null) return;
+    }
+    if (form.id === "sale") {
+      body.items = [];
+      for (const row of rows()) {
+        const input = row.querySelector(".sku");
+        const sku = read(input);
+        if (!sku) return;
+        if (body.items.some(item => item.sku === sku)) return invalid(input, "同一订单的商品编码不能重复，请合并数量。");
+        const qty = read(row.querySelector(".qty"));
+        if (!qty) return;
+        body.items.push({ sku, qty });
+      }
+    }
+    write(path, body, title + " · " + body.ref, form);
+  };
+}
+submit("#receipt", "receipts", "入库成功", { ref:"#receipt-ref", sku:"#receipt-sku", qty:"#receipt-qty" });
+submit("#sale", "orders", "订单已创建，库存已预留", { ref:"#order-ref" });
+submit("#refund-panel", "returns", "退货已入库", {
+  ref:"#return-ref", order:"#return-order", sku:"#return-sku", qty:"#return-qty",
+});
+document.addEventListener("input", event => event.target.removeAttribute("aria-invalid"));
+$("#receipt").oninput = hints;
+$("#refund-panel").oninput = hints;
+$("#add-line").onclick = () => addLine();
+$("#refresh").onclick = () => refresh();
+$("#show-pending").onclick = () => selectStatus("pending", true);
+search.oninput = displayOrders;
+$("#stock-search").oninput = displayStock;
+$("#out-of-stock").onchange = displayStock;
+$("#clear-filter").onclick = () => {
+  selectStatus("all", true);
+  search.focus();
+};
+for (const [status, label] of Object.entries(labels)) {
+  const tab = button(label, "", () => selectStatus(status));
+  tab.dataset.filter = status;
+  tab.setAttribute("aria-pressed", String(status === "all"));
+  $(".filters").append(tab);
+}
+addLine(false);
+refresh(true);
+</script>
+</body>
+</html>

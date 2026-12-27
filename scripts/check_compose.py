@@ -43,8 +43,10 @@ def run_project(client):
         "llm_api_key": "fixture-key", "debug_max_rounds": 0,
     }).raise_for_status()
     assert response.json()["compose_mode"] and "fixture-key" not in response.text
+    # Put a literal search hit well beyond the directory preview. Both the UI
+    # and PostgreSQL checks use this same project after service recovery.
     project = client.post("/api/projects", json={
-        "name": NAME, "requirement": "返回一个数字的两倍，包含测试和页面。",
+        "name": NAME, "requirement": "返回一个数字的两倍，包含测试和页面。\n" + "📚单据" * 400 + "Sku%_/交付凭证",
     }).raise_for_status().json()
     path = "/api/projects/" + project["id"]
     version = {"expected_updated_at": project["updated_at"]}
@@ -133,6 +135,12 @@ def check_stage_search(compose, client, path):
     assert row["blocked_tasks"] == 2 and row["stages"] == [{"status": "failed", "role": "test", "count": 1}]
     assert search("failed", "git")["matched"] == 0
     print("PostgreSQL active, failed and blocked task filters verified")
+    query = {"query": "SKU%_/", "include_match": True}
+    row, = client.post("/api/projects/search", json=query).raise_for_status().json()["items"]
+    assert row["match_excerpt"] == "📚单据" * 8 + "Sku%_/交付凭证"
+    assert len(row["requirement"]) == 160
+    assert not client.post("/api/projects/search", json={**query, "scope": "name"}).raise_for_status().json()["items"]
+    print("PostgreSQL literal Unicode requirement excerpts verified")
 
 
 def check_stack(compose):

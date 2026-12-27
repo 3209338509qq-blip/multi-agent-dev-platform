@@ -1,3 +1,21 @@
+.task-retry-link {
+  display: block;
+  margin-top: 3px;
+  min-height: 28px;
+  max-width: 100%;
+  padding: 2px 8px;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-sm);
+  text-align: left;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.task-retry-link:is(:hover, :focus-visible) { border-color: var(--accent); }
+.metrics-mini .metric-duration { font-variant-numeric: tabular-nums; }
 .event-stream .section-head, .event-pager { flex-wrap: wrap; }
 .event-stream .event-filter:has(select) input { flex-basis: 100%; }
 .event-stream .event-filter select {
@@ -27,6 +45,9 @@
 .event-stream .event-pager button { padding-inline: 8px; }
 .event-stream .resume-events { color: var(--accent); }
 @media (max-width: 680px) {
-  .event-stream :is(.button.compact, select, input) { min-height: 44px; }
+  .task-retry-link, .event-stream :is(.button.compact, select, input) { min-height: 44px; }
   .event-stream .event-log { max-height: min(440px, 52vh); }
+}
+@media (max-width: 440px) {
+  .metrics-mini .metric-duration[data-long="true"] { font-size: clamp(12px, 3.7vw, 17px); }
 }

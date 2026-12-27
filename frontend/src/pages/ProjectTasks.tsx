@@ -18,30 +18,88 @@ const connectionLabels = { live: "实时同步", connecting: "连接中", pollin
 function formatDuration(start: string | null, end: string | null): string | null {
   if (!start || !end) return null;
   const ms = new Date(end).getTime() - new Date(start).getTime();
-  if (!Number.isFinite(ms) || ms < 0) return null;
+  if (!Number.isFinite(ms) || ms <= 0) return null;
   return formatMs(ms);
 }
 
+function isCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
 function formatMs(ms: number): string {
+  // Interrupted attempts can have a finish timestamp but retain the default zero.
+  if (!isCount(ms) || !ms) return "—";
   if (ms < 1000) return `${ms}ms`;
-  const sec = ms / 1000;
-  const seconds = Math.round(sec);
-  return sec < 60 ? `${sec.toFixed(1)}s` : `${Math.floor(seconds / 60)}m${seconds % 60}s`;
+  const tenths = Math.round(ms / 100);
+  if (tenths < 600) return `${(tenths / 10).toFixed(1)}s`;
+  const seconds = Math.round(ms / 1000);
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m${seconds % 60}s`;
+  return `${Math.floor(minutes / 60)}h${String(minutes % 60).padStart(2, "0")}m${String(seconds % 60).padStart(2, "0")}s`;
+}
+
+function runTokens(run: AgentRun) {
+  const { prompt_tokens: input, completion_tokens: output, total_tokens: total } = run;
+  const parts = isCount(input) && isCount(output) ? input + output : 0;
+  return Math.max(parts, isCount(total) ? total : 0);
+}
+
+function attemptSummary(run: AgentRun) {
+  const status = run.status === "timeout" ? "超时" : TASK_STATUS[run.status] ?? run.status;
+  const label = `${run.agent_role.toUpperCase()} · ${status}`;
+  if (run.status === "running") return label;
+  const tokens = runTokens(run);
+  const usage = tokens ? `${tokens.toLocaleString("zh-CN")} Token` : run.model ? "用量未上报" : "";
+  return [label, formatMs(run.duration_ms), usage].filter(Boolean).join(" · ");
+}
+
+function retrySummary(task: Task, runs: AgentRun[]) {
+  // The metrics feed spans every project run, including separate debug attempts
+  // on a test task. Only attribute a timeout to the current task attempt.
+  const latest = runs[runs.length - 1];
+  const current = latest?.agent_role === task.agent_role && task.started_at &&
+    Date.parse(latest.started_at) === Date.parse(task.started_at);
+  const count = task.retry_count;
+  if (current && latest.status === "timeout" && task.status === "failed") {
+    return count > 0 ? `重试 ${count} 次后超时` : "执行超时";
+  }
+  if (!isCount(count) || !count) return null;
+  if (task.status === "retrying") {
+    return `${current && latest.status === "timeout" ? "超时 · " : ""}等待第 ${count} 次重试`;
+  }
+  if (task.status === "running") return `第 ${count} 次重试中`;
+  if (task.status === "cancelled" || task.status === "blocked") return "重试中断";
+  if (task.status !== "success") return `重试 ${count} 次`;
+  const previous = runs.slice(-count - 1, -1);
+  const timeout = current && latest.status === "success" && previous.length === count &&
+    previous.every(run => run.agent_role === task.agent_role && ["failed", "timeout"].includes(run.status)) &&
+    previous.some(run => run.status === "timeout");
+  return `${timeout ? "曾超时 · " : ""}重试 ${count} 次后成功`;
 }
 
 export function ProjectMetricsBar({ metrics }: { metrics: ProjectMetrics }) {
-  const estimated = metrics.estimated_tokens ?? 0;
-  const unreported = metrics.total_tokens === 0 && metrics.runs.some(run => !!run.model);
+  const estimated = isCount(metrics.estimated_tokens) ? metrics.estimated_tokens : 0;
+  const runs = metrics.runs ?? [];
+  const active = runs.filter(run => run.status === "running").length;
+  const reported = isCount(metrics.total_tokens) && metrics.total_tokens > 0;
+  const missing = runs.some(run => run.status !== "running" && run.model && !runTokens(run));
+  const pending = active > 0 && !missing && !estimated;
+  const duration = active && !metrics.total_duration_ms ? "执行中" : formatMs(metrics.total_duration_ms);
   return (
     <div className="metrics metrics-mini" aria-label="运行指标">
       <div><span title="Agent 执行次数"><span className="metric-prefix">Agent </span>执行次数</span><strong>{metrics.total_runs}</strong></div>
-      <div><span title="各 Agent 执行耗时之和，含并行任务">累计耗时</span><strong>{formatMs(metrics.total_duration_ms)}</strong></div>
+      <div>
+        <span title="各 Agent 执行耗时之和，含并行任务">累计耗时</span>
+        <strong className="metric-duration" data-long={duration.length > 6}>{duration}</strong>
+      </div>
       <div>
         <span title="服务商上报 Token"><span className="metric-prefix">服务商</span>上报 Token</span>
-        <strong>{unreported ? "未提供" : metrics.total_tokens.toLocaleString("zh-CN")}</strong>
+        <strong>{reported ? metrics.total_tokens.toLocaleString("zh-CN") : pending ? "待上报" : "未提供"}</strong>
       </div>
-      {estimated > 0 && <small className="usage-estimate">
-        已结束运行中，未上报的用量约为 {estimated.toLocaleString("zh-CN")} Token。此估算仅用于预算管理。
+      {(active > 0 || (reported && missing) || estimated > 0) && <small className="usage-estimate">
+        {active > 0 && `${active} 次执行中，耗时和用量将在结束后更新。`}
+        {reported && missing && "部分模型执行未上报用量。"}
+        {estimated > 0 && `已结束运行中，未上报的用量约为 ${estimated.toLocaleString("zh-CN")} Token。此估算仅用于预算管理。`}
       </small>}
     </div>
   );
@@ -213,6 +271,7 @@ export default memo(function ProjectTasks({
             const duration = formatDuration(t.started_at, t.finished_at);
             const isExpanded = expandedTaskId === t.id;
             const taskRuns = runsByTask.get(t.id) ?? [];
+            const retry = retrySummary(t, taskRuns);
             const hasOutput = t.output_data && Object.keys(t.output_data).length > 0;
             return (
               <li key={t.id} className="task-row">
@@ -221,6 +280,11 @@ export default memo(function ProjectTasks({
                   <button className="task-open" aria-pressed={selectedId === t.id}
                     onClick={() => setSelectedId(selectedId === t.id ? "" : t.id)}>{role.name} ›</button>
                   <small>{t.title} · {t.dependency_ids.length ? t.dependency_ids.length + " 个依赖" : "入口任务"}</small>
+                  {retry && <button type="button" className="task-retry-link"
+                    title="查看该任务的执行记录" aria-label={`${t.title}，${retry}，查看执行记录`}
+                    onClick={() => { setSelectedId(t.id); onShowRuns(); }}>
+                    {retry} ›
+                  </button>}
                   {skills.length > 0 && <small className="task-skills">技能 · {skills.join(" · ")}</small>}
                   {t.error && <p className="task-error">{t.error}</p>}
                   {t.error && typeof diagnostic === "string" && diagnostic && (
@@ -235,8 +299,7 @@ export default memo(function ProjectTasks({
                         <div className="run-chips">
                           {taskRuns.map((run, idx) => (
                             <span key={run.id} className="run-chip">
-                              #{idx + 1} {run.agent_role.toUpperCase()} · {run.status} · {formatMs(run.duration_ms)}
-                              {(run.total_tokens ?? run.prompt_tokens + run.completion_tokens) > 0 && ` · ${(run.total_tokens ?? run.prompt_tokens + run.completion_tokens)} tok`}
+                              #{idx + 1} {attemptSummary(run)}
                             </span>
                           ))}
                         </div>
@@ -250,7 +313,6 @@ export default memo(function ProjectTasks({
                 <div className="task-meta">
                   {duration && <span className="task-duration">{duration}</span>}
                   <span className="status-pill" data-status={t.status}>{TASK_STATUS[t.status] ?? t.status}</span>
-                  {t.retry_count > 0 && <small className="subtle mono">×{t.retry_count}</small>}
                   {(hasOutput || taskRuns.length > 0) && (
                     <button
                       type="button"
@@ -282,7 +344,9 @@ export default memo(function ProjectTasks({
                 {parent.title}（{TASK_STATUS[parent.status]}）
               </button> : id;
             }) : "无"}</div>
-            <div>已重试 {selected.retry_count} / {selected.max_retries} 次</div>
+            <div>{selected.status === "retrying" && selected.retry_count > 0
+              ? `等待第 ${selected.retry_count} 次重试，最多 ${selected.max_retries} 次`
+              : `已重试 ${selected.retry_count} / ${selected.max_retries} 次`}</div>
             {selected.output_data ? <details className="task-diagnostic" key={selected.id}>
               <summary>查看任务产出</summary>
               <pre>{JSON.stringify(selected.output_data, null, 2)}</pre>

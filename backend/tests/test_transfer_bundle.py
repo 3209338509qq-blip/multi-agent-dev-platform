@@ -2,7 +2,7 @@
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
-from zipfile import ZipFile
+from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile, ZipInfo
 
 import pytest
 import yaml
@@ -15,6 +15,13 @@ def bundle(monkeypatch):
     return transfer_bundle
 
 
+@pytest.fixture
+def shared(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "scripts"))
+    import delivery_bundle
+    return delivery_bundle
+
+
 def delivery(files):
     original = BytesIO()
     with ZipFile(original, "w") as archive:
@@ -25,35 +32,51 @@ def delivery(files):
     return original.getvalue()
 
 
-def test_bundle_is_reproducible_and_has_no_host_bind_mounts(tmp_path, bundle):
-    data = delivery(bundle.SOURCES)
+@pytest.mark.parametrize("scenario,port", [("transfer", 18083), ("fulfillment", 18085)])
+def test_bundle_is_reproducible_and_has_no_host_bind_mounts(tmp_path, shared, scenario, port):
+    data = delivery(shared.SOURCES)
     (tmp_path / "delivery.zip").write_bytes(data)
     (tmp_path / "evidence.json").write_text("local model settings")
-    digest = bundle.write_bundle(tmp_path, data)
-    path = tmp_path / "transfer-compose.zip"
-    assert sha256(path.read_bytes()).hexdigest() == digest == bundle.write_bundle(tmp_path, data)
+    (tmp_path / "nginx.conf").write_text("local settings")
+    (tmp_path / ".env").write_text("local settings")
+    digest = shared.write_bundle(tmp_path, data, scenario)
+    path = tmp_path / f"{scenario}-compose.zip"
+    assert digest == sha256(path.read_bytes()).hexdigest() == shared.write_bundle(tmp_path, data, scenario)
     assert (tmp_path / "delivery.zip").read_bytes() == data
-    root = "transfer-compose/"
+    root = f"{scenario}-compose/"
     with ZipFile(path) as package, ZipFile(BytesIO(data)) as original:
         assert package.testzip() is None
-        assert set(package.namelist()) == {root + name for name in bundle.SOURCES | {
+        assert set(package.namelist()) == {root + name for name in shared.SOURCES | {
             "compose.yaml", "README.md", ".dockerignore", "nginx.conf", "runtime/api.Dockerfile", "runtime/web.Dockerfile",
         }}
-        for name in bundle.SOURCES:
+        for name in shared.SOURCES:
             assert package.read(root + name) == original.read(name)
-        assert sha256(data).hexdigest().encode() in package.read(root + "README.md")
+        manual = package.read(root + "README.md").decode()
+        assert sha256(data).hexdigest() in manual
+        assert f"127.0.0.1:{port}" in manual and f"{scenario.upper()}_PORT={port + 1}" in manual
+        if scenario == "fulfillment":
+            assert all(label in manual for label in ("拾单 · 订单履约", "部分退货", "超过可退数量", "全部退货"))
+        assert package.read(root + "nginx.conf") == (shared.ROOT / "docker/delivery.nginx.conf").read_bytes()
         spec = yaml.safe_load(package.read(root + "compose.yaml"))
-        assert spec["name"].endswith(sha256(data).hexdigest()[:12])
+        assert spec["name"] == f"madp-{scenario}-{sha256(data).hexdigest()[:12]}"
+        assert spec["volumes"] == {"stock": {}}
         assert spec["networks"]["private"]["internal"]
         api, web = spec["services"]["api"], spec["services"]["web"]
         assert api["volumes"] == ["stock:/state"] and "volumes" not in web
         assert api["networks"] == ["private"] and "ports" not in api
-        assert web["ports"] == ["127.0.0.1:${TRANSFER_PORT:-18083}:8080"]
+        assert api["environment"]["DB_PATH"] == "/state/app.db"
+        assert api["command"][-2:] == ["--workers", "2"]
+        expected = {"transfer": "127.0.0.1:${TRANSFER_PORT:-18083}:8080",
+                    "fulfillment": "127.0.0.1:${FULFILLMENT_PORT:-18085}:8080"}
+        assert web["ports"] == [expected[scenario]]
         for service in (api, web):
             assert service["read_only"] and service["user"] == "10001:10001"
+            assert service["cap_drop"] == ["ALL"] and "no-new-privileges:true" in service["security_opt"]
             assert "/api/stock" in service["healthcheck"]["test"][-1]
             dockerfile = package.read(root + service["build"]["dockerfile"])
             assert b"USER 10001:10001" in dockerfile and b"requirements.txt" not in dockerfile
+        api_base = (shared.ROOT / "docker/test.Dockerfile").read_bytes().rstrip()
+        assert package.read(root + "runtime/api.Dockerfile").startswith(api_base)
 
 
 @pytest.mark.parametrize("extra", ["src/.env", "src/backend/../app.py", "src/backend/config.json", None])
@@ -64,3 +87,77 @@ def test_unexpected_sources_never_replace_existing_bundle(tmp_path, bundle, extr
     with pytest.raises(ValueError, match="four transfer source"):
         bundle.write_bundle(tmp_path, delivery(files))
     assert target.read_bytes() == b"previous version"
+
+
+def test_fulfillment_isolated_from_transfer_and_workspace(tmp_path, shared, bundle):
+    data = delivery(shared.SOURCES)
+    legacy = bundle.write_bundle(tmp_path, data)
+    assert legacy == shared.write_bundle(tmp_path, data, "transfer")
+    digest = shared.write_bundle(tmp_path, data, "fulfillment")
+    assert legacy == sha256((tmp_path / "transfer-compose.zip").read_bytes()).hexdigest() != digest
+    assert sha256((tmp_path / "fulfillment-compose.zip").read_bytes()).hexdigest() == digest
+
+
+@pytest.mark.parametrize("scenario", ["../fulfillment", "booking", "FULFILLMENT", "", None, []])
+def test_bundle_uses_only_known_demo_names(tmp_path, shared, scenario):
+    with pytest.raises(ValueError, match="scenario"):
+        shared.write_bundle(tmp_path, b"", scenario)
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("problem", ["empty", "link", "duplicate", "extra", "truncated", "oversize", "count", "total"])
+def test_invalid_delivery_does_not_replace_valid_package(tmp_path, shared, monkeypatch, problem):
+    from app.services import artifacts
+
+    source = BytesIO()
+    app = "src/backend/app.py"
+    with ZipFile(source, "w") as archive:
+        for name in shared.SOURCES - {app}:
+            archive.writestr(name, "file")
+        info = ZipInfo(app)
+        if problem == "link":
+            info.external_attr = 0o120777 << 16
+        archive.writestr(info, "   " if problem == "empty" else "sample")
+        if problem == "duplicate":
+            with pytest.warns(UserWarning, match="Duplicate"):
+                archive.writestr(app, "other")
+        if problem == "total":
+            archive.writestr("docs/review.md", "x" * 1200, compress_type=ZIP_DEFLATED)
+        if problem == "extra":
+            archive.writestr("src/backend/.env", "private")
+    if problem == "oversize":
+        monkeypatch.setattr(artifacts, "MAX_FILE_BYTES", 5)
+    if problem == "count":
+        monkeypatch.setattr(artifacts, "MAX_FILES", 3)
+    if problem == "total":
+        monkeypatch.setattr(artifacts, "MAX_TOTAL_BYTES", 1000)
+    data = source.getvalue()
+    if problem == "total":
+        # Compressed bytes fit even when the uncompressed payload exceeds the limit.
+        assert len(data) < 2000
+    elif problem == "truncated":
+        data = data[:-16]
+    target = tmp_path / "fulfillment-compose.zip"
+    target.write_bytes(b"last good version")
+    with pytest.raises(BadZipFile if problem == "truncated" else ValueError):
+        shared.write_bundle(tmp_path, data, "fulfillment")
+    assert target.read_bytes() == b"last good version"
+    assert list(tmp_path.iterdir()) == [target]
+
+
+def test_failed_write_removes_staging_file_and_keeps_existing_output(tmp_path, shared, monkeypatch):
+    data = delivery(shared.SOURCES)
+    target = tmp_path / "fulfillment-compose.zip"
+    target.write_bytes(b"previous package")
+    write = ZipFile.writestr
+
+    def fail_after_first(self, *args, **kwargs):
+        if self.namelist():
+            raise OSError("no space left")
+        return write(self, *args, **kwargs)
+
+    monkeypatch.setattr(ZipFile, "writestr", fail_after_first)
+    with pytest.raises(OSError, match="no space left"):
+        shared.write_bundle(tmp_path, data, "fulfillment")
+    assert target.read_bytes() == b"previous package"
+    assert list(tmp_path.iterdir()) == [target]

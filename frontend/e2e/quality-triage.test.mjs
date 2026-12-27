@@ -9,6 +9,9 @@ test("quality reports validate evidence and isolate review filters and source ta
   // Mount just this panel. Keep the callback observable without fetching any project files.
   const vite = await createServer({
     root: fileURLToPath(new URL("../", import.meta.url)), envFile: false,
+    // This fixture adds a plugin and therefore has a different optimizer hash.
+    // Reusing the app cache invalidates dependency URLs in other open pages.
+    cacheDir: "node_modules/.vite-quality-" + browserType.name(),
     server: { host: "127.0.0.1", port: 0 },
     plugins: [{ name: "quality-fixture", transformIndexHtml: { order: "pre", handler: () => `
       <main id="root" class="workspace"></main>

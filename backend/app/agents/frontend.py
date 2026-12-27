@@ -8,7 +8,7 @@ import json
 import logging
 
 from app.agents import AgentContext, AgentResult, BaseAgent
-from app.agents.generated_files import WORKSPACE_GUIDE, SourceConflict, iteration_context, write_generated_files
+from app.agents.generated_files import SourceConflict, generation_guide, iteration_context, write_generated_files
 from app.llm import ChatMessage, LLMProvider
 from app.models import AgentRole, TaskStatus
 
@@ -32,6 +32,7 @@ FRONTEND_SYSTEM_PROMPT = """你是一个资深前端工程师（Frontend Agent�
 - 所有 API 调用处理错误状态
 - 动态文本用 textContent 等安全方式展示。数据变动后刷新当前筛选下的列表，避免过期请求覆盖最新结果
 - 写入失败时保留可见错误，直到用户发起下一次操作。后台列表或详情刷新成功时不要清除写入失败的提示
+- 对表单和动态新增行，保持标签与输入框关联。把接口返回的字段校验错误转成人能读懂的中文提示，勿将错误对象或响应正文直接展示
 - 保留后端返回的业务错误信息。仅在 fetch 本身失败时提示网络错误。用户快速切换筛选时，以最后一次选择为准
 - 不要使用 CDN 依赖（离线可运行）
 - 如果项目确实复杂（如需要多页面路由），才使用 React+Vite
@@ -54,7 +55,7 @@ class FrontendAgent(BaseAgent):
                 "确保根目录有非空的 index.html。若入口已被省略，请保留原文件。单页项目无需生成 README。"
             )
             messages = [
-                self.system_message(ctx, FRONTEND_SYSTEM_PROMPT + WORKSPACE_GUIDE),
+                self.system_message(ctx, FRONTEND_SYSTEM_PROMPT + generation_guide(ctx)),
                 ChatMessage(role="user", content=(
                     f"项目名称：{arch_data.get('project_name', 'unknown')}\n"
                     f"用户需求：{arch_data.get('requirement', '')}\n"

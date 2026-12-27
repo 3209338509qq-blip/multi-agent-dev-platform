@@ -8,7 +8,7 @@ import json
 import logging
 
 from app.agents import AgentContext, AgentResult, BaseAgent
-from app.agents.generated_files import WORKSPACE_GUIDE, SourceConflict, iteration_context, write_generated_files
+from app.agents.generated_files import SourceConflict, generation_guide, iteration_context, write_generated_files
 from app.llm import ChatMessage, LLMProvider
 from app.models import AgentRole, TaskStatus
 
@@ -33,6 +33,8 @@ BACKEND_SYSTEM_PROMPT = """你是一个资深后端工程师（Backend Agent）�
 - 所有代码必须可运行（import 正确、语法无误）
 - 使用 FastAPI + Pydantic v2，持久化遵守需求明确指定的技术方案，否则默认 SQLAlchemy
 - 使用 SQLite 时遵守指定的数据库路径，避免共享跨线程连接。测试使用独立临时数据库，确保重复运行互不干扰
+- 对有并发写入的业务，在同一事务内完成校验、更新和响应数据读取。用联表查询或读事务保持主记录与明细一致，避免逐行查询
+- 在路径参数与请求体中统一执行需求规定的标识符校验，区分格式错误和合法但不存在的记录
 - 对金额、比例等明确舍入规则，使用整数或 Decimal 精确计算，用边界测试验证，避免默认 round 的半偶舍入与需求不符
 - 根据功能组织路由，小项目可合并相关接口。示例文件名仅作参考，无需生成空文件或重复封装
 - 按架构的 API 设计保留路径、请求方法与返回字段，便于已生成的前端直接调用
@@ -60,7 +62,7 @@ class BackendAgent(BaseAgent):
             }
             context, sources = iteration_context(ctx)
             messages = [
-                self.system_message(ctx, BACKEND_SYSTEM_PROMPT + WORKSPACE_GUIDE),
+                self.system_message(ctx, BACKEND_SYSTEM_PROMPT + generation_guide(ctx)),
                 ChatMessage(role="user", content=(
                     f"项目名称：{arch_data.get('project_name', 'unknown')}\n"
                     f"用户需求：{arch_data.get('requirement', '')}\n"

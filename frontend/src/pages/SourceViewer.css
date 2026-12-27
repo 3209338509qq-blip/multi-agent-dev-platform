@@ -1,0 +1,95 @@
+.artifact-source .source-query {
+  display: flex;
+  gap: 6px;
+  flex: 1 1 164px;
+  min-width: 0;
+}
+.artifact-source .source-results {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  min-width: 0;
+}
+.artifact-source .source-results > span { margin-right: auto; }
+.artifact-source .source-controls { display: flex; gap: 6px; flex-wrap: wrap; }
+.artifact-browser .artifact-source .source-results .source-list-toggle {
+  width: auto;
+  padding-inline: 10px;
+  font-size: 12px;
+}
+.artifact-source .source-find .button:is([aria-pressed="true"], [aria-expanded="true"]) {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+.source-hits {
+  margin-top: 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+}
+.source-hits .hit-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  background: var(--glass-recessed);
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+  color: var(--fg-secondary);
+  font: 12px/1.6 var(--font-body);
+  font-variant-numeric: tabular-nums;
+}
+.source-hits .hit-header span { margin-right: auto; }
+.source-hits .hit-header .button { padding-inline: 8px; }
+.source-hit {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 34px;
+  padding: 4px 10px;
+  background: transparent;
+  border: 0;
+  border-top: 1px solid var(--line);
+  text-align: left;
+  scroll-margin-top: 96px;
+}
+.source-hit:last-child { border-radius: 0 0 var(--radius-sm) var(--radius-sm); }
+.source-hit:hover { background: var(--glass-recessed); }
+.source-hit[aria-current] {
+  background: var(--accent-soft);
+  box-shadow: inset 3px 0 var(--accent);
+}
+.source-hit .hit-line {
+  flex: none;
+  color: var(--muted);
+  font: 12px/1.5 var(--font-body);
+  font-variant-numeric: tabular-nums;
+}
+.source-hit[aria-current] .hit-line { color: var(--accent); }
+.source-hit .hit-context {
+  display: flex;
+  flex: 1;
+  white-space: pre;
+  min-width: 0;
+  tab-size: 4;
+}
+.source-hit .hit-before {
+  display: flex;
+  justify-content: flex-end;
+  max-width: 50%;
+  overflow: hidden;
+}
+.source-hit .hit-context b {
+  flex: none;
+  max-width: 65%;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  color: var(--accent-fg);
+  background: var(--accent);
+  border-radius: 2px;
+}
+.source-hit .hit-after { overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 680px) {
+  .artifact-source .source-results { width: 100%; }
+  .artifact-source .source-find .button, .source-hit { min-height: 40px; }
+}

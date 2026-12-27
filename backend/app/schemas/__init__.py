@@ -70,6 +70,7 @@ class ProjectDetailOut(ProjectOut):
 class ProjectSearch(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
     query: str = Field("", max_length=255, pattern=r"^[^\x00]*$")
+    include_match: bool = Field(False, strict=True)
     scope: Literal["all", "name"] = "all"
     category: Literal["all", "active", "planning", "completed", "failed", "cancelled"] = "all"
     stage: AgentRole | None = None
@@ -95,6 +96,7 @@ class ProjectSummary(BaseModel):
     name: str
     status: ProjectStatus
     requirement: str
+    match_excerpt: str | None = None
     created_at: Timestamp
     updated_at: Timestamp
     task_count: int

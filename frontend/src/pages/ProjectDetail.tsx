@@ -1,3 +1,4 @@
+import Requirement from "./Requirement";
 import ProjectEditor, { changedFields, startDraft, type ProjectDraft } from "./ProjectEditor";
 import DeliveryHistory from "./DeliveryHistory";
 import DeliveryReceipt from "./DeliveryReceipt";
@@ -9,7 +10,7 @@ import ProjectNavigation from "./ProjectNavigation";
 import ProjectActivity from "./ProjectActivity";
 import type { ProjectView } from "../useHashRoute";
 import ProjectTasks, { ProjectMetricsBar } from "./ProjectTasks";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import useProjectSync from "./useProjectSync";
 import {
   runProject, cancelProject, type Event,
@@ -52,22 +53,8 @@ function suggestRepoName(name: string, id: string): string {
   return slug ? `${slug}-${id.slice(0, 6)}` : `madp-project-${id.slice(0, 6)}`;
 }
 
-function Requirement({ text }: { text: string }) {
-  const [expanded, setExpanded] = useState(false);
-  const foldable = text.length > 180 || text.split("\n", 5).length >= 5;
-  return (
-    <>
-      <p id="project-brief" className="requirement" data-folded={foldable && !expanded}>{text}</p>
-      {foldable && <button className="brief-toggle" type="button" aria-controls="project-brief"
-        aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
-        {expanded ? "收起需求" : "展开完整需求"}
-      </button>}
-    </>
-  );
-}
-
-export default function ProjectDetail({ projectId, view, viewRequest, startSeq, onView, onSettings, onBack, dirty, onDirtyChange }: {
-  projectId: string; view: ProjectView; startSeq?: number | null; onView: (view: ProjectView, startSeq?: number) => void;
+export default function ProjectDetail({ projectId, find, view, viewRequest, startSeq, onView, onSettings, onBack, dirty, onDirtyChange }: {
+  projectId: string; find?: string; view: ProjectView; startSeq?: number | null; onView: (view: ProjectView, startSeq?: number) => void;
   viewRequest: number;
   onSettings?: () => void;
   onBack: () => void; dirty: boolean; onDirtyChange: (dirty: boolean) => void;
@@ -80,6 +67,9 @@ export default function ProjectDetail({ projectId, view, viewRequest, startSeq, 
 
   // 编辑项目面板状态
   const [showEdit, setShowEdit] = useState(false);
+  const [editError, setEditError] = useState("");
+  const editButton = useRef<HTMLButtonElement>(null);
+  const returnToEditButton = useRef(false);
   const [draft, setDraft] = useState<ProjectDraft>();
   const [filesDirty, setFilesDirty] = useState(false);
   const editDirty = !!draft && Object.keys(changedFields(draft)).length > 0;
@@ -110,15 +100,36 @@ export default function ProjectDetail({ projectId, view, viewRequest, startSeq, 
   const onShowRuns = useCallback(() => onView("runs"), [onView]);
   const { usage, activeSkills, failure } = useMemo(() => summarizeRun(events), [events]);
 
+  useLayoutEffect(() => {
+    if (!returnToEditButton.current || showEdit || pendingAction) return;
+    returnToEditButton.current = false;
+    // Save refreshes the project before enabling actions again. The trigger
+    // can disappear if a different client started the project in the meantime.
+    if (document.activeElement === document.body) {
+      const target = editButton.current ?? document.getElementById("project-title");
+      target?.focus({ preventScroll: true });
+      target?.scrollIntoView({ block: "center" });
+    }
+  }, [showEdit, pendingAction]);
+
+  function finishEdit() {
+    returnToEditButton.current = true;
+    setShowEdit(false);
+    setDraft(undefined);
+    setEditError("");
+  }
+
   async function runAction(action: Exclude<ProjectAction, "delete">, request: () => Promise<unknown>) {
     if (pendingAction) return;
     setPendingAction(action);
+    if (action === "edit") setEditError("");
     setError("");
     setNotice("");
     try {
       await request();
     } catch (err) {
-      setError(String(err));
+      if (action === "edit") setEditError(String(err));
+      else setError(String(err));
     } finally {
       await load();
       setPendingAction(null);
@@ -167,6 +178,7 @@ export default function ProjectDetail({ projectId, view, viewRequest, startSeq, 
       return;
     }
     if (!editDirty) setDraft(startDraft(project));
+    setEditError("");
     setShowIterate(false);
     setShowPublish(false);
     setShowEdit(true);
@@ -181,8 +193,7 @@ export default function ProjectDetail({ projectId, view, viewRequest, startSeq, 
         const updated = await updateProject(projectId, draft.base.updated_at, changedFields(draft));
         setProject(prev => prev && { ...prev, ...updated });
       }
-      setShowEdit(false);
-      setDraft(undefined);
+      finishEdit();
       setNotice(editDirty ? "项目信息已更新" : "项目信息没有变化");
     });
   };
@@ -243,7 +254,7 @@ export default function ProjectDetail({ projectId, view, viewRequest, startSeq, 
         <div>
           <p className="eyebrow">研发工作台 / 项目详情</p>
           <h1 id="project-title" tabIndex={-1}>{project.name}</h1>
-          {project.requirement && <Requirement text={project.requirement} />}
+          {project.requirement && <Requirement text={project.requirement} find={find} />}
           {typeof origin?.project_id === "string" && typeof origin.commit === "string" && <p className="repo-link-row">
             <a className="repo-link-pill" href={"#/projects/" + encodeURIComponent(origin.project_id)}>
               来源项目 · {origin.commit.slice(0, 10)} ↗
@@ -271,7 +282,8 @@ export default function ProjectDetail({ projectId, view, viewRequest, startSeq, 
             </button>
           )}
           {!isActive && (
-            <button type="button" onClick={openEdit} disabled={pendingAction !== null} className="button">
+            <button type="button" ref={editButton} aria-expanded={showEdit} aria-controls={showEdit ? "project-editor" : undefined}
+              onClick={openEdit} disabled={pendingAction !== null} className="button">
               {showEdit ? "收起编辑" : editDirty ? "继续编辑草稿" : "编辑项目"}
             </button>
           )}
@@ -312,10 +324,10 @@ export default function ProjectDetail({ projectId, view, viewRequest, startSeq, 
       </div>}
 
       {showEdit && draft && <ProjectEditor project={project} draft={draft} busy={!!pendingAction} active={isActive}
-        onChange={next => { setDraft(next); setError(""); }} onSave={handleEdit}
+        saveError={editError} onChange={next => { setDraft(next); setEditError(""); }} onSave={handleEdit}
         onCancel={() => {
           if (editDirty && !window.confirm("放弃未保存的项目信息？")) return;
-          setShowEdit(false); setDraft(undefined); setError("");
+          finishEdit();
         }} />}
 
       {showIterate && (

@@ -1,0 +1,18 @@
+{
+  "name": "拾单 · 订单履约",
+  "label": "订单履约",
+  "summary": "多商品整单预留、发货、分批退货与库存核对",
+  "requirement": [
+    "开发中文单页应用「拾单 · 订单履约」。仓管员入库、多商品整单预留、发货或取消，再按商品分批退货。严格按下列接口和页面约定交付，代码简洁。",
+    "后端 Python 3.12 FastAPI + Pydantic v2，app.py 的 app。标准库 sqlite3，数据库由环境变量 DB_PATH 指定，默认 orders.db，自动建表，重启保留。每次请求独立连接，参数化 SQL。每次写入用 BEGIN IMMEDIATE 事务，先查重再校验业务，失败整单回滚，多进程并发时不能超卖、超退或重复记账。",
+    "ref、sku、order 为 1 至 16 位大写英文字母或数字。qty 为 1 至 1000 的严格 JSON 整数，拒绝字符串、浮点数和布尔值。非法字段值、空明细、重复 SKU 均返回 422。",
+    "GET /api/stock 直接返回库存数组，每个已入库 SKU 一行 {sku,on_hand,reserved,available}，在库、预留、可用均为非负整数，available=on_hand-reserved。初始为空，库存归零仍保留行。POST /api/receipts 入库，接收并返回 {ref,sku,qty}，增加在库量。",
+    "POST /api/orders 创建订单，接收 {ref,items:[{sku,qty}]}，每单 1 至 8 个不同 SKU。全部可用量足够时仅增加各项预留，任一不足或商品不存在返回 409，detail 为“可用库存不足”，不改任何库存。返回订单对象 {ref,status,items:[{sku,qty,returned}]}，初始 status 为 pending，已退数量 returned 初始为 0，明细按提交顺序返回。",
+    "POST /api/orders/{ref}/ship 发货，同时扣除各项在库与预留，状态 shipped。POST /api/orders/{ref}/cancel 取消，只释放预留，状态 cancelled。两者只允许一个成功，重复同一动作返回 200 和当前订单，含发货后已退货的订单。相反动作 409，未知单号 404。成功均返回 200 和订单对象。",
+    "POST /api/returns 退货，接收并返回 {ref,order,sku,qty}，order 是订单号。未知订单 404。仅已发货的商品可退，累计退货不能超过该商品原数量，超退返回 409 且 detail 为“超过可退数量”，未发货、已取消或商品不属于该订单均返回 409。退回的数量累加入库和该订单行的 returned，不增加预留。订单有退货则状态 partial，全部行全部退完才是 returned。",
+    "入库、下单、退货三类创建接口的 ref 各自唯一，允许跨类重号。新建 201。同类同单号且内容完全相同重放返回 200 和当前对象，订单比较原始明细顺序、sku 和 qty，不因状态变化拒绝重放。重放不得修改任何数据。同类同单号不同内容 409。失败不占单号。GET /api/orders 和 GET /api/returns 分别直接返回全部订单和退货单数组，按创建先后倒序，状态改变不影响排序。",
+    "前端仅 index.html，中文工作台，无外部资源，使用相对 URL 和 textContent。深蓝、暖白和琥珀色，清晰分区，390px 手机无横向溢出。每个输入有标签。入库输入 #receipt-ref #receipt-sku #receipt-qty，按钮 #receive。下单输入 #order-ref，#lines 内初始一个 .line，每行包含 input.sku 和 input.qty，#add-line 添加商品行，每行有 button.remove 删除，至少保留一行，#reserve 创建订单。退货输入 #return-ref #return-order #return-sku #return-qty，按钮 #refund。",
+    "列表 #stock 逐行展示 SKU、在库、预留、可用。#orders 中每张订单用 [data-order] 包裹，属性值是订单号，展示单号、每项商品的数量与已退量、中文状态（待发货、已发货、已取消、部分退货、全部退货）。待发货单内 button[data-ship] 和 button[data-cancel] 的属性值为订单号，直接点击执行。#returns 展示退货单号、订单号、商品和数量。首次加载与成功提交后刷新三个列表。#error 持续显示中文错误到下次操作，原样展示业务错误，不用弹窗。",
+    "后端只生成 app.py、requirements.txt（fastapi、pydantic>=2、uvicorn、httpx）、tests/test_app.py。用 TestClient 和每个测试独立的临时数据库写至少 12 个简短独立 pytest 业务测试。覆盖非法输入、跨商品事务回滚、重复请求、冲突、取消、发货、部分和全部退货、防止超退。例：A 入库 10、B 入库 4，下单 A 6 和 B 3，发货后 A 剩 4、B 剩 1，退 A 2 后 A 有 6、订单为部分退货。"
+  ]
+}

@@ -107,13 +107,55 @@ test("run history", { timeout: 30000 }, async t => {
     await click("刷新记录");
     await history.getByRole("alert").filter({ hasText: "刷新失败" }).waitFor();
     await history.getByText("model-timeout").waitFor();
+    await history.getByRole("button", { name: /定位本页耗时最长/ }).waitFor();
     await click("失败");
     await history.getByRole("alert").filter({ hasText: "记录加载失败" }).waitFor();
     assert.equal(await history.getByRole("article").count(), 0);
+    assert.equal(await history.getByRole("group", { name: "本页已结束的执行记录" }).count(), 0);
     unavailable = false;
     await click("重试加载");
     await history.getByText("model-failed").waitFor();
     assert.equal(await history.getByRole("alert").count(), 0);
+  });
+
+  await t.test("duration and provider usage only compare finished attempts on the visible page", async s => {
+    const rows = [
+      { ...run("live", "running"), duration_ms: 999999, total_tokens: 999999 },
+      { ...run("unknown", "failed"), started_at: null, duration_ms: null, prompt_tokens: null, completion_tokens: null },
+      { ...run("brief", "success"), duration_ms: 32000, total_tokens: 1000 },
+      ...Array.from({ length: 6 }, (_, i) => ({ ...run(i, "success"), duration_ms: 0, model: null,
+        prompt_tokens: 0, completion_tokens: 0 })),
+      { ...run("slow", "timeout", "b"), duration_ms: 64000 },
+      { ...run("other", "success"), duration_ms: 150000, total_tokens: 8000 },
+    ];
+    const { page, history, click } = await open(s, (route, { offset, limit }) => route.fulfill({
+      json: { total: rows.length, items: rows.slice(+offset, +offset + +limit) },
+    }));
+    await page.setViewportSize({ width: 320, height: 700 });
+    await page.emulateMedia({ colorScheme: "dark" });
+    const insight = history.getByRole("group", { name: "本页已结束的执行记录" });
+    await insight.getByText("本页已结束 9 / 10 次").waitFor();
+    assert.match(await insight.innerText(), /已上报 1,016 Token/);
+    await insight.getByText("1 次用量未上报").waitFor();
+    const unknown = history.getByRole("article").filter({ hasText: "model-unknown" });
+    await unknown.getByText("服务商未上报 Token 用量").waitFor();
+    await unknown.getByText(/开始时间未知/).waitFor();
+    await unknown.getByText("—", { exact: true }).waitFor();
+    await history.getByText("共 1,000 Token · 服务商未提供完整明细").waitFor();
+    const locate = insight.getByRole("button", { name: /定位本页耗时最长.*1分4秒/ });
+    await locate.focus();
+    await page.keyboard.press("Enter");
+    const target = history.getByRole("article").filter({ hasText: "model-slow" });
+    assert(await target.evaluate(node => node === document.activeElement && node.getBoundingClientRect().top < innerHeight));
+    const bar = history.getByRole("img", { name: "耗时 32000 毫秒，本页最长 64000 毫秒" });
+    assert.equal(await bar.evaluate(node => node.firstElementChild.style.width), "50%");
+    assert.equal(await history.locator(".run-track").count(), 2);
+    assert(await history.evaluate(node => node.scrollWidth <= node.clientWidth));
+    await click("下一页");
+    await insight.getByText("本页已结束 1 / 1 次").waitFor();
+    assert.match(await insight.innerText(), /已上报 8,000 Token/);
+    await insight.getByRole("button", { name: /定位本页耗时最长.*2分30秒/ }).waitFor();
+    assert.equal(await locate.count(), 0);
   });
 
   await t.test("switching runs aborts the old page, keeps task and status, and shows both retry attempts", async s => {
@@ -148,8 +190,12 @@ test("run history", { timeout: 30000 }, async t => {
     await aborted;
     assert.equal(await history.getByRole("article").count(), 1);
     assert.equal(await history.getByText(/model-later/).count(), 0);
-    await click("全部状态");
+    await history.getByRole("button", { name: /查看同任务全部尝试/ }).click();
     await history.getByText("model-retry").waitFor();
+    assert.equal(await scope.inputValue(), "10");
+    assert.equal(await history.getByLabel("按任务筛选运行记录").inputValue(), "b");
+    assert.equal(await history.getByRole("button", { name: "全部状态", pressed: true }).count(), 1);
+    assert.equal(await history.getByRole("button", { name: /查看同任务全部尝试/ }).count(), 0);
     await history.getByText("自动修复 1 轮").waitFor();
     assert.equal(await history.getByRole("article").count(), 2);
   });
@@ -216,6 +262,7 @@ test("run history", { timeout: 30000 }, async t => {
     assert.deepEqual(offsets, [0, 10, 10, 10, 0]);
     assert.equal(await history.getByRole("article").count(), 9);
     assert.equal(await history.getByText("结束后更新用量", { exact: true }).count(), 9);
+    assert.equal(await history.getByRole("group", { name: "本页已结束的执行记录" }).count(), 0);
     assert.equal(await history.getByRole("navigation").count(), 0);
   });
 });

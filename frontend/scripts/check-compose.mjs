@@ -12,9 +12,45 @@ try {
   await page.goto(origin);
   // Both real-model scenarios and the deterministic fixture use this check.
   const search = page.getByRole("searchbox", { name: "搜索项目" });
+  const card = page.locator(".project-row", { hasText: name });
+  if (scenario === "double") {
+    const term = "SKU%_/";
+    const delivered = page.getByRole("group", { name: "按状态筛选" }).getByRole("button", { name: "已交付" });
+    await delivered.click();
+    const [response] = await Promise.all([
+      page.waitForResponse(r => r.url() === origin + "/api/projects/search" && r.request().method() === "POST"
+        && r.request().postDataJSON().query === term),
+      search.fill(term),
+    ]);
+    const { items: [item] } = await response.json();
+    assert.equal(item.id, id);
+    assert.ok(!item.requirement.includes("Sku%_/"));
+    assert.ok(item.match_excerpt.endsWith("Sku%_/交付凭证"));
+    const hit = card.locator("mark");
+    await hit.waitFor();
+    assert.equal(await hit.innerText(), "Sku%_/");
+    assert.match(await card.innerText(), /交付凭证/);
+    assert.equal(page.url(), origin + "/");
+    await card.press("Enter");
+    const reader = page.getByRole("searchbox", { name: "查找需求内容" });
+    assert.equal(await reader.inputValue(), term);
+    assert.equal(page.url(), origin + "/#/projects/" + id);
+    const marker = page.locator("#project-brief mark");
+    assert.equal(await marker.innerText(), "Sku%_/");
+    assert.ok(await marker.evaluate(node => {
+      const pane = node.parentElement;
+      const line = node.getClientRects()[0], box = pane.getBoundingClientRect();
+      return pane.scrollTop > 0 && line.top >= box.top && line.bottom <= box.bottom;
+    }), "The matching line must be visible without manually scrolling the requirement");
+    await page.goBack();
+    await hit.waitFor();
+    assert.equal(page.url(), origin + "/");
+    assert.equal(await search.inputValue(), term);
+    assert.equal(await delivered.getAttribute("aria-pressed"), "true");
+    console.log("PostgreSQL excerpt, requirement navigation and directory filters passed");
+  }
   await search.fill(name);
   await page.getByText("匹配 1 / 1 个项目").waitFor();
-  const card = page.locator(".project-row", { hasText: name });
   assert.match(await card.innerText(), /7\/7 任务/);
   await card.click();
   await page.waitForURL(origin + "/#/projects/" + id);
