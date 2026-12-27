@@ -1,5 +1,7 @@
 """Project details, task graphs, paginated activity and delivery reports."""
 from collections import defaultdict
+from typing import Literal
+
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 from sqlalchemy import and_, case, func, select, true
@@ -198,6 +200,7 @@ async def list_runs(
     db: AsyncSession = Depends(get_db),
     status: RunStatus | None = None,
     start_seq: int | None = Query(None, ge=1, le=2147483647),
+    sort: Literal["latest", "duration"] = "latest",
 ):
     await require_project(db, project_id)
 
@@ -209,9 +212,15 @@ async def list_runs(
     if start_seq is not None:
         filters.append(AgentRun.id.in_(await _attempt_ids(db, project_id, start_seq)))
     total = await db.scalar(select(func.count()).select_from(AgentRun).where(*filters))
+    order = [AgentRun.started_at.desc(), AgentRun.id.desc()]
+    if sort == "duration":
+        # Running attempts have no completed duration. A measured zero still
+        # ranks ahead of them. Keep time and ID as stable pagination tie-breakers.
+        measured = and_(AgentRun.status != RunStatus.RUNNING, AgentRun.duration_ms >= 0)
+        order.insert(0, case((measured, AgentRun.duration_ms), else_=-1).desc())
     items = await db.scalars(
         select(AgentRun).where(*filters)
-        .order_by(AgentRun.started_at.desc(), AgentRun.id.desc())
+        .order_by(*order)
         .offset(offset).limit(limit)
     )
     return {"total": total, "items": await _with_usage(db, project_id, items.all(), page=True)}

@@ -8,7 +8,7 @@ import QualityPanel from "./QualityPanel";
 import ProjectArtifacts from "./ProjectArtifacts";
 import ProjectNavigation from "./ProjectNavigation";
 import ProjectActivity from "./ProjectActivity";
-import type { ProjectView } from "../useHashRoute";
+import type { ProjectView, ReusableBrief } from "../useHashRoute";
 import ProjectTasks, { ProjectMetricsBar } from "./ProjectTasks";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import useProjectSync from "./useProjectSync";
@@ -53,10 +53,11 @@ function suggestRepoName(name: string, id: string): string {
   return slug ? `${slug}-${id.slice(0, 6)}` : `madp-project-${id.slice(0, 6)}`;
 }
 
-export default function ProjectDetail({ projectId, find, view, viewRequest, startSeq, onView, onSettings, onBack, dirty, onDirtyChange }: {
+export default function ProjectDetail({ projectId, find, view, viewRequest, startSeq, onView, onSettings, onBack, onReuse, dirty, onDirtyChange }: {
   projectId: string; find?: string; view: ProjectView; startSeq?: number | null; onView: (view: ProjectView, startSeq?: number) => void;
   viewRequest: number;
   onSettings?: () => void;
+  onReuse: (brief: ReusableBrief) => void;
   onBack: () => void; dirty: boolean; onDirtyChange: (dirty: boolean) => void;
 }) {
   const { project, setProject, metrics, connection, events, loadError, load, isCurrent } = useProjectSync(projectId);
@@ -254,7 +255,8 @@ export default function ProjectDetail({ projectId, find, view, viewRequest, star
         <div>
           <p className="eyebrow">研发工作台 / 项目详情</p>
           <h1 id="project-title" tabIndex={-1}>{project.name}</h1>
-          {project.requirement && <Requirement text={project.requirement} find={find} />}
+          {project.requirement && <Requirement text={project.requirement} find={find}
+            onReuse={!pendingAction && !dirty ? () => onReuse({ name: project.name, requirement: project.requirement }) : undefined} />}
           {typeof origin?.project_id === "string" && typeof origin.commit === "string" && <p className="repo-link-row">
             <a className="repo-link-pill" href={"#/projects/" + encodeURIComponent(origin.project_id)}>
               来源项目 · {origin.commit.slice(0, 10)} ↗

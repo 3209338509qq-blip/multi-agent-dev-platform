@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { listRuns, type AgentRun, type Event, type Task } from "../api";
 import { projectStatus } from "../status";
 import { runTimeline } from "./runTimeline";
@@ -9,7 +9,9 @@ const labels: Record<string, string> = {
   "": "全部状态", running: "执行中", success: "成功", failed: "失败", timeout: "超时", cancelled: "已取消",
 };
 
-type Query = { taskId: string; status: string; offset: number; startSeq?: number };
+type Filters = Omit<Parameters<typeof listRuns>[1], "limit">;
+type Origin = { filters: Filters; id: string; expanded: boolean };
+type Query = Filters & { origin?: Origin };
 type Page = Awaited<ReturnType<typeof listRuns>>;
 
 type Props = {
@@ -25,7 +27,7 @@ function useRuns(projectId: string, initialTask: string, revision: number, start
   const [query, setQuery] = useState<Query>({ taskId: initialTask, status: "", offset: 0, startSeq });
   // Back/Forward can change only the run. Reset pagination before showing any
   // result and keep the user's task/status filters for comparing runs.
-  if (query.startSeq !== startSeq) setQuery({ ...query, startSeq, offset: 0 });
+  if (query.startSeq !== startSeq) setQuery({ ...query, startSeq, offset: 0, origin: undefined });
   const [result, setResult] = useState<{ query: Query; page?: Page; error?: string }>();
   const [loading, setLoading] = useState(true);
   const refresh = useRef<(immediate?: boolean) => void>(null);
@@ -164,7 +166,8 @@ export default function RunHistory({ projectId, tasks, initialTask, events, star
   const { query, setQuery, page, error, loading, refresh } = useRuns(projectId, initialTask, events.length, startSeq);
   const heading = useRef<HTMLHeadingElement>(null);
   const longest = useRef<HTMLElement>(null);
-  const { taskId, status, offset } = query;
+  const restoring = useRef<Origin | null>(null);
+  const { taskId, status, offset, sort, origin } = query;
   const filtered = !!(taskId || status || startSeq);
   const rows = (page?.items ?? []).map(run => ({
     run, title: tasks.find(t => t.id === run.task_id)?.title || run.agent_role,
@@ -176,6 +179,24 @@ export default function RunHistory({ projectId, tasks, initialTask, events, star
   const slowest = max > 0 && finished.find(row => row.ms === max);
   const reported = finished.reduce((sum, row) => sum + row.tokens, 0);
   const unreported = finished.filter(row => row.run.model && !row.tokens).length;
+
+  // A live update can move the original attempt to a different page. Never
+  // focus another row by position, or steal focus after a new interaction.
+  useLayoutEffect(() => {
+    const target = restoring.current;
+    if (!target) return;
+    if (target.filters !== query) restoring.current = null;
+    else if (page) {
+      restoring.current = null;
+      if (document.activeElement !== heading.current) return;
+      const controls = heading.current?.closest("section")?.querySelectorAll<HTMLButtonElement>(".run-attempts");
+      const button = Array.from(controls ?? []).find(item => item.dataset.attempt === target.id);
+      const details = button?.closest("article")?.querySelector("details");
+      if (details && target.expanded) details.open = true;
+      button?.focus({ preventScroll: true });
+      button?.scrollIntoView({ block: "center" });
+    }
+  }, [page, query]);
 
   function move(next: Query) {
     // The pager may disappear on the next page. Keep keyboard focus with the results.
@@ -189,15 +210,20 @@ export default function RunHistory({ projectId, tasks, initialTask, events, star
       <div className="section-head">
         <div className="run-title">
           <h2 ref={heading} tabIndex={-1} aria-live="polite">Agent 执行记录{page && ` · ${page.total} 次`}</h2>
+          <button type="button" className="button compact run-sort" aria-pressed={sort === "duration"}
+            title="按筛选结果的耗时从长到短排列，执行中置后。再次点击恢复最新优先"
+            onClick={() => setQuery({ ...query, sort: sort === "duration" ? "latest" : "duration", offset: 0 })}>
+            <span aria-hidden="true">↓</span>耗时优先
+          </button>
           {filtered && <button className="button compact ghost"
             onClick={() => {
               if (startSeq) onScope();
-              move({ taskId: "", status: "", offset: 0 });
+              move({ taskId: "", status: "", offset: 0, sort });
             }}>清除筛选</button>}
         </div>
         <div className="actions">
           <select aria-label="按任务筛选运行记录" value={taskId}
-            onChange={e => setQuery({ ...query, taskId: e.target.value, offset: 0 })}>
+            onChange={e => setQuery({ ...query, taskId: e.target.value, offset: 0, origin: undefined })}>
             <option value="">全部任务</option>
             {taskId && !tasks.some(t => t.id === taskId) && <option value={taskId}>原任务已移除</option>}
             {tasks.map(t => <option key={t.id} value={t.id}>{t.agent_role} · {t.title}</option>)}
@@ -208,6 +234,13 @@ export default function RunHistory({ projectId, tasks, initialTask, events, star
         </div>
       </div>
       <RunScope events={events} startSeq={startSeq} onScope={onScope} />
+      {origin && <div className="run-origin">
+        <button type="button" className="button compact" onClick={() => {
+          restoring.current = origin;
+          move(origin.filters);
+        }}>返回原列表</button>
+        <span>{labels[origin.filters.status]} · 第 {origin.filters.offset / PAGE_SIZE + 1} 页</span>
+      </div>}
       <div role="group" aria-label="按执行状态筛选" className="run-statuses">
         {Object.entries(labels).map(([value, label]) => (
           <button key={value} className="filter-tab" aria-pressed={status === value}
@@ -245,9 +278,13 @@ export default function RunHistory({ projectId, tasks, initialTask, events, star
             <strong>{title}</strong>
             <small>{run.agent_role} · {Number.isFinite(started) ? new Date(started).toLocaleString("zh-CN") : "开始时间未知"}</small>
             {run.task_id && (run.status === "failed" || run.status === "timeout") &&
-              (taskId !== run.task_id || status) && <button className="run-attempts" type="button"
+              (taskId !== run.task_id || status) && <button className="run-attempts" type="button" data-attempt={run.id}
                 aria-label={`查看同任务全部尝试，${title}`}
-                onClick={() => move({ ...query, taskId: run.task_id, status: "", offset: 0 })}>
+                onClick={event => {
+                  const expanded = !!event.currentTarget.closest("article")?.querySelector("details")?.open;
+                  move({ ...query, taskId: run.task_id, status: "", offset: 0,
+                    origin: origin ?? { filters: query, id: run.id, expanded } });
+                }}>
                 查看同任务全部尝试
               </button>}
           </div>

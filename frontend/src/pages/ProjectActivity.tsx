@@ -29,7 +29,10 @@ export default function ProjectActivity({ tasks, failed, reason, onInspect, onQu
   const relevant = tasks.filter(t => failed ? t.status === "failed" : ["running", "retrying"].includes(t.status));
   const blocked = tasks.filter(t => t.status === "blocked").length;
   const error = (typeof reason === "string" && reason.trim()) || relevant.find(t => t.error)?.error;
-  const modelFailure = failed && [error, ...relevant.map(t => t.error)].some(message =>
+  const diagnostics = failed ? [error, ...relevant.map(t => t.error)] : [];
+  const outputFailure = diagnostics.some(message =>
+    message && /^模型(?:返回的 JSON 未闭合|输出不是有效 JSON|输出达到 token 上限|未返回可解析的正文)/.test(message));
+  const modelFailure = outputFailure || diagnostics.some(message =>
     message && /模型(?:接口|网关|服务|请求|配置)|API Key/.test(message));
   if (!failed && !relevant.length) return null;
 
@@ -43,7 +46,10 @@ export default function ProjectActivity({ tasks, failed, reason, onInspect, onQu
           <button type="button" className="activity-quality" onClick={onQuality}>查看质量报告 <Icon name="arrow" size={15} /></button>}
       </div>
       {failed && error && <p role="alert">{error}</p>}
-      {relevant.length > 0 && <div className="activity-tasks">
+      {outputFailure && <p className="activity-hint">
+        这次回复无法解析。先查看失败任务的执行记录，核对模型是否支持完整的 JSON 输出。可在设置中更换模型，保存后需手动重新运行。
+      </p>}
+      {(relevant.length > 0 || (modelFailure && onSettings)) && <div className="activity-tasks">
         {modelFailure && onSettings && <button type="button" onClick={modalTrigger(onSettings)} aria-haspopup="dialog">
           检查模型设置 <Icon name="arrow" size={14} />
         </button>}

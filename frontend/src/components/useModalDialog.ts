@@ -47,7 +47,10 @@ export function useModalDialog(onDismiss: () => void) {
         const next = event.shiftKey ? (index <= 0 ? stops.length - 1 : index - 1)
           : (index === stops.length - 1 ? 0 : index + 1);
         event.preventDefault();
-        (stops[next] ?? dialog).focus();
+        const target = stops[next] ?? dialog;
+        target.focus({ preventScroll: true });
+        // Native focus scrolling in WebKit can hide fields behind sticky headers.
+        target.scrollIntoView({ block: "nearest", inline: "nearest" });
       }
     }
     document.addEventListener("focusin", onFocusIn);

@@ -73,6 +73,8 @@ test("event windows stay put across updates, round filters and task navigation",
   await latest.waitFor();
   send(1014, "agent_completed", "frontend");
   await page.getByText(/实时同步 · 1014 条/).waitFor();
+  await page.getByText("正在回看 · 后续 1 条").waitFor();
+  assert.equal(await log.getAttribute("aria-live"), "off");
   assert.deepEqual(await ids(), seqs(914));
   assert.equal(await log.evaluate(el => el.scrollTop), 0);
   await button("更早事件").press("Enter");
@@ -91,10 +93,12 @@ test("event windows stay put across updates, round filters and task navigation",
   assert.deepEqual(await ids(), [1014, 1015]);
   await latest.click();
   assert.deepEqual(await ids(), seqs(916));
+  assert.equal(await log.getAttribute("aria-live"), "polite");
   assert(await log.evaluate(el => el.scrollTop + el.clientHeight >= el.scrollHeight - 1));
 
   await search.fill("历史异常");
   assert.deepEqual(await ids(), [5], "search includes events outside the visible window");
+  assert.equal(await log.locator("p mark").textContent(), "历史异常");
   await search.clear();
   for (const [value, expected] of [["2", [2]], ["3", [3]], ["4", [4, 5, 6]], ["7", seqs(7, 5)]]) {
     await round.selectOption(value);
@@ -105,6 +109,7 @@ test("event windows stay put across updates, round filters and task navigation",
   await button("只看失败与阻塞").click();
   await search.fill("FrOnTend");
   assert.deepEqual(await ids(), [8, 10]);
+  assert.deepEqual(await log.locator("code mark").allTextContents(), ["frontend", "frontend"]);
   await button("交付记录").click();
   await button("任务协作").click();
   assert.equal(await round.inputValue(), "7");
@@ -123,5 +128,52 @@ test("event windows stay put across updates, round filters and task navigation",
       el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth), "overflow at " + width);
     assert.deepEqual(await ids(), seqs(916));
   }
+
+  // Pause even a one-row result where there is no scrollbar. Search the same
+  // point in time across filters while a different tab receives new events.
+  await round.selectOption("");
+  await search.fill("超时");
+  assert.deepEqual(await ids(), [8]);
+  await button("暂停跟随").press("Enter");
+  assert.equal(await log.getAttribute("aria-live"), "off");
+  send(1016, "project_started");
+  send(1017, "agent_failed", "backend", "İ 超时 ERR[0].* " + "x".repeat(5000));
+  await page.getByText("已暂停跟随 · 共新增 2 条").waitFor();
+  assert.deepEqual(await ids(), [8]);
+  await button("交付记录").click();
+  send(1018, "agent_failed", "frontend", "超时 err0");
+  await button("任务协作").click();
+  await page.getByText("已暂停跟随 · 共新增 3 条").waitFor();
+  assert.equal(await round.locator('option[value="1016"]').count(), 0);
+  await button("清除事件筛选").click();
+  assert.deepEqual(await ids(), seqs(916));
+  await search.fill("err[0].*");
+  await log.getByText("没有匹配的事件").waitFor();
+  await latest.press("Enter");
+  await log.locator('[data-event-seq="1017"]').waitFor();
+  assert.deepEqual(await ids(), [1017], "resume preserves literal case-insensitive search");
+  assert.equal(await log.locator("p mark").textContent(), "ERR[0].*");
+  const hitVisible = () => log.evaluate(el => {
+    const hit = el.querySelector("p mark").getBoundingClientRect(), box = el.getBoundingClientRect();
+    return el.scrollHeight > el.clientHeight && hit.top >= box.top && hit.bottom <= box.bottom;
+  });
+  assert(await hitVisible(), "a long traceback should reveal its matching text without pausing follow");
+  assert.equal(await log.getAttribute("aria-live"), "polite");
+  assert(await log.evaluate(el => document.activeElement === el));
+  await button("暂停跟随").click();
+  await button("交付记录").click();
+  send(1019, "agent_failed", "frontend", "err[0].*");
+  await button("任务协作").click();
+  await page.getByText("已暂停跟随 · 共新增 1 条").waitFor();
+  assert(await hitVisible(), "returning to a paused long traceback should preserve the hit");
+  for (const width of [320, 390, 834]) {
+    await page.setViewportSize({ width, height: 720 });
+    assert(await page.locator(".event-stream").evaluate(el =>
+      el.scrollWidth <= el.clientWidth && el.querySelector(".event-log").scrollWidth <=
+      el.querySelector(".event-log").clientWidth), "long message overflow at " + width);
+  }
+  await latest.click();
+  await log.locator('[data-event-seq="1019"]').waitFor();
+  assert.deepEqual(await ids(), [1017, 1019]);
   assert.deepEqual(errors, []);
 });

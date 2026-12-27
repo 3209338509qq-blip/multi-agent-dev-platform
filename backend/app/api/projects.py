@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from base64 import b64encode
 from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
@@ -227,15 +228,25 @@ def _file_attachment(path: str, data: bytes) -> Response:
     })
 
 
+async def _zip_attachment(filename: str, data: bytes, commit: str | None = None) -> Response:
+    checksum = await asyncio.to_thread(sha256, data)
+    headers = {
+        "Content-Disposition": f'attachment; filename="{filename}"',
+        "Content-Digest": f"sha-256=:{b64encode(checksum.digest()).decode('ascii')}:",
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "no-store",
+    }
+    if commit is not None:
+        headers["X-Delivery-Commit"] = commit
+    return Response(data, media_type="application/zip", headers=headers)
+
+
 @router.get("/{project_id}/artifacts/download")
 async def download_artifacts(project_id: str, path: str | None = None, db: AsyncSession = Depends(get_db)):
     if path is not None:
         return _file_attachment(path, await _artifacts(project_id, db, "download", path))
     data = await _artifacts(project_id, db, "zip")
-    return Response(data, media_type="application/zip", headers={
-        "Content-Disposition": f'attachment; filename="project-{project_id}.zip"',
-        "Cache-Control": "no-store",
-    })
+    return await _zip_attachment(f"project-{project_id}.zip", data)
 
 
 async def _artifacts(project_id, db, mode, path=""):
@@ -307,10 +318,7 @@ async def download_delivery(
     if path is not None:
         return _file_attachment(path, files[path])
     data = await asyncio.to_thread(deliveries.archive, files)
-    return Response(data, media_type="application/zip", headers={
-        "Content-Disposition": f'attachment; filename="project-{project_id}-delivery-{seq}.zip"',
-        "Cache-Control": "no-store",
-    })
+    return await _zip_attachment(f"project-{project_id}-delivery-{seq}.zip", data, source[1])
 
 
 @router.put("/{project_id}/artifacts/file", dependencies=[Depends(exclusive_workspace)])

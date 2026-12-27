@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import "./DeliveryHistory.css";
 import { runTimeline } from "./runTimeline";
-import { request, forkDelivery, restoreDeliveryFile, type DeliveryVersion as Version, type Event, type Project } from "../api";
-import { errorMessage, TestEvidence, useVersionDownload, versionFor, type Evidence } from "./DeliveryReceipt";
+import { errorMessage, request, forkDelivery, restoreDeliveryFile, type DeliveryVersion as Version, type Event, type Project } from "../api";
+import { TestEvidence, versionFor, type Evidence } from "./DeliveryReceipt";
+import { useZipDownload } from "./ZipDownload";
 import { projectStatus } from "../status";
 import ProjectArtifacts, { FileDownload } from "./ProjectArtifacts";
 
@@ -169,7 +170,7 @@ function VersionTools({ project, version, versions, visible, workspaceRevision, 
   const [mode, setMode] = useState<"history" | "workspace" | "files" | "fork" | null>(null);
   const [refresh, setRefresh] = useState(0);
   const [restored, setRestored] = useState("");
-  const { download, busy, error } = useVersionDownload(projectId, version);
+  const { download, busy, result } = useZipDownload(projectId, version);
   if (!visible && !forkStarted) return null;
   const root = `/projects/${encodeURIComponent(projectId)}/deliveries/${version.seq}`;
   // Keep the fork draft mounted. Hiding a comparison must discard its restore
@@ -196,7 +197,7 @@ function VersionTools({ project, version, versions, visible, workspaceRevision, 
       </button>
     </div>
     {forkStarted && <div hidden={mode !== "fork"}><ForkForm project={project} version={version} /></div>}
-    {error && <p role="alert" className="task-error">版本下载失败。{error}</p>}
+    {result}
     {visible && mode === "files" && <ProjectArtifacts key={version.seq} projectId={projectId} version={version} />}
     {visible && mode === "workspace" && <div className="delivery-compare">
       <div className="delivery-bases">

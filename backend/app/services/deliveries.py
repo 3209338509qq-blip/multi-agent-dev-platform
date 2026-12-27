@@ -8,7 +8,6 @@ import io
 import os
 from pathlib import Path
 import re
-import zipfile
 
 from fastapi import HTTPException
 from sqlalchemy import select
@@ -164,11 +163,7 @@ async def compare_commits(repo: Path, commit: str, base_commit: str | None = Non
 
 
 def archive(files: dict[str, bytes]) -> bytes:
-    output = io.BytesIO()
-    with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as z:
-        for name, content in files.items():
-            z.writestr(name, content)
-    return output.getvalue()
+    return artifacts.archive(sorted(files.items()))
 
 
 def _patch(path: str, old: list[str], new: list[str], cap: int) -> tuple[bytes, bool]:

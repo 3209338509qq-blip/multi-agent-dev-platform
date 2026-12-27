@@ -1,0 +1,33 @@
+.zip-result, .zip-error {
+  grid-column: 1 / -1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.zip-error { color: var(--crit); }
+.artifact-browser > :is(.zip-result, .zip-error) { margin: 0 18px 12px; }
+.zip-result {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--glass-recessed);
+}
+.delivery-receipt .zip-result { background: #ffffff0d; }
+.zip-result span { display: inline-flex; align-items: center; gap: 6px; font-weight: 550; }
+.zip-result code { min-width: 0; flex: 1 1 260px; font: 12px/1.5 var(--font-mono); user-select: all; }
+.zip-result button {
+  color: inherit;
+  background: transparent;
+  font-size: 12px;
+  min-height: 36px;
+  padding: 6px 12px;
+  border: 1px solid color-mix(in srgb, currentColor 24%, transparent);
+  border-radius: var(--radius-pill);
+}
+.zip-result button:hover { background: color-mix(in srgb, currentColor 8%, transparent); }
+@media (max-width: 680px) {
+  .zip-result button { min-height: 44px; }
+}

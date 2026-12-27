@@ -1,5 +1,5 @@
-.first-project .template-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .first-project .template-grid button {
+  grid-column: span 2;
   grid-template-columns: auto minmax(0, 1fr) auto;
   grid-template-rows: auto 1fr;
   gap: 3px 12px;
@@ -9,28 +9,27 @@
 .first-project .template-grid svg:last-child { grid-column: 3; }
 .first-project .template-grid strong { margin-top: 0; }
 .first-project .template-grid span { align-self: start; text-wrap: pretty; }
+.first-project .template-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
 .first-project .template-grid button.featured-preset {
-  grid-column: 1 / -1;
-  border-color: var(--accent-border);
-  background: linear-gradient(110deg, var(--accent-soft), var(--surface));
+  --ink: var(--accent);
+  grid-column: span 3;
+  border-color: color-mix(in srgb, var(--ink) 32%, var(--line));
+  background: linear-gradient(116deg, color-mix(in srgb, var(--ink) 9%, var(--surface)), var(--surface));
+  row-gap: 4px;
 }
-.first-project .template-grid .featured-preset:is(:hover,:focus-visible) { border-color: var(--accent); }
-.preset-flow { display: none; }
-@media (min-width: 840px) {
-  .first-project .template-grid .featured-preset {
-    grid-template-columns: auto minmax(0, 1fr) auto auto;
-    column-gap: 18px;
-  }
-  .first-project .featured-preset svg:last-child { grid-column: 4; }
-  .first-project .template-grid .preset-flow {
-    grid-area: 1 / 3 / 3 / 4;
-    align-self: center;
-    display: flex;
-    gap: clamp(12px, 2.4vw, 32px);
-  }
-  .preset-flow span { display: flex; align-items: center; gap: 8px; color: var(--fg-secondary); }
-  .preset-flow b { color: var(--accent); font: 600 12px var(--font-mono); }
+.first-project .template-grid .featured-preset[data-template="camera"] { --ink: light-dark(#126369, #72d0bf); }
+.first-project .template-grid .featured-preset svg { color: var(--ink); }
+.first-project .template-grid .featured-preset:is(:hover,:focus-visible) { border-color: var(--ink); }
+.first-project .template-grid .preset-flow {
+  display: flex;
+  grid-area: 3 / 2 / 4 / -1;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px clamp(8px, 1.5vw, 22px);
+  margin-top: 9px;
 }
+.first-project .preset-flow span { display: flex; align-items: center; gap: 5px; color: var(--fg-secondary); }
+.preset-flow b { color: var(--ink); font: 650 11px var(--font-mono); }
 .template-picker {
   display: grid;
   grid-template-columns: auto auto minmax(0, 1fr);
@@ -88,7 +87,7 @@
 }
 .requirement-guide h3 { font-size: 14px; }
 .requirement-guide p { margin-top: -5px; font-size: 12px; color: var(--muted); }
-.requirement-guide button {
+.requirement-guide > button {
   display: grid;
   gap: 1px 10px;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -114,20 +113,25 @@
   font-size: 12px;
 }
 .creator-actions small { color: var(--muted); font-size: 12px; }
+.guide-index { min-width: 0; margin-top: 4px; padding-top: 6px; border-top: 1px solid var(--line); }
+.guide-index summary { cursor: pointer; padding-block: 5px; font-size: 13px; font-weight: 650; }
+.guide-index summary::marker { color: var(--accent); }
 @media (max-width: 1000px) {
   .first-project .template-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .first-project .template-grid button, .first-project .template-grid button.featured-preset { grid-column: span 1; }
   .template-picker { grid-template-columns: 1fr auto; }
   .template-picker .preset-row {
     grid-column: 1 / -1;
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
   .template-picker .preset-chip { justify-content: center; }
 }
 @media (max-width: 780px) {
   .creator-editor { grid-template-columns: minmax(0, 1fr); gap: 10px; }
   .requirement-guide { border: 0; padding: 0; gap: 6px; }
-  .requirement-guide button { padding: 7px 10px; }
+  .requirement-guide > button { padding: 7px 10px; }
+  .guide-index summary { padding-block: 12px; }
 }
 @media (max-width: 680px) {
   .first-project .template-grid { grid-template-columns: minmax(0, 1fr); }
@@ -135,8 +139,8 @@
   .creator-actions .button, .template-picker .button, .create-form .template-picker .preset-chip { min-height: 44px; }
   .creator-actions small { flex-basis: 100%; }
 }
-@media (max-width: 510px) {
+@media (max-width: 610px) {
   .template-picker .preset-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .preset-row .preset-chip:first-child { grid-column: 1 / -1; }
+  .first-project .template-grid .preset-flow { grid-column: 1 / -1; justify-content: space-between; }
   #template-preview { padding: 12px; }
 }

@@ -1,4 +1,6 @@
 """Run a full delivery on disposable Compose volumes, without using the user's model or workspace."""
+from base64 import b64encode
+from hashlib import sha256
 import io
 import os
 from contextlib import contextmanager
@@ -82,7 +84,18 @@ def verify_delivery(client, path, event):
     assert client.get(path + "/metrics").raise_for_status().json()["total_tokens"] == 5 * 36
     report = client.get(path + "/report").raise_for_status()
     assert "text/markdown" in report.headers["content-type"] and delivery["commit"] in report.text
-    data = client.get(f"{path}/deliveries/{event['seq']}/download").raise_for_status()
+    # Stable Python sort keeps the API's start-time and ID tie-break order.
+    expected = sorted(runs, key=lambda run: run["duration_ms"], reverse=True)
+    paged = []
+    for offset in range(0, len(runs), 3):
+        batch = client.get(path + "/runs", params={"sort": "duration", "limit": 3, "offset": offset})
+        paged.extend(batch.raise_for_status().json()["items"])
+    assert [run["id"] for run in paged] == [run["id"] for run in expected]
+    url = f"{path}/deliveries/{event['seq']}/download"
+    data = client.get(url).raise_for_status()
+    assert data.headers["x-delivery-commit"] == delivery["commit"]
+    assert data.headers["content-digest"] == f"sha-256=:{b64encode(sha256(data.content).digest()).decode()}:"
+    assert client.get(url).raise_for_status().content == data.content
     with ZipFile(io.BytesIO(data.content)) as archive:
         assert archive.testzip() is None
         assert b"double(n)" in archive.read("src/backend/calc.py")
