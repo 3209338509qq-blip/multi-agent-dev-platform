@@ -1,4 +1,4 @@
-"""Offline checks for the one-shot transfer and fulfillment browser launches."""
+"""Offline checks for one-shot browser launches from a fresh project."""
 import asyncio
 from contextlib import asynccontextmanager, contextmanager
 from functools import partial
@@ -27,7 +27,7 @@ def live(monkeypatch):
     return live_compose
 
 
-@pytest.fixture(params=["transfer", "fulfillment"])
+@pytest.fixture(params=["transfer", "fulfillment", "rental"])
 def scenario(request, live):
     return live.SCENARIOS[request.param]
 
@@ -302,16 +302,18 @@ def test_replay_requires_fresh_consistent_evidence(live, invalid):
     ("template", "多仓调拨"), ("template", None),
     ("requirement_sha256", "0" * 64), ("requirement_sha256", None),
 ])
-def test_fulfillment_replay_is_bound_to_the_production_template(live, field, invalid):
+@pytest.mark.parametrize("key,label,minimum", [("fulfillment", "订单履约", 12), ("rental", "设备租赁", 14)])
+def test_replay_is_bound_to_the_production_template(live, field, invalid, key, label, minimum):
     from delivery_stack import check_browser_origin
 
-    scenario = live.FULFILLMENT
-    template = json.loads((live.ROOT / "frontend/src/templates/fulfillment.json").read_text(encoding="utf-8"))
+    scenario = live.SCENARIOS[key]
+    template = json.loads((live.ROOT / f"frontend/src/templates/{key}.json").read_text(encoding="utf-8"))
     requirement = "\n".join(template["requirement"])
     assert scenario.name == template["name"]
     assert scenario.requirement == requirement
-    assert scenario.template == template["label"] == "订单履约"
-    evidence = browser_evidence(12)
+    assert scenario.template == template["label"] == label
+    assert scenario.minimum_tests == minimum
+    evidence = browser_evidence(minimum)
     evidence.update(template=template["label"], requirement_sha256=sha256(requirement.encode()).hexdigest())
     check_browser_origin(evidence, scenario)
     if invalid is None:
@@ -322,15 +324,19 @@ def test_fulfillment_replay_is_bound_to_the_production_template(live, field, inv
         check_browser_origin(evidence, scenario)
 
 
-@pytest.mark.parametrize("change", [
-    {"passed": 11, "total": 11}, {"skipped": 1, "total": 13}, {"sandbox": "docker"},
-])
-def test_fulfillment_requires_twelve_complete_compose_tests(live, change):
+@pytest.mark.parametrize("key,minimum", [("fulfillment", 12), ("rental", 14)])
+@pytest.mark.parametrize("problem", ["missing", "skipped", "sandbox"])
+def test_complete_compose_tests_required(live, key, minimum, problem):
     from delivery_stack import check_browser_origin
     from live_delivery import check_single_delivery
 
-    scenario = live.FULFILLMENT
-    evidence = browser_evidence(12)
+    change = {
+        "missing": {"passed": minimum - 1, "total": minimum - 1},
+        "skipped": {"skipped": 1, "total": minimum + 1},
+        "sandbox": {"sandbox": "docker"},
+    }[problem]
+    scenario = live.SCENARIOS[key]
+    evidence = browser_evidence(minimum)
     evidence.update(template=scenario.template, requirement_sha256=sha256(scenario.requirement.encode()).hexdigest())
     evidence["delivery"]["tests"].update(change)
     if "sandbox" not in change:

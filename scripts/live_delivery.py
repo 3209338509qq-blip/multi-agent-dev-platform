@@ -1,5 +1,6 @@
 """Run one isolated, billable development cycle with the production API and Docker."""
 import asyncio
+from base64 import b64encode
 from dataclasses import dataclass
 from hashlib import sha256
 import io
@@ -67,14 +68,15 @@ class Scenario:
     template: str = ""
 
 
-def fulfillment_scenario():
+def template_scenario(name, minimum_tests):
     # The production template is the only source for the acceptance contract.
-    template = json.loads((ROOT / "frontend/src/templates/fulfillment.json").read_text(encoding="utf-8"))
-    return Scenario(template["name"], "\n".join(template["requirement"]), 12,
+    template = json.loads((ROOT / f"frontend/src/templates/{name}.json").read_text(encoding="utf-8"))
+    return Scenario(template["name"], "\n".join(template["requirement"]), minimum_tests,
                     single_run=True, browser=True, template=template["label"])
 
 
-FULFILLMENT = fulfillment_scenario()
+FULFILLMENT = template_scenario("fulfillment", 12)
+RENTAL = template_scenario("rental", 14)
 
 
 DISCOUNT = Scenario("折扣计算器", GOAL, 4)
@@ -255,6 +257,22 @@ def check_single_delivery(summary, scenario):
         raise RuntimeError("Expected a fresh review and consistent, passing business tests")
 
 
+async def download_delivery(client, path, seq, head):
+    """Require both responses to describe the same verified snapshot."""
+    archive_url = f"{path}/deliveries/{seq}/download"
+    data = None
+    for _ in range(2):
+        response = (await client.get(archive_url)).raise_for_status()
+        if data is not None and data != response.content:
+            raise RuntimeError("Repeated download of the same commit returned different bytes")
+        data = response.content
+        checksum = sha256(data)
+        if (response.headers.get("x-delivery-commit") != head
+                or response.headers.get("content-digest") != f"sha-256=:{b64encode(checksum.digest()).decode()}:"):
+            raise RuntimeError("ZIP response does not match the recorded commit and checksum")
+    return data, checksum.hexdigest()
+
+
 async def verify(client, root, path, seq, payload, head, *, sandbox, scenario=DISCOUNT):
     runs = (await client.get(path + "/runs")).raise_for_status().json()["items"]
     successful = {r["agent_role"]: r for r in runs if r["status"] == "success"}
@@ -272,7 +290,7 @@ async def verify(client, root, path, seq, payload, head, *, sandbox, scenario=DI
         raise RuntimeError(f"Delivery did not meet acceptance criteria: {tests}")
     if head != summary["commit"]:
         raise RuntimeError("Delivery hash does not match Git HEAD")
-    data = (await client.get(f"{path}/deliveries/{seq}/download")).raise_for_status().content
+    data, digest = await download_delivery(client, path, seq, head)
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         nested_roles = ("src/frontend/backend/", "src/frontend/src/backend/",
                         "src/backend/frontend/", "src/backend/src/frontend/")
@@ -295,7 +313,7 @@ async def verify(client, root, path, seq, payload, head, *, sandbox, scenario=DI
     (root / "report.md").write_text(report, encoding="utf-8")
     (root / "delivery.zip").write_bytes(data)
     evidence = {"project_id": path.rsplit("/", 1)[-1], "delivery": summary,
-                "delivery_sha256": sha256(data).hexdigest(),
+                "delivery_sha256": digest, "repeat_download_verified": True,
                 "runs": [{key: r[key] for key in ("agent_role", "model", "duration_ms", "status")} for r in runs],
                 "budget_used": payload["run_tokens"], "estimated": payload.get("estimated_tokens", 0)}
     previous = payload.get("previous_failure")

@@ -32,12 +32,27 @@ test-model: ## 用当前终端显式提供的临时配置测试真实模型
 test-live: ## 真实模型 + 本机 Docker 全流程验收（会调用模型）
 	cd backend && uv run --frozen python ../scripts/live_delivery.py
 
+.PHONY: test-rental-live verify-rental rental-example test-rental-example
+rental-example: ## 打包可独立试用的设备租赁示例（不调用模型）
+	cd backend && uv run --frozen python ../scripts/delivery_example.py rental
+
+test-rental-example: ## 在一次性 Compose 环境中验收设备租赁 ZIP 和排期交互
+	cd backend && COMPOSE="$(COMPOSE)" uv run --frozen python -u ../scripts/delivery_example.py rental --test
+
+test-rental-live: ## 浏览器从零启动设备租赁项目并核对排期和押金（真实模型，单轮）
+	cd backend && COMPOSE="$(COMPOSE)" uv run --frozen python -u ../scripts/live_compose.py --scenario rental
+
+verify-rental: ## 重新部署设备租赁交付包并验收（指定 RUN_DIR，不调用模型）
+	@test -n "$$RUN_DIR" || { echo '请指定 RUN_DIR=dist/live/compose-rental-...'; exit 2; }
+	@case "$$RUN_DIR" in /*) ;; *) RUN_DIR="$$PWD/$$RUN_DIR" ;; esac; \
+	cd backend && COMPOSE="$(COMPOSE)" uv run --frozen python -u ../scripts/verify_rental.py "$$RUN_DIR"
+
 .PHONY: test-fulfillment-live verify-fulfillment fulfillment-example test-fulfillment-example
 fulfillment-example: ## 打包可独立试用的改进版订单示例（不调用模型）
-	cd backend && uv run --frozen python ../scripts/fulfillment_example.py
+	cd backend && uv run --frozen python ../scripts/delivery_example.py fulfillment
 
 test-fulfillment-example: ## 全新构建并验收改进版订单示例 ZIP（临时卷，不调用模型）
-	cd backend && COMPOSE="$(COMPOSE)" uv run --frozen python -u ../scripts/fulfillment_example.py --test
+	cd backend && COMPOSE="$(COMPOSE)" uv run --frozen python -u ../scripts/delivery_example.py fulfillment --test
 
 test-fulfillment-live: ## 用真实模型从浏览器模板一次启动订单履约应用并独立验收
 	cd backend && COMPOSE="$(COMPOSE)" uv run --frozen python -u ../scripts/live_compose.py --scenario fulfillment

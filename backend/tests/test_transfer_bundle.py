@@ -32,8 +32,12 @@ def delivery(files):
     return original.getvalue()
 
 
-@pytest.mark.parametrize("scenario,port", [("transfer", 18083), ("fulfillment", 18085)])
-def test_bundle_is_reproducible_and_has_no_host_bind_mounts(tmp_path, shared, scenario, port):
+@pytest.mark.parametrize("scenario,port,health", [
+    ("transfer", 18083, "/api/stock"),
+    ("fulfillment", 18085, "/api/stock"),
+    ("rental", 18087, "/api/desk"),
+])
+def test_bundle_is_reproducible_and_has_no_host_bind_mounts(tmp_path, shared, scenario, port, health):
     data = delivery(shared.SOURCES)
     (tmp_path / "delivery.zip").write_bytes(data)
     (tmp_path / "evidence.json").write_text("local model settings")
@@ -56,6 +60,11 @@ def test_bundle_is_reproducible_and_has_no_host_bind_mounts(tmp_path, shared, sc
         assert f"127.0.0.1:{port}" in manual and f"{scenario.upper()}_PORT={port + 1}" in manual
         if scenario == "fulfillment":
             assert all(label in manual for label in ("拾单 · 订单履约", "部分退货", "超过可退数量", "全部退货"))
+        if scenario == "rental":
+            assert all(label in manual for label in (
+                "镜场 · 设备租赁", "金额单位为分", "A,B", "2028-02-28", "2028-03-02", "档期冲突",
+                "设备未归还", "部分归还", "已结清", "累计已退 6750", "本机功能演示", "设备、租单和归还记录",
+            ))
         assert package.read(root + "nginx.conf") == (shared.ROOT / "docker/delivery.nginx.conf").read_bytes()
         spec = yaml.safe_load(package.read(root + "compose.yaml"))
         assert spec["name"] == f"madp-{scenario}-{sha256(data).hexdigest()[:12]}"
@@ -66,13 +75,11 @@ def test_bundle_is_reproducible_and_has_no_host_bind_mounts(tmp_path, shared, sc
         assert api["networks"] == ["private"] and "ports" not in api
         assert api["environment"]["DB_PATH"] == "/state/app.db"
         assert api["command"][-2:] == ["--workers", "2"]
-        expected = {"transfer": "127.0.0.1:${TRANSFER_PORT:-18083}:8080",
-                    "fulfillment": "127.0.0.1:${FULFILLMENT_PORT:-18085}:8080"}
-        assert web["ports"] == [expected[scenario]]
+        assert web["ports"] == [f"127.0.0.1:${{{scenario.upper()}_PORT:-{port}}}:8080"]
         for service in (api, web):
             assert service["read_only"] and service["user"] == "10001:10001"
             assert service["cap_drop"] == ["ALL"] and "no-new-privileges:true" in service["security_opt"]
-            assert "/api/stock" in service["healthcheck"]["test"][-1]
+            assert f"127.0.0.1:8080{health}" in service["healthcheck"]["test"][-1]
             dockerfile = package.read(root + service["build"]["dockerfile"])
             assert b"USER 10001:10001" in dockerfile and b"requirements.txt" not in dockerfile
         api_base = (shared.ROOT / "docker/test.Dockerfile").read_bytes().rstrip()
@@ -89,13 +96,31 @@ def test_unexpected_sources_never_replace_existing_bundle(tmp_path, bundle, extr
     assert target.read_bytes() == b"previous version"
 
 
-def test_fulfillment_isolated_from_transfer_and_workspace(tmp_path, shared, bundle):
+def test_each_scenario_has_its_own_package_and_volume_namespace(tmp_path, shared, bundle):
     data = delivery(shared.SOURCES)
     legacy = bundle.write_bundle(tmp_path, data)
     assert legacy == shared.write_bundle(tmp_path, data, "transfer")
-    digest = shared.write_bundle(tmp_path, data, "fulfillment")
-    assert legacy == sha256((tmp_path / "transfer-compose.zip").read_bytes()).hexdigest() != digest
-    assert sha256((tmp_path / "fulfillment-compose.zip").read_bytes()).hexdigest() == digest
+    order = shared.write_bundle(tmp_path, data, "fulfillment")
+    rental = shared.write_bundle(tmp_path, data, "rental", example=True)
+    assert len({legacy, order, rental}) == 3
+    namespaces = set()
+    for scenario, digest in (("transfer", legacy), ("fulfillment", order), ("rental", rental)):
+        path = tmp_path / f"{scenario}-compose.zip"
+        assert sha256(path.read_bytes()).hexdigest() == digest
+        with ZipFile(path) as package:
+            root = f"{scenario}-compose/"
+            spec = yaml.safe_load(package.read(root + "compose.yaml"))
+            namespaces.add(spec["name"])
+            manual = package.read(root + "README.md").decode()
+            assert ("改进版示例" in manual) == (scenario == "rental")
+            assert ("原始交付" in manual) == (scenario != "rental")
+    assert len(namespaces) == 3
+    # A packaged demo is not a source delivery, even if it contains the four
+    # expected filenames inside its own directory.
+    wrong = (tmp_path / "fulfillment-compose.zip").read_bytes()
+    with pytest.raises(ValueError, match="four rental source"):
+        shared.write_bundle(tmp_path, wrong, "rental")
+    assert sha256((tmp_path / "rental-compose.zip").read_bytes()).hexdigest() == rental
 
 
 @pytest.mark.parametrize("scenario", ["../fulfillment", "booking", "FULFILLMENT", "", None, []])
