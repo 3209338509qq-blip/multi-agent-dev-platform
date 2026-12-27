@@ -16,6 +16,17 @@ WORKSPACE_GUIDE = """
 """
 
 
+def generation_guide(ctx: AgentContext) -> str:
+    # Never append a failed completion or an upstream error to a new prompt.
+    if not ctx.retry_count:
+        return WORKSPACE_GUIDE
+    return WORKSPACE_GUIDE + """
+上次生成未完成。本次请优先提供可直接解析的完整 JSON 对象，保持同一需求和全部验收标准。
+先输出 files 数组，按 JSON 规则转义代码中的换行、反斜杠和引号，检查每个字符串、数组和对象的结尾。
+省略可选的说明、总结和重复示例，不截断源码，不减少功能与测试。
+"""
+
+
 class SourceConflict(ValueError):
     def __init__(self, path: Path, *, reason="文件已变化或未包含在模型上下文中", rollback=""):
         super().__init__(f"已停止写入 {path.as_posix()}。{reason}。{rollback}请检查后重新运行。")

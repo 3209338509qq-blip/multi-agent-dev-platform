@@ -1,4 +1,4 @@
-"""Orchestrator 集成测试：真实 DB + ScriptedAgent，验证完整调度闭环。"""
+"""Orchestrator 集成测试：真实 DB + 离线 Agent，验证完整调度闭环。"""
 import asyncio
 import pytest
 from pathlib import Path
@@ -158,6 +158,56 @@ async def test_retry_then_success(setup_db):
         task = await db.get(Task, "t-1")
         assert task.status == TaskStatus.SUCCESS
         assert task.retry_count >= 1
+
+
+@pytest.mark.parametrize(("role", "entry", "limit"), [
+    ("backend", "app.py", 24000), ("frontend", "index.html", 6000),
+])
+async def test_generation_retries_keep_requirements_without_replaying_failed_output(setup_db, role, entry, limit):
+    from unittest.mock import AsyncMock
+    from app.agents.backend import BackendAgent
+    from app.agents.frontend import FrontendAgent
+    from app.agents.generated_files import WORKSPACE_GUIDE
+    from app.llm import LLMProvider, SchemaValidationError
+
+    ctx = setup_db
+    project_id = await _create_project_with_tasks(ctx["tmp_path"], [
+        {"id": "generate", "role": role, "title": "生成代码", "max_retries": 2,
+         "input_data": {"api_design": [{"path": "/api/returns"}]}},
+    ], ctx["ws_root"])
+    provider = AsyncMock(spec=LLMProvider)
+    provider.generate_json.side_effect = [
+        SchemaValidationError("private provider diagnostic"),
+        {"files": [{"path": "stale.txt", "content": "discarded source"}, {"path": "../invalid", "content": ""}]},
+        {"files": [{"path": entry, "content": "valid source"}]},
+    ]
+    agent = (BackendAgent if role == "backend" else FrontendAgent)(provider)
+    agent.run = AsyncMock(wraps=agent.run)
+    registry = AgentRegistry()
+    registry.register(agent)
+    orch = Orchestrator(project_id, registry, ctx["event_bus"], ctx["memory"], ctx["settings"])
+    assert await orch.run() == ProjectStatus.COMPLETED
+
+    assert [call.args[0].retry_count for call in agent.run.await_args_list] == [0, 1, 2]
+    requests = provider.generate_json.await_args_list
+    assert [call.kwargs["max_tokens"] for call in requests] == [limit] * 3
+    first, retry, last = [call.args[0] for call in requests]
+    assert first[0].content.endswith(WORKSPACE_GUIDE)
+    assert "上次生成未完成" not in first[0].content
+    assert retry[0].content.startswith(first[0].content)
+    guidance = retry[0].content[len(first[0].content):]
+    assert all(term in guidance for term in ("上次生成未完成", "完整 JSON", "files", "不减少功能与测试"))
+    assert retry[1:] == first[1:] and last == retry
+    assert "test requirement" in first[1].content and "/api/returns" in first[1].content
+    for message in last:
+        assert "private provider diagnostic" not in message.content
+        assert "discarded source" not in message.content
+    root = Path(ctx["ws_root"]) / "projects" / project_id / "src" / role
+    assert (root / entry).read_text() == "valid source"
+    assert not (root / "stale.txt").exists()
+    async with db_mod.async_session_factory() as db:
+        task = await db.get(Task, "generate")
+        assert task.status == TaskStatus.SUCCESS and task.retry_count == 2
 
 
 @pytest.mark.asyncio
