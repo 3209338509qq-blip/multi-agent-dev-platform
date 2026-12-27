@@ -17,9 +17,11 @@ from zipfile import ZipFile
 
 import httpx
 
-from live_compose import ROOT, export_entries
+from live_compose import MAX_CALLS, ROOT, export_entries
+from live_delivery import check_single_delivery
 
-HEALTH = {"inventory": "/api/items", "booking": "/api/sessions", "transfer": "/api/stock"}
+HEALTH = {"inventory": "/api/items", "booking": "/api/sessions",
+          "transfer": "/api/stock", "fulfillment": "/api/stock"}
 
 
 def together(count, request):
@@ -32,6 +34,45 @@ def together(count, request):
 
     with ThreadPoolExecutor(max_workers=count) as pool:
         return list(pool.map(start, range(count)))
+
+
+def check_browser_origin(evidence, scenario):
+    """Refuse to count a manual restart, seeded backend or fixture as a fresh delivery."""
+    origin = evidence.get("fresh_run")
+    if (origin != {"initial_files": 0, "initial_runs": 0, "starts": 1}
+            or any(type(v) is not int for v in origin.values())
+            or "previous_failure" in evidence or "starting_archive_sha256" in evidence
+            or evidence.get("launch") != "chromium" or evidence.get("compose") is not True
+            or evidence.get("workbench_verified") is not True):
+        raise SystemExit("Expected one Chromium launch from an empty Compose workspace")
+    used, estimated, reported = (evidence.get(name) for name in ("budget_used", "estimated", "reported_tokens"))
+    if (not all(type(n) is int and n >= 0 for n in (used, estimated, reported))
+            or used == 0 or used != estimated + reported):
+        raise SystemExit("Inconsistent model usage in delivery evidence")
+    calls = evidence.get("model_calls")
+    roles = {"pm", "architect", "frontend", "backend", "review"}
+    runs = evidence.get("runs")
+    if not isinstance(runs, list) or not all(isinstance(row, dict) and isinstance(row.get("agent_role"), str)
+                                             for row in runs):
+        raise SystemExit("Invalid run history")
+    successful = {row["agent_role"]: row.get("model") for row in runs if row.get("status") == "success"}
+    if (not isinstance(calls, list) or len(calls) > MAX_CALLS
+            or not all(type(code) is int and (code == 0 or 100 <= code < 600) for code in calls)
+            or sum(200 <= code < 300 for code in calls) < len(roles)
+            or not {"test", "git"} <= successful.keys()
+            or not all(isinstance(successful.get(role), str) and successful[role].strip() for role in roles)):
+        raise SystemExit("Missing successful model, test or Git stages")
+    delivery = evidence.get("delivery", {})
+    commit = delivery.get("commit") if isinstance(delivery, dict) else None
+    if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", commit):
+        raise SystemExit("Missing verified delivery commit")
+    check_single_delivery(delivery, scenario)
+    if scenario.template:
+        if (evidence.get("template") != scenario.template
+                or evidence.get("requirement_sha256") != sha256(scenario.requirement.encode()).hexdigest()):
+            raise SystemExit("Missing or changed template requirement")
+        if delivery["tests"].get("sandbox") != "local":
+            raise SystemExit("Expected the complete test suite inside the Compose backend")
 
 
 def read_delivery(root, scenario):
@@ -73,30 +114,38 @@ def deployment(root, scenario, data):
         command = [*shlex.split(os.getenv("COMPOSE", "docker compose")), "--env-file", str(empty),
                    "-p", f"madp-{scenario}-" + uuid4().hex[:12], "-f", "docker/delivery.compose.yml"]
 
-        def compose(*args):
-            return subprocess.run([*command, *args], cwd=ROOT, env=env, check=True, text=True, timeout=120,
-                                  stdout=subprocess.PIPE if args[0] in ("port", "ps") else None).stdout
+        with gateway(command, ROOT, env, index, health) as (client, recreate, _):
+            yield client, recreate
 
-        up = ("up", "-d", "--wait", "--wait-timeout", "60", "--no-build")
-        try:
-            compose(*up)
-            address = compose("port", "web", "8080").strip()
-            if not re.fullmatch(r"127\.0\.0\.1:[0-9]+", address):
-                raise RuntimeError("Expected loopback-only website")
-            with httpx.Client(base_url="http://" + address, trust_env=False, timeout=10) as client:
+
+@contextmanager
+def gateway(command, cwd, env, index, health, *, build=False):
+    """Start only an isolated test project and verify the bytes served through its gateway."""
+    def compose(*args):
+        return subprocess.run([*command, *args], cwd=cwd, env=env, check=True, text=True, timeout=300 if build else 120,
+                              stdout=subprocess.PIPE if args[0] in ("port", "ps") else None).stdout
+
+    up = ("up", "-d", "--wait", "--wait-timeout", "90")
+    images = ("--rmi", "local") if build else ()
+    try:
+        compose(*up, "--build" if build else "--no-build")
+        address = compose("port", "web", "8080").strip()
+        if not re.fullmatch(r"127\.0\.0\.1:[0-9]+", address):
+            raise RuntimeError("Expected loopback-only website")
+        with httpx.Client(base_url="http://" + address, trust_env=False, timeout=10) as client:
+            wait_ready(client, index, health)
+
+            def recreate():
+                previous = compose("ps", "-q", "api").strip()
+                compose(*up, "--no-build", "--force-recreate", "--no-deps", "api")
+                current = compose("ps", "-q", "api").strip()
+                if not previous or not current or previous == current:
+                    raise RuntimeError("Delivered API was not recreated")
                 wait_ready(client, index, health)
 
-                def recreate():
-                    previous = compose("ps", "-q", "api").strip()
-                    compose(*up, "--force-recreate", "--no-deps", "api")
-                    current = compose("ps", "-q", "api").strip()
-                    if not previous or not current or previous == current:
-                        raise RuntimeError("Delivered API was not recreated")
-                    wait_ready(client, index, health)
-
-                yield client, recreate
-        finally:
-            compose("down", "--volumes")
+            yield client, recreate, compose
+    finally:
+        compose("down", "--volumes", *images)
 
 
 def wait_ready(client, index, health):

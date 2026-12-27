@@ -1,0 +1,138 @@
+"""Build reproducible, loopback-only Compose demos from verified deliveries."""
+from dataclasses import dataclass
+from hashlib import sha256
+from io import BytesIO
+from pathlib import Path
+import stat
+from tempfile import NamedTemporaryFile
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
+
+import yaml
+
+from delivery_stack import HEALTH, ROOT
+
+SOURCES = frozenset({
+    "src/backend/app.py", "src/backend/requirements.txt",
+    "src/backend/tests/test_app.py", "src/frontend/index.html",
+})
+
+
+@dataclass(frozen=True)
+class Demo:
+    title: str
+    port: int
+    steps: tuple[str, ...]
+
+
+DEMOS = {
+    "transfer": Demo("衡仓 · 多仓调拨", 18083, (
+        "用入库单 RC1 将商品 BOOK 的 10 件库存录入仓库 A。",
+        "创建调拨单 TR1，从 A 调往 B，数量 6。此时 A 的预留量为 6，可用量为 4。再调 5 件应提示可用库存不足。",
+        "点击 TR1 的收货按钮，A 剩 4 件，B 有 6 件。换一个单号创建反向调拨，再撤销并核对两个仓库的可用量。",
+    )),
+    "fulfillment": Demo("拾单 · 订单履约", 18085, (
+        "用入库单 RC1 为商品 A 入库 10 件，再用 RC2 为商品 B 入库 4 件。",
+        "创建订单 OD1，填写 A 6 件，添加一行 B 3 件。提交后，A 可用 4 件，B 可用 1 件。"
+        "再用 OD2 订 A 1 件和 B 2 件，应提示“可用库存不足”，两种商品的预留量都不变。",
+        "对 OD1 点击发货。A 在库 4 件，B 在库 1 件。用退货单 RT1 退回 OD1 的 A 2 件，"
+        "A 在库变为 6 件，订单显示“部分退货”。重复提交 RT1 不会再次入库。",
+        "用 RT2 再退 A 5 件，应提示“超过可退数量”。改为退 A 4 件，再用 RT3 退 B 3 件。"
+        "OD1 显示“全部退货”，A 和 B 的可用量恢复为 10 件和 4 件。",
+    )),
+}
+
+
+def _runtime(digest: str, scenario: str, example: bool):
+    """Share isolation, health checks and worker count with the independent deployment."""
+    demo = DEMOS[scenario]
+    compose = yaml.safe_load((ROOT / "docker/delivery.compose.yml").read_text(encoding="utf-8"))
+    compose["name"] = f"madp-{scenario}-{digest[:12]}"
+    compose["volumes"] = {"stock": {}}
+    services = compose["services"]
+    api, web = services["api"], services["web"]
+    nginx = web["image"]
+    for name, service in services.items():
+        del service["image"], service["volumes"]
+        service.pop("pull_policy", None)
+        service["user"] = "10001:10001"
+        service["build"] = {"context": ".", "dockerfile": f"runtime/{name}.Dockerfile"}
+        probe = service["healthcheck"]["test"]
+        probe[-1] = probe[-1].replace("${HEALTH_PATH:?}", HEALTH[scenario])
+    api["volumes"] = ["stock:/state"]
+    variable = scenario.upper() + "_PORT"
+    web["ports"] = [f"127.0.0.1:${{{variable}:-{demo.port}}}:8080"]
+    config = yaml.safe_dump(compose, sort_keys=False, width=120)
+    if ":?}" in config:
+        raise ValueError("Unresolved Compose configuration")
+    # Never run model-generated install commands. Use the same dependency list as the sandbox.
+    backend = (ROOT / "docker/test.Dockerfile").read_text(encoding="utf-8").rstrip() + """
+RUN mkdir -p /state && chown 10001:10001 /state
+COPY --chown=10001:10001 src/backend/ /work/
+USER 10001:10001
+"""
+    frontend = f"""FROM {nginx}
+COPY --chown=10001:10001 nginx.conf /etc/nginx/nginx.conf
+COPY --chown=10001:10001 src/frontend/ /site/
+USER 10001:10001
+"""
+    steps = (*demo.steps, "用 `docker compose down` 停止服务。重新启动同一份交付时，Docker 卷会保留库存和单据。")
+    instructions = "\n".join(f"{i}. {text}" for i, text in enumerate(steps, 1))
+    origin = "仓库中的改进版示例源码 ZIP" if example else "原始交付 ZIP"
+    return {
+        "compose.yaml": config, "nginx.conf": (ROOT / "docker/delivery.nginx.conf").read_bytes(),
+        "runtime/api.Dockerfile": backend, "runtime/web.Dockerfile": frontend,
+        ".dockerignore": "*\n!nginx.conf\n!src/\nsrc/**\n!src/backend/\n!src/frontend/\n!src/backend/tests/\n"
+                         + "".join(f"!{name}\n" for name in sorted(SOURCES)),
+        "README.md": f"""# {demo.title}
+
+解压后在本目录运行 `docker compose up --build -d --wait`，打开 [本机工作台](http://127.0.0.1:{demo.port})。
+首次构建需要联网下载镜像和依赖。若端口已占用，可在启动命令前设置 `{variable}={demo.port + 1}`，并改用该端口访问。
+
+{instructions}
+
+本机功能演示，无需模型密钥。样例没有生产身份验证，请只使用测试数据，勿对外开放端口。
+应用文件取自{origin}，SHA-256 为 `{digest}`。构建使用平台测试环境的依赖列表。
+""",
+    }
+
+
+def write_bundle(root: Path, delivery: bytes, scenario: str, *, example: bool = False) -> str:
+    """Package verified bytes, never a mutable workspace, database or model configuration."""
+    from app.services.artifacts import MAX_FILE_BYTES, MAX_FILES, MAX_TOTAL_BYTES
+
+    if not isinstance(scenario, str) or scenario not in DEMOS:
+        raise ValueError("Unsupported Compose demo scenario")
+    if len(delivery) > 2 * MAX_TOTAL_BYTES:
+        raise ValueError("Oversized delivery ZIP")
+    files = _runtime(sha256(delivery).hexdigest(), scenario, example)
+    with ZipFile(BytesIO(delivery)) as source:
+        members = source.infolist()
+        if len(members) > MAX_FILES or sum(item.file_size for item in members) > MAX_TOTAL_BYTES:
+            raise ValueError("Delivery exceeds project export limits")
+        entries = [item for item in members if item.filename.startswith("src/")]
+        if len(entries) != len(SOURCES) or {item.filename for item in entries} != SOURCES:
+            raise ValueError(f"Expected the four {scenario} source files")
+        for item in entries:
+            if item.file_size > MAX_FILE_BYTES:
+                raise ValueError(f"Oversized {scenario} source")
+            if item.orig_filename != item.filename or stat.S_IFMT(item.external_attr >> 16) not in (0, stat.S_IFREG):
+                raise ValueError("Expected regular source files")
+            data = source.read(item)
+            if not data.strip():
+                raise ValueError("Empty source file")
+            files[item.filename] = data
+    folder = f"{scenario}-compose"
+    target = root / f"{folder}.zip"
+    with NamedTemporaryFile(dir=root, delete=False) as tmp:
+        staging = Path(tmp.name)
+    try:
+        with ZipFile(staging, "w") as output:
+            for name, data in sorted(files.items()):
+                entry = ZipInfo(f"{folder}/{name}")
+                entry.create_system, entry.external_attr = 3, 0o100644 << 16
+                output.writestr(entry, data, compress_type=ZIP_DEFLATED)
+        digest = sha256(staging.read_bytes()).hexdigest()
+        staging.replace(target)
+        return digest
+    finally:
+        staging.unlink(missing_ok=True)

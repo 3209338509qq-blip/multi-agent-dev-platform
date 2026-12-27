@@ -1,7 +1,9 @@
-"""Offline checks for the single browser launch of a fresh transfer project."""
+"""Offline checks for the one-shot transfer and fulfillment browser launches."""
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from functools import partial
+from hashlib import sha256
+import json
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -11,6 +13,13 @@ import httpx
 import pytest
 
 
+RELAY = {"llm_model": "example-model", "llm_base_url": "http://127.0.0.1:9876/v1",
+         "llm_api_key": "temporary-test-key", "max_parallel_tasks": 1}
+CONFIG = {"compose_mode": True, "has_api_key": True, "llm_provider": "openai_compatible",
+          "llm_model": RELAY["llm_model"], "llm_base_url": RELAY["llm_base_url"],
+          "max_parallel_tasks": 1, "project_token_budget": 100000, "debug_max_rounds": 2, "sandbox_backend": "local"}
+
+
 @pytest.fixture
 def live(monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "scripts"))
@@ -18,32 +27,32 @@ def live(monkeypatch):
     return live_compose
 
 
-async def test_transfer_refuses_existing_compose_projects_before_model_setup(live, monkeypatch, tmp_path):
+@pytest.fixture(params=["transfer", "fulfillment"])
+def scenario(request, live):
+    return live.SCENARIOS[request.param]
+
+
+async def test_browser_refuses_existing_compose_projects_before_model_setup(live, scenario, monkeypatch, tmp_path):
     def respond(request):
         assert request.method == "GET" and request.url.path == "/api/projects"
         return httpx.Response(200, json=[{"id": "old"}])
 
-    transport = httpx.MockTransport(respond)
-    monkeypatch.setattr(live, "httpx", SimpleNamespace(
-        Client=partial(httpx.Client, transport=transport),
-        AsyncClient=partial(httpx.AsyncClient, transport=transport),
-    ))
-    monkeypatch.setattr(live, "wait_ready", lambda _: None)
+    mock_stack_http(live, monkeypatch, respond)
     monkeypatch.setattr(live, "relay", lambda *args: pytest.fail("started the model relay"))
     stack = (lambda *args: "127.0.0.1:8000", [], {})
     with pytest.raises(RuntimeError, match="empty Compose database"):
-        await live.develop(tmp_path, stack, None, live.TRANSFER)
+        await live.develop(tmp_path, stack, None, scenario)
 
 
-async def test_transfer_rejects_api_fallback_and_continuation_before_creation(live):
+async def test_browser_rejects_api_fallback_and_continuation_before_creation(live, scenario):
     client, browser = AsyncMock(), AsyncMock()
     client.post.side_effect = AssertionError("attempted an API write")
     for invalid in (None, False):
         with pytest.raises(ValueError, match="browser"):
-            await live.run_project(client, live.TRANSFER, browser=invalid)
+            await live.run_project(client, scenario, browser=invalid)
     for options in ({"prepare_workspace": lambda _: pytest.fail("seeded")}, {"repair_seconds": 1}):
         with pytest.raises(ValueError, match="fresh"):
-            await live.run_project(client, live.TRANSFER, browser=browser, **options)
+            await live.run_project(client, scenario, browser=browser, **options)
     browser.assert_not_awaited()
     assert not client.mock_calls
 
@@ -52,8 +61,7 @@ async def test_transfer_rejects_api_fallback_and_continuation_before_creation(li
     {"name": "other"}, {"requirement": "edited"}, {"status": "coding"},
     {"config": {"skill_ids": ["unexpected"]}},
 ])
-async def test_transfer_validates_browser_creation_before_launch(live, change):
-    scenario = live.TRANSFER
+async def test_browser_validates_project_creation_before_launch(live, scenario, change):
     spec = {"name": scenario.name, "requirement": scenario.requirement}
     browser = AsyncMock(return_value={**spec, "id": "a" * 32, "status": "planning", **change})
     client = AsyncMock()
@@ -63,10 +71,9 @@ async def test_transfer_validates_browser_creation_before_launch(live, change):
     assert not client.mock_calls
 
 
-@pytest.mark.parametrize("problem", [None, "files", "runs", "hidden_runs", "browser_error", "failed",
-                                     "restart", "late_restart"])
-async def test_transfer_uses_browser_once_and_checks_history_between_actions(live, monkeypatch, problem):
-    scenario = live.TRANSFER
+@pytest.mark.parametrize("problem", [None, "files", "runs", "hidden_runs", "missing_total", "bool_total",
+                                     "float_total", "browser_error", "failed", "restart", "late_restart"])
+async def test_single_launch_checks_history_between_browser_actions(live, scenario, monkeypatch, problem):
     project_id = "b" * 32
     path = "/api/projects/" + project_id
     steps = []
@@ -82,14 +89,17 @@ async def test_transfer_uses_browser_once_and_checks_history_between_actions(liv
         return {"status": "started"}
 
     def respond(request):
-        assert request.method == "GET", "Only the browser may create or launch a transfer"
+        assert request.method == "GET", "Only the browser may create or launch a project"
         endpoint = request.url.path.removeprefix(path)
         steps.append(endpoint)
         if endpoint == "/artifacts":
             return httpx.Response(200, json={"files": ["old"] if problem == "files" else []})
         if endpoint == "/runs":
-            return httpx.Response(200, json={"items": [{}] if problem == "runs" else [],
-                                             "total": int(problem in ("runs", "hidden_runs"))})
+            counts = {"runs": 1, "hidden_runs": 1, "bool_total": False, "float_total": 0.0}
+            data = {"items": [{}] if problem == "runs" else []}
+            if problem != "missing_total":
+                data["total"] = counts.get(problem, 0)
+            return httpx.Response(200, json=data)
         if endpoint == "/events":
             # A second start on the next page must not evade the single-run check.
             cursor = int(request.url.params["after_seq"])
@@ -117,8 +127,8 @@ async def test_transfer_uses_browser_once_and_checks_history_between_actions(liv
             _, actual, seq, payload = await run
             assert (actual, seq, payload["run_tokens"]) == (path, 4, 42)
             assert payload["fresh_run"] == {"initial_files": 0, "initial_runs": 0, "starts": 1}
-    if problem in ("files", "runs", "hidden_runs"):
-        assert "run" not in steps
+    if problem in ("files", "runs", "hidden_runs", "missing_total", "bool_total", "float_total"):
+        assert steps == ["create", "/artifacts", "/runs"]
         return
     expected = ["create", "/artifacts", "/runs", "run"]
     if problem != "browser_error":
@@ -133,8 +143,9 @@ async def test_transfer_uses_browser_once_and_checks_history_between_actions(liv
     (["--repair-seconds", "10"], "single run"),
     ([], "single run"),
 ])
-async def test_transfer_cli_refuses_continuation_before_credentials(live, monkeypatch, capsys, arguments, error):
-    monkeypatch.setattr(sys, "argv", ["live_compose", "--scenario", "transfer", *arguments])
+@pytest.mark.parametrize("name", ["transfer", "fulfillment"])
+async def test_cli_refuses_continuation_before_credentials(live, name, monkeypatch, capsys, arguments, error):
+    monkeypatch.setattr(sys, "argv", ["live_compose", "--scenario", name, *arguments])
     monkeypatch.setenv("MADP_SMOKE_REPAIR_SECONDS", "0" if arguments else "10")
     monkeypatch.setattr(live, "credentials", lambda: pytest.fail("requested model credentials"))
     with pytest.raises(SystemExit) as exc:
@@ -142,9 +153,56 @@ async def test_transfer_cli_refuses_continuation_before_credentials(live, monkey
     assert exc.value.code == 2 and error in capsys.readouterr().err
 
 
-async def test_git_head_failure_preserves_diagnostics_after_model_relay_closes(live, monkeypatch, tmp_path):
-    transport = httpx.MockTransport(lambda req: httpx.Response(
-        200, json=[] if req.method == "GET" else {"compose_mode": True, "has_api_key": True}))
+async def test_cli_keeps_credentials_in_relay_and_replays_after_teardown(live, monkeypatch, tmp_path):
+    from app.agents.test_agent import TestAgent
+
+    key = "offline-example"
+    env = {"MADP_SMOKE_BASE_URL": "https://model.invalid/v1", "MADP_SMOKE_MODEL": "example",
+           "MADP_SMOKE_API_KEY": key, "ANOTHER_KEY": f" {key} ", "OTHER": "keep"}
+    stages = []
+    run_dir = None
+
+    async def preflight(self):
+        assert "MADP_SMOKE_API_KEY" not in env and "ANOTHER_KEY" not in env
+        assert env["OTHER"] == "keep"
+        stages.append("preflight")
+
+    def command(args, **kwargs):
+        assert kwargs["check"] and key not in str((args, kwargs, env))
+        if args[0] == "node":
+            stages.append("browser")
+        else:
+            assert args == [sys.executable, "scripts/verify_fulfillment.py", str(run_dir)]
+            stages.append("replay")
+
+    @contextmanager
+    def stack(settings):
+        assert key not in settings
+        yield (lambda *args: stages.append("up"), [], {})
+        stages.append("down")
+
+    async def develop(root, stack, upstream, scenario, repair_seconds, starting_sha):
+        nonlocal run_dir
+        assert upstream == ("https://model.invalid/v1/chat/completions", "example", key)
+        assert root.parent == tmp_path / "dist/live" and root.name.startswith("compose-fulfillment-")
+        assert root.is_dir() and not list(root.iterdir())
+        assert scenario == live.FULFILLMENT and repair_seconds == 0 and starting_sha is None
+        run_dir = root
+        stages.append("develop")
+
+    monkeypatch.setattr(sys, "argv", ["live_compose", "--scenario", "fulfillment"])
+    monkeypatch.setattr(live, "os", SimpleNamespace(environ=env, getenv=env.get))
+    monkeypatch.setattr(live, "ROOT", tmp_path)
+    monkeypatch.setattr(TestAgent, "preflight", preflight)
+    monkeypatch.setattr(live, "subprocess", SimpleNamespace(run=command))
+    monkeypatch.setattr(live, "isolated_stack", stack)
+    monkeypatch.setattr(live, "develop", develop)
+    await live.main()
+    assert stages == ["preflight", "browser", "up", "develop", "down", "replay"]
+
+
+def mock_stack_http(live, monkeypatch, respond):
+    transport = httpx.MockTransport(respond)
     monkeypatch.setattr(live, "httpx", SimpleNamespace(
         Client=partial(httpx.Client, transport=transport),
         AsyncClient=partial(httpx.AsyncClient, transport=transport),
@@ -153,7 +211,40 @@ async def test_git_head_failure_preserves_diagnostics_after_model_relay_closes(l
 
     @asynccontextmanager
     async def relay(*_):
-        yield {}
+        yield RELAY.copy()
+
+    monkeypatch.setattr(live, "relay", relay)
+
+
+@pytest.mark.parametrize("field,value", [
+    ("compose_mode", False), ("compose_mode", "false"), ("has_api_key", False), ("has_api_key", 1),
+    ("llm_model", "old-model"), ("llm_model", None), ("llm_base_url", "http://127.0.0.1:1111/v1"),
+    ("llm_base_url", None),
+])
+async def test_fulfillment_checks_relay_config_before_browser_launch(live, monkeypatch, tmp_path, field, value):
+    def respond(request):
+        if request.url.path == "/api/projects":
+            assert request.method == "GET"
+            return httpx.Response(200, json=[])
+        assert request.method == "PUT" and request.url.path == "/api/system/config"
+        assert json.loads(request.content) == RELAY
+        config = {**CONFIG, field: value}
+        if value is None:
+            del config[field]
+        return httpx.Response(200, json=config)
+
+    mock_stack_http(live, monkeypatch, respond)
+    run = AsyncMock(side_effect=AssertionError("launched before validating the relay"))
+    monkeypatch.setattr(live, "run_project", run)
+    with pytest.raises(RuntimeError, match="Compose"):
+        await live.develop(tmp_path, (lambda *_: "127.0.0.1:8000", [], {}), None, live.FULFILLMENT)
+    run.assert_not_awaited()
+    assert not (tmp_path / "evidence.json").exists()
+
+
+async def test_git_head_failure_preserves_diagnostics_after_model_relay_closes(live, monkeypatch, tmp_path):
+    mock_stack_http(live, monkeypatch, lambda req: httpx.Response(
+        200, json=[] if req.method == "GET" else CONFIG))
 
     def compose(command, *args, **kwargs):
         if command == "port":
@@ -162,13 +253,24 @@ async def test_git_head_failure_preserves_diagnostics_after_model_relay_closes(l
         raise RuntimeError("Could not get Git HEAD")
 
     save = AsyncMock()
-    monkeypatch.setattr(live, "relay", relay)
     monkeypatch.setattr(live, "run_project", AsyncMock(return_value=({"workspace_path": "/tmp/project"}, "", 1, {})))
     monkeypatch.setattr(live, "save_diagnostics", save)
     with pytest.raises(RuntimeError, match="Git HEAD"):
         await live.develop(tmp_path, (compose, [], {}), None, live.TRANSFER)
     save.assert_awaited_once()
     assert save.await_args.args[1:] == (tmp_path, [])
+
+
+def browser_evidence(passed):
+    tests = dict(passed=passed, failed=0, total=passed, skipped=0, report_valid=True, status="success",
+                 exit_code=0, smoke_only=False, reused=False, sandbox="local")
+    delivery = dict(commit="c" * 40, tests=tests, iteration=0, review_reused=False, verdict="APPROVE")
+    roles = ("pm", "architect", "backend", "frontend", "test", "review", "git")
+    runs = [dict(agent_role=role, status="success", model=None if role in ("test", "git") else RELAY["llm_model"])
+            for role in roles]
+    return dict(fresh_run=dict(initial_files=0, initial_runs=0, starts=1), compose=True, launch="chromium",
+                workbench_verified=True, budget_used=120, estimated=120, reported_tokens=0,
+                model_calls=[200] * 5, delivery=delivery, runs=runs)
 
 
 @pytest.mark.parametrize("invalid", [
@@ -185,17 +287,54 @@ async def test_git_head_failure_preserves_diagnostics_after_model_relay_closes(l
 def test_replay_requires_fresh_consistent_evidence(live, invalid):
     from verify_transfer import check_origin
 
-    tests = dict(passed=10, failed=0, total=10, skipped=0, report_valid=True, status="success",
-                 exit_code=0, smoke_only=False, reused=False)
-    delivery = dict(commit="c" * 40, tests=tests, iteration=0, review_reused=False, verdict="APPROVE")
-    evidence = dict(fresh_run=dict(initial_files=0, initial_runs=0, starts=1), compose=True, launch="chromium",
-                    workbench_verified=True, budget_used=120, estimated=120, reported_tokens=0,
-                    model_calls=[200] * 5, delivery=delivery, runs=[
-                        dict(agent_role=role, status="success", model="example" if role not in ("test", "git") else None)
-                        for role in ("pm", "architect", "backend", "frontend", "test", "review", "git")])
+    evidence = browser_evidence(10)
+    delivery = evidence["delivery"]
+    tests = delivery["tests"]
     check_origin(evidence)
     key = next(iter(invalid))
     target = tests if key in tests else delivery if key in delivery else evidence
     target.update(invalid)
     with pytest.raises((SystemExit, RuntimeError)):
         check_origin(evidence)
+
+
+@pytest.mark.parametrize("field,invalid", [
+    ("template", "多仓调拨"), ("template", None),
+    ("requirement_sha256", "0" * 64), ("requirement_sha256", None),
+])
+def test_fulfillment_replay_is_bound_to_the_production_template(live, field, invalid):
+    from delivery_stack import check_browser_origin
+
+    scenario = live.FULFILLMENT
+    template = json.loads((live.ROOT / "frontend/src/templates/fulfillment.json").read_text(encoding="utf-8"))
+    requirement = "\n".join(template["requirement"])
+    assert scenario.name == template["name"]
+    assert scenario.requirement == requirement
+    assert scenario.template == template["label"] == "订单履约"
+    evidence = browser_evidence(12)
+    evidence.update(template=template["label"], requirement_sha256=sha256(requirement.encode()).hexdigest())
+    check_browser_origin(evidence, scenario)
+    if invalid is None:
+        del evidence[field]
+    else:
+        evidence[field] = invalid
+    with pytest.raises(SystemExit, match="template"):
+        check_browser_origin(evidence, scenario)
+
+
+@pytest.mark.parametrize("change", [
+    {"passed": 11, "total": 11}, {"skipped": 1, "total": 13}, {"sandbox": "docker"},
+])
+def test_fulfillment_requires_twelve_complete_compose_tests(live, change):
+    from delivery_stack import check_browser_origin
+    from live_delivery import check_single_delivery
+
+    scenario = live.FULFILLMENT
+    evidence = browser_evidence(12)
+    evidence.update(template=scenario.template, requirement_sha256=sha256(scenario.requirement.encode()).hexdigest())
+    evidence["delivery"]["tests"].update(change)
+    if "sandbox" not in change:
+        with pytest.raises(RuntimeError, match="business tests"):
+            check_single_delivery(evidence["delivery"], scenario)
+    with pytest.raises((RuntimeError, SystemExit), match="business tests|Compose backend"):
+        check_browser_origin(evidence, scenario)

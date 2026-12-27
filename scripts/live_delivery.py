@@ -63,6 +63,18 @@ class Scenario:
     requirement: str
     minimum_tests: int
     single_run: bool = False
+    browser: bool = False
+    template: str = ""
+
+
+def fulfillment_scenario():
+    # The production template is the only source for the acceptance contract.
+    template = json.loads((ROOT / "frontend/src/templates/fulfillment.json").read_text(encoding="utf-8"))
+    return Scenario(template["name"], "\n".join(template["requirement"]), 12,
+                    single_run=True, browser=True, template=template["label"])
+
+
+FULFILLMENT = fulfillment_scenario()
 
 
 DISCOUNT = Scenario("折扣计算器", GOAL, 4)
@@ -103,14 +115,14 @@ POST /api/transfers 接收 {ref,source,target,sku,qty}，新建返回 201 调拨
 POST /api/transfers/{ref}/receive 收货，从来源仓的在库量与预留量都扣减该数量，目标仓在库量增加，状态改为 received。POST /api/transfers/{ref}/cancel 撤销，仅释放预留，状态改为 cancelled。均返回 200 和更新后的调拨单。重复相同操作 200 且不再变动，已结束后执行相反操作 409，未知单号 404。两种操作并发只允许一个终态。
 GET /api/transfers 直接返回全部调拨单数组，按创建先后倒序，状态变化不改变顺序。例：A 入库 10，调往 B 预留 6，A 在库 10 预留 6 可用 4，再调 5 应失败。收货后 A 在库 4 可用 4，B 在库 6 可用 6。
 前端仅 index.html，无外部资源，相对 URL，安全使用 textContent。精致的中文工作台，390px 手机无横向溢出。入库输入框 #receipt-ref #warehouse #receipt-sku #receipt-qty，按钮 #add。调拨输入框 #ref #source #target #sku #qty，按钮 #reserve。#stock 逐行展示仓库、SKU、在库、预留、可用量。#transfers 逐行显示单号和中文状态（待收货、已收货、已撤销），每个待收货单有 button[data-receive] 和 button[data-cancel]，属性值是单号，点击直接收货或撤销。首次加载及每次成功后刷新两张列表，#error 保持可见的中文错误到下次操作，库存不足时显示“可用库存不足”，不用弹窗。
-后端只需 app.py、requirements.txt（fastapi、pydantic>=2、uvicorn、httpx）、tests/test_app.py。用 TestClient 每个测试独立临时数据库编写至少 10 个简短独立 pytest 业务测试，覆盖非法输入、库存变化、重放、冲突、回滚、终态互斥、仓库及 SKU 隔离。""", 10, single_run=True)
+后端只需 app.py、requirements.txt（fastapi、pydantic>=2、uvicorn、httpx）、tests/test_app.py。用 TestClient 每个测试独立临时数据库编写至少 10 个简短独立 pytest 业务测试，覆盖非法输入、库存变化、重放、冲突、回滚、终态互斥、仓库及 SKU 隔离。""", 10, single_run=True, browser=True)
 
 
 async def run_project(client, scenario=DISCOUNT, *, repair_seconds=0, prepare_workspace=None, browser=None):
     if scenario.single_run and (repair_seconds or prepare_workspace):
         raise ValueError("Scenario requires a fresh run without manual repair")
-    if scenario == TRANSFER and not callable(browser):
-        raise ValueError("Transfer requires a browser launch")
+    if scenario.browser and not callable(browser):
+        raise ValueError("Scenario requires a browser launch")
     spec = {"name": scenario.name, "requirement": scenario.requirement}
     if browser is not None:
         project = await browser("create", spec)
@@ -125,7 +137,8 @@ async def run_project(client, scenario=DISCOUNT, *, repair_seconds=0, prepare_wo
     if scenario.single_run:
         files = (await client.get(path + "/artifacts")).raise_for_status().json()["files"]
         runs = (await client.get(path + "/runs")).raise_for_status().json()
-        if files != [] or runs["items"] != [] or runs.get("total", 0) != 0:
+        if (files != [] or runs.get("items") != []
+                or type(runs.get("total")) is not int or runs["total"] != 0):
             raise RuntimeError("Expected an empty workspace and no prior runs")
     if prepare_workspace:
         prepare_workspace(project)
@@ -233,6 +246,7 @@ def check_single_delivery(summary, scenario):
     counts = [tests.get(k) for k in ("passed", "failed", "skipped", "total")]
     if not (all(type(x) is int and x >= 0 for x in counts)
             and sum(counts[:3]) == counts[3] and counts[0] >= scenario.minimum_tests and counts[1] == 0
+            and (not scenario.template or counts[2] == 0)
             and tests.get("status") == "success" and type(tests.get("exit_code")) is int and tests["exit_code"] == 0
             and tests.get("report_valid") is True and tests.get("smoke_only") is False and tests.get("reused") is False
             and type(summary.get("iteration")) is int and summary["iteration"] == 0
@@ -265,7 +279,7 @@ async def verify(client, root, path, seq, payload, head, *, sandbox, scenario=DI
         if any(name.casefold().startswith(nested_roles) for name in archive.namelist()):
             raise RuntimeError("Delivery includes a second implementation inside the wrong role directory")
         required = ["src/backend/app.py", "src/frontend/index.html", "docs/review_report.md"]
-        if scenario == TRANSFER:
+        if scenario.browser:
             required.extend(["src/backend/requirements.txt", "src/backend/tests/test_app.py"])
         for file in required:
             if file not in archive.namelist() or not archive.read(file).strip():

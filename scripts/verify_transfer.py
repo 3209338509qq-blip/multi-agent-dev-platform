@@ -3,12 +3,10 @@ import argparse
 from collections import Counter
 import json
 from pathlib import Path
-import re
 import subprocess
 
-from delivery_stack import ROOT, deployment, read_delivery, together
-from live_compose import MAX_CALLS
-from live_delivery import TRANSFER, check_single_delivery
+from delivery_stack import ROOT, check_browser_origin, deployment, read_delivery, together
+from live_delivery import TRANSFER
 from transfer_bundle import write_bundle
 
 RECEIPTS, MOVES = "/api/receipts", "/api/transfers"
@@ -18,36 +16,7 @@ MOVE_FIELDS = ("ref", "source", "target", "sku", "qty", "status")
 
 
 def check_origin(evidence):
-    """Refuse to count a manual restart, seeded backend or fixture as a fresh delivery."""
-    origin = evidence.get("fresh_run")
-    if (origin != {"initial_files": 0, "initial_runs": 0, "starts": 1}
-            or any(type(v) is not int for v in origin.values())
-            or "previous_failure" in evidence or "starting_archive_sha256" in evidence
-            or evidence.get("launch") != "chromium" or evidence.get("compose") is not True
-            or evidence.get("workbench_verified") is not True):
-        raise SystemExit("Expected one Chromium launch from an empty Compose workspace")
-    used, estimated, reported = (evidence.get(name) for name in ("budget_used", "estimated", "reported_tokens"))
-    if (not all(type(n) is int and n >= 0 for n in (used, estimated, reported))
-            or used == 0 or used != estimated + reported):
-        raise SystemExit("Inconsistent model usage in delivery evidence")
-    calls = evidence.get("model_calls")
-    roles = {"pm", "architect", "frontend", "backend", "review"}
-    runs = evidence.get("runs")
-    if not isinstance(runs, list) or not all(isinstance(row, dict) and isinstance(row.get("agent_role"), str)
-                                             for row in runs):
-        raise SystemExit("Invalid run history")
-    successful = {row["agent_role"]: row.get("model") for row in runs if row.get("status") == "success"}
-    if (not isinstance(calls, list) or len(calls) > MAX_CALLS
-            or not all(type(code) is int and (code == 0 or 100 <= code < 600) for code in calls)
-            or sum(200 <= code < 300 for code in calls) < len(roles)
-            or not {"test", "git"} <= successful.keys()
-            or not all(isinstance(successful.get(role), str) and successful[role].strip() for role in roles)):
-        raise SystemExit("Missing successful model, test or Git stages")
-    delivery = evidence.get("delivery", {})
-    commit = delivery.get("commit") if isinstance(delivery, dict) else None
-    if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", commit):
-        raise SystemExit("Missing verified delivery commit")
-    check_single_delivery(delivery, TRANSFER)
+    check_browser_origin(evidence, TRANSFER)
 
 
 def matches(row, expected):
