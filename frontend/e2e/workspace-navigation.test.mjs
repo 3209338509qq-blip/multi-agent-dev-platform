@@ -165,9 +165,13 @@ test("project navigation, diagnostics and draft protection", { timeout: 45000 },
     assert.deepEqual(writes, ["/api/system/test-llm"]);
     assert.equal(page.url(), url + "/files");
   });
-  await t.test("incomplete model JSON offers a safe recovery path without another request", async s => {
+  for (const error of [
+    "模型返回的 JSON 未闭合（第 1 行，第 4156 列）。",
+    "模型返回的 JSON 包含无效字符、无效数值或过深的嵌套。",
+    "JSON missing required fields: ['requirements']",
+  ]) await t.test("invalid model output offers recovery without another write: " + error, async s => {
     const { page } = await open(s, { status: "failed", tasks: [
-      { ...task, agent_role: "architect", status: "failed", error: "模型返回的 JSON 未闭合（第 1 行，第 4156 列）。" },
+      { ...task, agent_role: "architect", status: "failed", error },
     ] });
     await page.setViewportSize({ width: 320, height: 568 });
     const writes = [];

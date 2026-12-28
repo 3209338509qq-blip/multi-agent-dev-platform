@@ -8,6 +8,7 @@ from __future__ import annotations
 import abc
 from dataclasses import dataclass, field
 from enum import Enum
+import json
 from typing import Any
 
 
@@ -66,6 +67,12 @@ def require_json_fields(result: Any, schema: dict[str, Any]) -> dict[str, Any]:
     missing = [name for name in schema.get("required", []) if name not in result]
     if missing:
         raise SchemaValidationError(f"JSON missing required fields: {missing}", fields=tuple(missing))
+    # A permissive JSON decoder accepts lone surrogates and non-finite numbers.
+    # Reject them before an agent reports success or publishes a partial result.
+    try:
+        json.dumps(result, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    except (ValueError, RecursionError, TypeError):
+        raise SchemaValidationError("模型返回的 JSON 包含无效字符、无效数值或过深的嵌套。") from None
     return result
 
 
