@@ -89,7 +89,34 @@
   border-radius: 2px;
 }
 .source-hit .hit-after { overflow: hidden; text-overflow: ellipsis; }
+.artifact-browser .artifact-source .source-jump {
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px;
+  border-radius: var(--radius-sm);
+  background: var(--glass-recessed);
+  font: 12px/1.5 var(--font-body);
+  color: var(--fg-secondary);
+}
+.artifact-source .source-jump input {
+  flex: 1 1 72px;
+  color: var(--fg);
+  background: var(--glass-surface-strong);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  font-variant-numeric: tabular-nums;
+}
+.artifact-source .source-jump input[aria-invalid="true"] { border-color: var(--crit); }
+.artifact-source .source-jump [role="alert"] { color: var(--crit); }
+.artifact-source .source-jump span { flex-basis: 100%; }
+.artifact-source .source-jump button { padding-inline: 9px; }
+.artifact-source :is(.source-jump, .source-find) :focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
 @media (max-width: 680px) {
   .artifact-source .source-results { width: 100%; }
-  .artifact-source .source-find .button, .source-hit { min-height: 40px; }
+  .artifact-source :is(.source-find, .source-jump) .button, .source-hit { min-height: 40px; }
+  .artifact-browser .artifact-source .source-jump input { max-width: none; flex-basis: 100%; }
+  .artifact-source .source-jump button { flex: 1 1 44px; }
 }

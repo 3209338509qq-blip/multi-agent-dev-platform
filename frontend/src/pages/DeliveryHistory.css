@@ -32,6 +32,8 @@
 }
 .delivery-summary { color: var(--muted); font-variant-numeric: tabular-nums; }
 .delivery-summary .search-input { flex: 1 1 190px; min-width: 0; color: var(--fg); }
+.delivery-summary .search-input:focus-visible,
+.delivery-changes summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .delivery-summary .filter-tabs { flex-wrap: wrap; }
 .delivery-summary .filter-tab { padding: 6px 10px; white-space: nowrap; }
 .delivery-file-actions { padding: 4px 12px 12px; }
@@ -39,11 +41,16 @@
 .delivery-changes { max-height: 540px; min-width: 0; overflow: auto; border-radius: var(--radius-sm); background: var(--glass-surface); }
 .delivery-changes details + details { border-top: 1px solid var(--line); }
 .delivery-changes summary { cursor: pointer; padding: 9px 12px; }
+.delivery-changes summary:hover,
+.delivery-changes summary:focus-visible { background: var(--accent-soft); }
+.delivery-changes summary code { white-space: pre-wrap; overflow-wrap: anywhere; }
+.delivery-changes summary mark { color: #1b2340; background: #f7cd81; border-radius: 3px; }
 .delivery-changes summary b { margin-right: 8px; font-size: 12px; }
 .delivery-changes [data-kind="added"] { color: var(--good); }
 .delivery-changes [data-kind="deleted"] { color: var(--crit); }
 .delivery-changes [data-kind="modified"] { color: var(--accent); }
 .delivery-changes p { color: var(--muted); padding: 0 12px 10px; }
+.delivery-changes .delivery-no-match { padding: 14px 12px; }
 .delivery-changes pre {
   margin: 0 0 8px;
   font: 12px/1.65 var(--font-mono);
@@ -70,9 +77,16 @@
   .delivery-bases select { width: 100%; }
   .delivery-controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .delivery-tools .button { min-height: 38px; }
-  .delivery-summary .filter-tabs { width: 100%; justify-content: space-between; border-radius: var(--radius-md); }
+  .delivery-summary .filter-tabs {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+    border-radius: var(--radius-md);
+  }
   .delivery-summary .filter-tab { padding-inline: 6px; flex-grow: 1; min-height: 34px; }
-  .delivery-summary .search-input { flex-basis: 100%; font-size: 16px; }
+  .delivery-summary .search-input { order: 1; flex-basis: 100%; font-size: 16px; min-height: 38px; }
+  .delivery-summary .filter-tabs { order: 2; }
+  .delivery-changes summary { padding-block: 12px; }
 }
 
 .delivery-facts [data-kind="failed"] { color: var(--crit); }
