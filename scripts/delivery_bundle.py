@@ -22,6 +22,7 @@ class Demo:
     title: str
     port: int
     steps: tuple[str, ...]
+    records: str = "库存和单据"
 
 
 DEMOS = {
@@ -39,6 +40,17 @@ DEMOS = {
         "用 RT2 再退 A 5 件，应提示“超过可退数量”。改为退 A 4 件，再用 RT3 退 B 3 件。"
         "OD1 显示“全部退货”，A 和 B 的可用量恢复为 10 件和 4 件。",
     )),
+    "rental": Demo("镜场 · 设备租赁", 18087, (
+        "金额单位为分，仅模拟记账。登记设备 A（日租 1200，押金 5000）和 B（日租 300，押金 2000）。",
+        "预订 R1，设备填 `A,B`（英文逗号），起日 2028-02-28，止日 2028-03-02。"
+        "止日不计租金，含闰日共 3 天，报价 4500，押金 7000。领用 R1 后占用押金 7000。",
+        "预订 R2，设备仍填 `A,B`，起日 2028-03-01，止日 2028-03-03，应提示“档期冲突”。"
+        "将起日改为 2028-03-02，两个租期相邻，预订成功。此时领用 R2 应提示“设备未归还”。",
+        "用归还单 T1 归还 R1 的 A，损坏扣款填 250，应退 4750。R1 显示“部分归还”，仍占用 2000。"
+        "按原内容再提交 T1，退款不增加。",
+        "用 T2 归还 R1 的 B，扣款填 0。R1 显示“已结清”，核对占用 0、扣款 250、累计已退 6750，"
+        "三项合计 7000。现在可以领用 R2。",
+    ), records="设备、租单和归还记录"),
 }
 
 
@@ -75,7 +87,7 @@ COPY --chown=10001:10001 nginx.conf /etc/nginx/nginx.conf
 COPY --chown=10001:10001 src/frontend/ /site/
 USER 10001:10001
 """
-    steps = (*demo.steps, "用 `docker compose down` 停止服务。重新启动同一份交付时，Docker 卷会保留库存和单据。")
+    steps = (*demo.steps, f"用 `docker compose down` 停止服务。重新启动同一份交付时，Docker 卷会保留{demo.records}。")
     instructions = "\n".join(f"{i}. {text}" for i, text in enumerate(steps, 1))
     origin = "仓库中的改进版示例源码 ZIP" if example else "原始交付 ZIP"
     return {

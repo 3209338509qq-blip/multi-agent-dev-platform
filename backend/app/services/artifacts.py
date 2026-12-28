@@ -160,11 +160,20 @@ def artifacts(workspace_root, project_id, workspace_path, mode, path=""):
             return {"files": files}
         if mode == "snapshot":
             return dict(_contents(root, files))
-        output = io.BytesIO()
-        with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
-            for name, data in _contents(root, files):
-                archive.writestr(name, data)
-        return output.getvalue()
+        files.sort(key=lambda item: item["path"])
+        return archive(_contents(root, files))
+
+
+def archive(entries: Iterable[tuple[str, bytes]]) -> bytes:
+    """Write ordered, pre-validated files without host-specific metadata or download time."""
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w") as bundle:
+        for name, data in entries:
+            info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+            info.create_system = 3
+            info.external_attr = (stat.S_IFREG | 0o644) << 16
+            bundle.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED)
+    return output.getvalue()
 
 
 def _contents(root, files):

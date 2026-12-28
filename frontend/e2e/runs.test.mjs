@@ -141,6 +141,7 @@ test("run history", { timeout: 30000 }, async t => {
     await unknown.getByText("服务商未上报 Token 用量").waitFor();
     await unknown.getByText(/开始时间未知/).waitFor();
     await unknown.getByText("—", { exact: true }).waitFor();
+    assert.equal(await history.getByText("0 ms", { exact: true }).count(), 6);
     await history.getByText("共 1,000 Token · 服务商未提供完整明细").waitFor();
     const locate = insight.getByRole("button", { name: /定位本页耗时最长.*1分4秒/ });
     await locate.focus();
@@ -156,6 +157,84 @@ test("run history", { timeout: 30000 }, async t => {
     assert.match(await insight.innerText(), /已上报 8,000 Token/);
     await insight.getByRole("button", { name: /定位本页耗时最长.*2分30秒/ }).waitFor();
     assert.equal(await locate.count(), 0);
+  });
+
+  await t.test("duration ordering spans the selected run and returning from retries restores the failed attempt", async s => {
+    const attempts = Array.from({ length: 12 }, (_, i) => ({
+      ...run(i, "failed", i === 1 ? "b" : "a"), duration_ms: 1000 * (i + 1),
+      error: i === 1 ? "原始错误\n" + "长诊断".repeat(100) : null,
+    }));
+    attempts.push(run("retry", "success", "b"), { ...run("live", "running"), duration_ms: 900000 });
+    const queries = [];
+    const { page, history, click, socket } = await open(s, (route, params) => {
+      queries.push(params);
+      const { task_id, status, offset, limit, sort } = params;
+      const matches = attempts.filter(r => (!task_id || task_id === r.task_id) && (!status || status === r.status));
+      const ms = r => r.status === "running" ? -1 : r.duration_ms;
+      if (sort === "duration") matches.sort((a, b) => ms(b) - ms(a));
+      return route.fulfill({ json: { total: matches.length, items: matches.slice(+offset, +offset + +limit) } });
+    });
+    await page.setViewportSize({ width: 320, height: 760 });
+    for (const seq of [10, 20]) socket.send(JSON.stringify({ seq, type: "project_started", ts: new Date().toISOString() }));
+    const scope = history.getByLabel("运行轮次");
+    const sort = history.getByRole("button", { name: "耗时优先", exact: true });
+    await scope.selectOption("10");
+    await click("失败");
+    await history.getByText("1–10 / 12").waitFor();
+    await click("下一页");
+    await history.getByText("11–12 / 12").waitFor();
+    await sort.press("Enter");
+    await history.getByText("1–10 / 12").waitFor();
+    await history.getByRole("article").first().getByText("model-11").waitFor();
+    assert.deepEqual(queries.at(-1), { offset: "0", limit: "10", start_seq: "10", status: "failed", sort: "duration" });
+    assert.equal(await sort.getAttribute("aria-pressed"), "true");
+    await click("下一页");
+    const target = history.getByRole("article").filter({ hasText: /model-1(?!\d)/ });
+    await target.locator("summary").click();
+    const inspect = target.getByRole("button", { name: /查看同任务全部尝试/ });
+    await inspect.press("Enter");
+    await history.getByText("model-retry").waitFor();
+    await history.getByText("失败 · 第 2 页").waitFor();
+    assert.deepEqual(queries.at(-1), { offset: "0", limit: "10", start_seq: "10", task_id: "b", sort: "duration" });
+    await sort.press("Enter");
+    await history.getByRole("article").first().getByText("model-1").waitFor();
+    assert.equal(queries.at(-1).sort, undefined);
+    assert(await history.evaluate(node => node.scrollWidth <= node.clientWidth));
+    await history.getByRole("button", { name: "返回原列表" }).press("Enter");
+    await history.getByText("11–12 / 12").waitFor();
+    assert.deepEqual(queries.at(-1), { offset: "10", limit: "10", start_seq: "10", status: "failed", sort: "duration" });
+    assert.equal(await sort.getAttribute("aria-pressed"), "true");
+    assert(await inspect.evaluate(node => node === document.activeElement && node.getBoundingClientRect().top < innerHeight));
+    assert(await target.locator("details").evaluate(node => node.open));
+    assert.ok(page.url().endsWith("/runs?start=10"));
+    const count = queries.length;
+    const entries = await page.evaluate(() => window.history.length);
+    await page.keyboard.press("Control+k");
+    const palette = page.getByRole("combobox", { name: "搜索命令或项目" });
+    await palette.fill("运行历史");
+    await palette.press("Enter");
+    await palette.waitFor({ state: "detached" });
+    assert.ok(page.url().endsWith("/runs?start=10"));
+    assert.equal(await scope.inputValue(), "10");
+    assert.equal(await page.evaluate(() => window.history.length), entries);
+    assert.equal(queries.length, count);
+    // More failures now precede the target in duration order. Restoring by
+    // index would focus and expand the wrong attempt with the same task ID.
+    await inspect.press("Enter");
+    await history.getByText("model-retry").waitFor();
+    attempts.push(...[13, 14].map(i => ({ ...run(i, "failed", "b"), duration_ms: 2500,
+      error: "新记录\n" + "诊断".repeat(100) })));
+    await click("返回原列表");
+    await history.getByText("11–14 / 14").waitFor();
+    assert(await inspect.evaluate(node => node === document.activeElement));
+    assert(await target.locator("details").evaluate(node => node.open));
+    assert.equal(await history.locator("details[open]").count(), 1);
+    await inspect.press("Enter");
+    await history.getByText("model-retry").waitFor();
+    await scope.selectOption("20");
+    await history.getByText("model-retry").waitFor();
+    assert.equal(await history.getByRole("button", { name: "返回原列表" }).count(), 0);
+    assert.equal(queries.at(-1).start_seq, "20");
   });
 
   await t.test("switching runs aborts the old page, keeps task and status, and shows both retry attempts", async s => {

@@ -232,3 +232,67 @@ test("transfer template can be previewed by keyboard without replacing a mobile 
   assert.deepEqual(submissions, [{ name: "多仓调拨", requirement: transfer }]);
   assert.deepEqual(errors, []);
 });
+
+test("locating an endpoint immediately after applying a template keeps the new selection", async t => {
+  const { page, button, requirement } = await openCreator(t);
+  await page.setViewportSize({ width: 320, height: 800 });
+  await button("新建项目").click();
+  await button("预览模板").click();
+  await button("设备租赁").click();
+  const target = "POST /api/rentals/{ref}/pickup";
+  // Send both actions before the next paint, with a React commit in between.
+  await button("使用此模板").evaluate(async (apply, target) => {
+    apply.click();
+    await Promise.resolve();
+    document.querySelector('[aria-label="定位 ' + target + '"]').click();
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  }, target);
+  assert.equal(await requirement.evaluate(node => node.value.slice(node.selectionStart, node.selectionEnd)), target);
+});
+
+test("rental preview and live API index navigate the original editable brief without sending it", { timeout: 30000 }, async t => {
+  const { page, button, errors, submissions, requirement, fits, evidence } = await openCreator(t);
+  const spec = JSON.parse(await readFile(new URL("../src/templates/rental.json", import.meta.url), "utf8"));
+  const original = spec.requirement.join("\n");
+  const links = page.getByRole("group", { name: "需求中的接口" });
+  const selection = () => requirement.evaluate(node => node.value.slice(node.selectionStart, node.selectionEnd));
+  const widths = [1440, 1140, 1024, 1001, 950, 768, 681, 611, 390, 320];
+  for (const width of widths) {
+    await page.setViewportSize({ width, height: 870 });
+    assert(await fits(), "template gallery at " + width);
+    if (evidence && (width === 1440 || width === 390))
+      await page.screenshot({ path: join(evidence, "rental-gallery-" + width + ".png"), fullPage: true, animations: "disabled" });
+  }
+  await button("新建项目").click();
+  await button("预览模板").press("Enter");
+  await button(spec.label).click();
+  const preview = page.getByRole("region", { name: "需求全文" });
+  assert.deepEqual(await preview.locator("p").allTextContents(), spec.requirement);
+  assert.equal(await requirement.inputValue(), "");
+  await button("使用此模板").press("Enter");
+  assert.equal(await page.locator("#project-name").inputValue(), spec.name);
+  assert.equal(await requirement.inputValue(), original);
+  assert.equal(await links.getByRole("button").count(), 6);
+  for (const width of widths) {
+    await page.setViewportSize({ width, height: 900 });
+    assert(await fits(), "rental brief at " + width);
+    await button("定位 POST /api/rentals/{ref}/pickup").press("Enter");
+    await page.waitForFunction(() => document.activeElement.id === "project-requirement");
+    assert.equal(await selection(), "POST /api/rentals/{ref}/pickup");
+    assert.equal(await requirement.inputValue(), original);
+    assert(await links.evaluate(node => node.scrollWidth <= node.clientWidth + 1));
+    if (evidence && (width === 1440 || width === 390)) {
+      await page.evaluate(() => window.scrollTo(0,0));
+      await page.screenshot({ path: join(evidence, "rental-brief-" + width + ".png"), fullPage: true, animations: "disabled" });
+    }
+  }
+  await requirement.fill("📷 备注\nget    /api/desk?field=private\nGET /api/desk\nPOST /api/desk\nGET https://offsite.invalid/path");
+  if (!await links.isVisible()) await page.locator(".guide-index summary").click();
+  assert.equal(await links.getByRole("button").count(), 2);
+  assert.doesNotMatch(await links.innerText(), /private|offsite/);
+  await button("定位 GET /api/desk").click();
+  await page.waitForFunction(() => document.activeElement.id === "project-requirement");
+  assert.equal(await selection(), "get    /api/desk");
+  assert.equal(submissions.length, 0);
+  assert.deepEqual(errors, []);
+});

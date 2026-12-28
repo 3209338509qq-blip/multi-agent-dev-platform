@@ -165,6 +165,23 @@ test("project navigation, diagnostics and draft protection", { timeout: 45000 },
     assert.deepEqual(writes, ["/api/system/test-llm"]);
     assert.equal(page.url(), url + "/files");
   });
+  await t.test("incomplete model JSON offers a safe recovery path without another request", async s => {
+    const { page } = await open(s, { status: "failed", tasks: [
+      { ...task, agent_role: "architect", status: "failed", error: "模型返回的 JSON 未闭合（第 1 行，第 4156 列）。" },
+    ] });
+    await page.setViewportSize({ width: 320, height: 568 });
+    const writes = [];
+    page.on("request", req => { if (req.method() !== "GET") writes.push(req.url()); });
+    const failure = page.getByRole("region", { name: "失败诊断" });
+    await failure.getByText(/手动重新运行/).waitFor();
+    assert(await failure.evaluate(node => node.scrollWidth <= node.clientWidth));
+    await failure.getByRole("button", { name: "检查模型设置" }).click();
+    await page.locator("#cfg-model").waitFor();
+    await page.keyboard.press("Escape");
+    await failure.getByRole("button", { name: /查看.*执行记录/ }).click();
+    await page.getByRole("region", { name: "运行记录" }).waitFor();
+    assert.deepEqual(writes, []);
+  });
   await t.test("failures link to the affected task and quality report on small screens", async s => {
     const { page, nav, tab } = await open(s, { status: "failed", tasks: [
       { ...task, status: "failed", error: "订单测试失败" },

@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { browserType } from "./browser.mjs";
 import { createServer } from "vite";
 
-test("settings bind credentials to endpoints and skill changes preserve a project draft", { timeout: 30000 }, async t => {
+async function setup(t) {
   const vite = await createServer({
     root: fileURLToPath(new URL("../", import.meta.url)),
     envFile: false,
@@ -24,6 +26,11 @@ test("settings bind credentials to endpoints and skill changes preserve a projec
     llm_provider: "openai_compatible", llm_base_url: "https://example.invalid/v1", llm_model: "fixture",
     has_api_key: true, sandbox_backend: "local", project_token_budget: 12345, max_parallel_tasks: 2, debug_max_rounds: 3,
   };
+  return { origin: "http://127.0.0.1:" + vite.httpServer.address().port, page, errors, config };
+}
+
+test("settings bind credentials to endpoints and skill changes preserve a project draft", { timeout: 30000 }, async t => {
+  const { origin, page, errors, config } = await setup(t);
   const builtIn = { name: "webapp-testing", title: "可测性", roles: ["backend"], description: "验证", builtin: true };
   let readFails = true;
   let checks = 0;
@@ -76,7 +83,7 @@ test("settings bind credentials to endpoints and skill changes preserve a projec
     return route.abort();
   });
 
-  await page.goto("http://127.0.0.1:" + vite.httpServer.address().port);
+  await page.goto(origin);
   const click = name => page.getByRole("button", { name }).click();
   const id = name => page.locator("#" + name);
   await click(/模型就绪/);
@@ -137,3 +144,171 @@ test("settings bind credentials to endpoints and skill changes preserve a projec
   assert.deepEqual(submitted.config?.skill_ids ?? [], []);
   assert.deepEqual(errors, []);
 });
+
+test("settings protect unsaved values, validate before spending and keep only relevant test results",
+  { timeout: 30000 }, async t => {
+    const { origin, page, errors, config } = await setup(t);
+    const attempts = [], saves = [];
+    const fixture = "fixture-with-no-privileges";
+    config.compose_mode = true;
+    await page.route("**/api/**", route => {
+      const req = route.request();
+      const send = (json, status = 200) => route.fulfill({ json, status });
+      switch (new URL(req.url()).pathname) {
+        case "/api/system/status": return send({ llm: { model: "fixture", configured: true } });
+        case "/api/projects/search": return send({ items: [], page: 1, total: 0, matched: 0, active: 0, completed: 0, failed: 0 });
+        case "/api/system/config":
+          if (req.method() !== "PUT") return send(config);
+          saves.push(req.postDataJSON());
+          if (saves.length === 1) return send({ detail: "临时失败 " + fixture }, 503);
+          return send({ ...config, llm_model: "recorded", debug_max_rounds: 5 });
+        case "/api/system/test-llm":
+          attempts.push(req.postDataJSON());
+          if (attempts.length === 1) return send({ ok: false, error: "网络错误 " + fixture, latency_ms: 1 });
+          return send({ ok: true, model: "fixture", latency_ms: 7 });
+        default:
+          errors.push(req.url());
+          return route.abort();
+      }
+    });
+    await page.goto(origin);
+    const trigger = page.getByRole("button", { name: /模型就绪/ });
+    const dialog = page.getByRole("dialog", { name: "模型与运行设置" });
+    const button = name => dialog.getByRole("button", { name, exact: true });
+    const field = id => dialog.locator("#cfg-" + id);
+    const testConnection = () => button("测试连通性").click();
+    const save = () => button("保存并热生效").click();
+    const reachable = locator => locator.evaluate(node => {
+      const box = node.getBoundingClientRect();
+      return document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2) === node;
+    });
+    const expectInvalid = async id => {
+      await dialog.locator("#cfg-issue").waitFor();
+      assert.equal(await field(id).getAttribute("aria-invalid"), "true");
+      assert.equal(await field(id).getAttribute("aria-describedby"), "cfg-issue");
+      await page.waitForFunction(id => document.activeElement?.id === "cfg-" + id, id);
+      assert(await reachable(field(id)), "invalid field must not be hidden by a sticky control");
+    };
+    const noEcho = async () => {
+      assert(!(await dialog.innerText()).includes(fixture));
+      assert(!await page.evaluate(secret =>
+        JSON.stringify([window.localStorage, window.sessionStorage]).includes(secret), fixture));
+    };
+    await trigger.click();
+    await field("model").waitFor();
+    assert(await field("sandbox").locator("option[value=docker]").isDisabled());
+    await field("base-url").fill("https://example.invalid/v1?tag=x");
+    await testConnection();
+    await expectInvalid("base-url");
+    await field("base-url").fill("https://example.invalid/v1/");
+    await field("model").fill("  ");
+    await save();
+    await expectInvalid("model");
+    await field("model").fill("fixture");
+    await field("api-key").fill("包含非英文字符");
+    await testConnection();
+    await expectInvalid("api-key");
+    assert.deepEqual([attempts, saves], [[], []]);
+
+    await field("api-key").fill(fixture);
+    await testConnection();
+    await dialog.getByText(/连通失败.*网络错误/).waitFor();
+    assert(await reachable(field("result")));
+    await noEcho();
+    assert.equal(await field("api-key").inputValue(), fixture);
+    await testConnection();
+    const success = dialog.getByText(/连通成功/);
+    await success.waitFor();
+    assert.equal(attempts.length, 2);
+    assert.deepEqual(attempts[0], attempts[1]);
+    assert.equal(attempts[0].llm_api_key, fixture);
+    for (const [id, bad, good] of [["budget", "", "0"], ["parallel", "9", "1"], ["debug", "2.5", "8"]]) {
+      await field(id).fill(bad);
+      await save();
+      await expectInvalid(id);
+      await field(id).fill(good);
+      assert(await success.isVisible());
+    }
+    assert.deepEqual(saves, []);
+    await field("model").fill("new");
+    assert.equal(await success.count(), 0);
+    await save();
+    await dialog.getByText(/保存失败.*临时失败/).waitFor();
+    assert.equal(await field("api-key").inputValue(), fixture);
+    await noEcho();
+    assert(await page.evaluate(() => !window.dispatchEvent(new Event("beforeunload", { cancelable: true }))));
+    for (const leave of [
+      () => page.keyboard.press("Escape"),
+      () => button("关闭设置").click(),
+      () => button("关闭").click(),
+      () => page.mouse.click(2, 2),
+      () => button("还原设置").click(),
+    ]) {
+      const confirm = page.waitForEvent("dialog");
+      page.once("dialog", popup => popup.dismiss());
+      await leave();
+      assert.equal((await confirm).type(), "confirm");
+      assert.equal(await field("model").inputValue(), "new");
+      assert.equal(await field("api-key").inputValue(), fixture);
+    }
+
+    await save();
+    await dialog.getByText(/已保存到 Compose 数据卷/).waitFor();
+    assert.equal(saves.length, 2);
+    assert.deepEqual(saves[0], saves[1]);
+    assert.equal(saves[1].project_token_budget, 0);
+    assert.equal(await field("api-key").inputValue(), "");
+    assert.equal(await field("model").inputValue(), "recorded");
+    assert.equal(await field("debug").inputValue(), "5");
+    assert.equal(await button("还原设置").count(), 0);
+    assert(await page.evaluate(() => window.dispatchEvent(new Event("beforeunload", { cancelable: true }))));
+    await testConnection();
+    await success.waitFor();
+    assert(!("llm_api_key" in attempts[2]));
+    await button("OpenAI").click();
+    assert.equal(await success.count(), 0);
+    assert.equal(await button("OpenAI").getAttribute("aria-pressed"), "true");
+    await testConnection();
+    await expectInvalid("api-key");
+    assert.equal(attempts.length, 3);
+    for (const width of [320, 390, 684, 1280]) {
+      await page.setViewportSize({ width, height: 740 });
+      await dialog.evaluate(el => { el.scrollTop = 0; });
+      assert(await reachable(button("保存并热生效")), "save is accessible above the fold at " + width);
+      assert(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth &&
+        el.getBoundingClientRect().width <= innerWidth &&
+        [...el.querySelectorAll("form, .preset-row, .actions")].every(node => node.scrollWidth <= node.clientWidth + 1)),
+        "settings horizontal overflow at " + width);
+      if (width < 400) {
+        assert.deepEqual(await dialog.locator("button, input, select").evaluateAll(nodes => nodes
+          .filter(node => node.getBoundingClientRect().height < 44)
+          .map(node => [node.id || node.textContent, node.getBoundingClientRect().height])), []);
+      }
+      const folder = process.env.MADP_E2E_EVIDENCE_DIR;
+      if (folder && (width === 320 || width === 1280)) {
+        await mkdir(folder, { recursive: true });
+        await dialog.screenshot({ path: join(folder, "settings-" + width + ".png") });
+      }
+    }
+    page.once("dialog", d => d.accept());
+    await button("还原设置").click();
+    assert.equal(await field("model").inputValue(), "recorded");
+    assert.equal(await field("base-url").inputValue(), config.llm_base_url);
+    assert.equal(await field("api-key").inputValue(), "");
+    assert.equal(await dialog.getByRole("alert").count(), 0);
+    assert.equal(await button("还原设置").count(), 0);
+    assert.equal(attempts.length, 3);
+    assert.equal(saves.length, 2);
+    await page.setViewportSize({ width: 320, height: 568 });
+    await button("测试连通性").focus();
+    await dialog.evaluate(el => { el.scrollTop = el.scrollHeight; });
+    await page.keyboard.press("Shift+Tab");
+    assert(await field("api-key").evaluate(node => node === document.activeElement));
+    assert(await reachable(field("api-key")), "reverse Tab must clear the sticky header");
+    await field("model").fill("discarded");
+    page.once("dialog", d => d.accept());
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "detached" });
+    assert(await trigger.evaluate(el => document.activeElement === el));
+    assert.deepEqual(errors, []);
+  });

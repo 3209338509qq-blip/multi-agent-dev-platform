@@ -32,8 +32,9 @@
   overscroll-behavior: contain;
   scroll-margin-top: calc(var(--nav-offset) + 68px);
 }
-.event-stream .empty p { margin: 0 0 8px; }
-.event-pager {
+.event-stream .event-row mark { background: #f7cd81; color: #1b2340; border-radius: 3px; }
+.event-stream .event-row code { margin-inline-start: 6px; color: var(--muted); font-size: 11px; }
+.event-pager, .event-controls {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -42,8 +43,10 @@
   color: var(--muted);
   font-size: 12px;
 }
-.event-stream .event-pager button { padding-inline: 8px; }
-.event-stream .resume-events { color: var(--accent); }
+.event-controls { flex-wrap: wrap; }
+.event-paused { color: var(--fg-secondary); font-variant-numeric: tabular-nums; }
+.event-stream :is(.event-pager, .event-controls) button { padding-inline: 8px; }
+.event-stream .event-follow { color: var(--accent); margin-inline-start: auto; }
 @media (max-width: 680px) {
   .task-retry-link, .event-stream :is(.button.compact, select, input) { min-height: 44px; }
   .event-stream .event-log { max-height: min(440px, 52vh); }

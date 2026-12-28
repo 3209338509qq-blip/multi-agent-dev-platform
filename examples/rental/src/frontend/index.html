@@ -1,0 +1,839 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>镜场 · 设备租赁</title>
+<style>
+:root {
+  --paper:#eef1ec; --card:#fffefa; --ink:#142f30; --sub:#506766; --rule:#d8e1db; --recess:#f3f6f2;
+  --teal:#00685e; --active:#d6efea; --action:#00685e; --accent:#e4a33c; --amber:#864600;
+  --warm:#fff0d5; --bad:#a63325; --bad-bg:#fff0eb; --good:#00654c;
+  --shadow:0 1px 3px #24373307,0 8px 24px #24373305;
+  --mono:ui-monospace,"SF Mono",Menlo,monospace;
+}
+@media(prefers-color-scheme:dark){
+  :root {
+    --paper:#0c181b; --card:#132529; --ink:#eef5ef; --sub:#b3c6c4; --rule:#2f4547; --recess:#1b3034;
+    --teal:#8ddbcc; --active:#17443e; --action:#00685e; --amber:#f3ca86; --warm:#493823;
+    --bad:#ffb092; --bad-bg:#4a2724; --good:#9cdebe;
+  }
+}
+* { box-sizing:border-box; min-width:0 }
+body { margin:0; background:var(--paper); color:var(--ink); font:14px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif; font-variant-numeric:tabular-nums; overflow-wrap:anywhere }
+h1,h2,h3,p,dl,dd { margin:0 }
+button,input,select { font:inherit; color:inherit; border:1px solid var(--rule); border-radius:10px; background:var(--card) }
+button,select { cursor:pointer }
+button { display:inline-flex; align-items:center; justify-content:center; gap:6px; font-weight:600; min-height:36px; padding:6px 12px; transition:background .13s,border-color .13s }
+button:enabled:hover { border-color:var(--teal); background:var(--active); color:var(--teal) }
+button:disabled { cursor:default; opacity:.55 }
+button:active:not(:disabled) { transform:translateY(1px) }
+:focus-visible { outline:3px solid var(--accent); outline-offset:2px }
+input,select { display:block; padding:8px 10px; width:100%; background:var(--recess); border-radius:8px; min-height:40px }
+input[type=date] { min-width:0; max-width:100%; appearance:none; padding-inline:7px }
+input::placeholder { color:var(--sub); opacity:.8 }
+input[aria-invalid=true] { border-color:var(--bad) }
+button.primary { background:var(--action); border-color:transparent; color:#fff }
+button.primary:enabled:hover { background:#004f48; color:white }
+label { font-weight:600; font-size:13px }
+label input { margin-top:5px; font-weight:400; font-size:14px }
+[hidden] { display:none!important }
+.wrap { max-width:1280px; margin:auto; padding:0 30px }
+header { background:#0b3638; color:#fffaf0; position:relative; overflow:hidden }
+.brand,.title,.row,.pill-row,nav,.period,.meta,.tools,.footer,.ledger-stats,.slot-name,.metrics { display:flex; align-items:center }
+.brand { gap:12px }
+.logo { color:#f7be67; width:40px; height:40px; flex:none }
+h1 { font-family:"Songti SC","STSong",Georgia,serif; font-size:29px; font-weight:700; line-height:1.3; letter-spacing:2px }
+.brand small { padding:3px 0 3px 13px; border-left:1px solid #ffffff50; font-size:15px; color:#d1e4df }
+header .wrap { padding-block:23px 24px; position:relative }
+.title,.row,.footer { justify-content:space-between; gap:10px; flex-wrap:wrap }
+.title,.metrics { position:relative }
+.sync { display:flex; align-items:center; gap:12px; font-size:12px; color:#d1e4df }
+#refresh { background:#ffffff0a; color:white; border-color:#ffffff4d; border-radius:20px }
+#refresh:enabled:hover { color:#f7be67; border-color:#f7be67 }
+#refresh svg { width:16px }
+.camera { position:absolute; width:300px; color:#acdcd3; opacity:.8; right:clamp(6px,9vw,134px); bottom:0; pointer-events:none }
+.metrics { margin-top:21px; align-items:stretch }
+.metrics div { flex:0 1 159px; padding:0 0 0 24px; border-left:1px solid #ffffff30 }
+.metrics div:first-child { border:0; padding:0 }
+.metrics div:last-child { flex-basis:230px }
+.metrics dt { color:#bbd5d0; font-size:13px }
+.metrics dd { font:600 26px/1.3 var(--mono); margin-top:2px; letter-spacing:-.6px }
+.metrics div:last-child dd { color:#ffce84 }
+nav { display:none }
+#message { position:sticky; z-index:5; top:7px; margin-block:12px -7px; border-radius:12px; padding:10px 16px; box-shadow:var(--shadow); background:var(--active); color:var(--good); border:1px solid currentColor }
+#message.problem { background:var(--bad-bg); color:var(--bad) }
+#message button { font-size:13px; min-height:30px }
+main { display:grid; grid-template-columns:clamp(310px,29%,348px) minmax(0,1fr); gap:22px; margin-top:22px }
+.column { display:grid; align-content:start; gap:18px }
+.panel { padding:20px; background:var(--card); border:1px solid var(--rule); border-radius:18px; box-shadow:var(--shadow); scroll-margin-top:80px }
+h2 { display:flex; align-items:center; gap:9px; font-size:17px; letter-spacing:.3px; line-height:1.45 }
+h2 b { font:600 12px var(--mono); color:var(--teal); border-right:1px solid var(--rule); padding-right:10px }
+h2 small,.counter { background:var(--recess); color:var(--sub); font:600 12px var(--mono); padding:4px 7px; border-radius:7px }
+form { display:grid; gap:12px }
+.pair { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px }
+form button.primary { min-height:40px }
+.hint, .empty, .meta, .pill-row, .footer, .quote, .period { color:var(--sub); font-size:13px }
+.hint { font-weight:400; font-size:12px }
+.quote { padding:9px 11px; border-radius:9px; background:var(--recess) }
+.quote[data-kind=ok] { color:var(--teal); background:var(--active) }
+.quote[data-kind=warn] { color:var(--amber); background:var(--warm) }
+.empty { padding:20px 10px; text-align:center; border-radius:10px; background:var(--recess) }
+.empty strong { display:block; color:var(--ink); font-size:15px; margin-bottom:5px }
+.empty button { margin-top:12px; color:var(--teal) }
+.tools, .period { flex-wrap:wrap; gap:7px; font-size:13px }
+.tools button { min-width:36px; padding-inline:10px }
+.period { justify-content:space-between; margin:16px 0 12px }
+#period { color:var(--ink); font-weight:650; font-family:var(--mono) }
+.pill-row { gap:12px; flex-wrap:wrap }
+.pill-row span { display:flex; align-items:center; gap:5px }
+.pill-row i { display:block; width:10px; height:10px; border-radius:3px }
+[data-slot=booked] { background:var(--warm); color:var(--amber) }
+[data-slot=active] { background:var(--active); color:var(--teal) }
+.toggle { display:flex; align-items:center; gap:6px; font-weight:500; cursor:pointer; color:var(--sub) }
+.toggle input { width:16px; height:16px; min-height:0; margin:0; accent-color:var(--action) }
+.days,.asset { display:grid; grid-template-columns:minmax(160px,1.25fr) repeat(7,minmax(0, .5fr)); gap:6px; align-items:center }
+.days { padding:7px 0; font-size:12px; color:var(--sub); text-align:center; border-bottom:1px solid var(--rule) }
+.days>span:first-child { text-align:left }
+.days strong { color:var(--ink); font:600 14px var(--mono); display:block; margin-top:2px }
+.days [data-range=true] { color:var(--teal); background:var(--active); border-radius:8px; padding-block:4px }
+.days [data-range=true] strong { color:inherit }
+.asset { padding:9px 0; border-bottom:1px solid var(--rule); scroll-margin-top:90px }
+.asset button { min-height:42px; padding:4px; font-size:13px }
+.slot-name { width:100%; gap:8px; text-align:left; border-color:transparent; justify-content:flex-start }
+.slot-name b { display:inline-block; padding-inline:2px; color:var(--teal); font:600 17px var(--mono) }
+.slot-name[aria-pressed=true] { background:var(--active); border-color:var(--teal) }
+.slot-name[aria-pressed=true] b { font-size:0 }
+.slot-name[aria-pressed=true] b::before { content:"✓"; font-size:16px }
+.slot-name strong,.slot-name small { display:block }
+.slot-name strong { font:700 14px var(--mono) }
+.slot-name small { color:var(--sub); font-size:12px; font-weight:400; margin-top:4px }
+.asset button[data-slot] { font-size:12px; border:0; border-radius:6px }
+.asset button[data-slot=active]:hover,.asset button[data-slot=booked]:hover { outline:2px solid currentColor }
+.free { display:grid; place-items:center; min-height:42px; color:var(--sub); border-radius:6px; background:var(--recess) }
+.asset:last-child { border:0; padding-bottom:0 }
+#assets .empty { margin-block:12px }
+.ledger-stats { gap:9px; margin:16px 0 }
+.ledger-stats input { flex:1 }
+.ledger-stats select { width:auto; max-width:46% }
+#rentals { display:grid; gap:10px }
+.ticket { border:1px solid var(--rule); border-radius:12px; padding:16px; scroll-margin-top:96px; position:relative }
+.ticket:focus, .asset:focus { outline:2px solid var(--teal); outline-offset:1px }
+.ticket h3, .slip strong { font:700 16px var(--mono) }
+.tag { padding:4px 10px; border-radius:20px; font-size:12px; background:var(--recess); color:var(--sub); font-weight:600 }
+.tag[data-state=booked] { background:var(--warm); color:var(--amber) }
+.tag:is([data-state=active],[data-state=partial]) { background:var(--active); color:var(--teal) }
+.meta { gap:5px 12px; font:13px/1.6 var(--mono); margin:7px 0 10px; flex-wrap:wrap }
+.price { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); background:var(--recess); border-radius:9px; padding:10px; gap:8px }
+.price dt { font-size:12px; color:var(--sub) }
+.price dd { margin-top:2px; font:600 15px var(--mono) }
+.price div:nth-child(3) { color:var(--teal) }
+.actions { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-top:12px }
+.actions button { font-size:13px }
+.slip { display:grid; grid-template-columns:1fr 1.5fr 1fr max-content; gap:12px; align-items:center; padding-block:13px; border-bottom:1px solid var(--rule); font-size:13px }
+.slip:last-child { border-bottom:0; padding-bottom:0 }
+.slip small { display:block; margin-bottom:4px; color:var(--sub); font-size:12px }
+.slip strong { font-size:14px }
+.slip button { font-size:13px; color:var(--teal) }
+#returns { margin-top:12px }
+.footer { padding-block:20px 32px }
+.footer a { color:var(--teal) }
+@media(min-width:900px) {
+  #assets { max-height:340px; overflow-y:auto; scrollbar-gutter:stable }
+  .days { scrollbar-gutter:stable; overflow-y:auto }
+}
+@media(max-width:1040px) {
+  .wrap { padding-inline:20px }
+  .camera { width:265px; right:0; opacity:.6 }
+  .panel { padding:16px }
+  main { gap:14px }
+  .column { gap:14px }
+}
+@media(prefers-reduced-motion:reduce) { button { transition:none } }
+@media(max-width:900px) {
+  .camera { display:none }
+  main { grid-template-columns:minmax(0,1fr) }
+  nav { display:flex; position:sticky; z-index:3; top:0; padding-block:8px; background:var(--paper); gap:6px }
+  nav button { flex:1; min-height:40px }
+  #message { top:54px; margin-top:4px }
+  .panel,.ticket,.asset { scroll-margin-top:140px }
+  .forms { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  #settle { grid-column:1/-1; grid-template-columns:1fr 1fr }
+  #settle h2 { grid-column:1/-1 }
+  main { margin-top:6px }
+}
+@media(max-width:680px) {
+  .wrap { padding-inline:12px }
+  header .wrap { padding-block:15px 17px }
+  h1 { font-size:24px }
+  .brand { gap:7px }
+  .brand small { padding-left:8px; font-size:13px }
+  .logo { width:30px; height:30px }
+  #synced { display:none }
+  .metrics { margin-top:15px }
+  .metrics div { padding-left:10px; flex:1 1 22% }
+  .metrics div:last-child { flex-basis:34% }
+  .metrics dt { font-size:11px }
+  .metrics dd { font-size:clamp(14px,4vw,20px) }
+  button,.tools button,.actions button,form button.primary,.asset button,.sync button { min-height:44px }
+  nav button { min-height:44px; padding-inline:4px; font-size:13px }
+  input,select,label input { font-size:16px; min-height:44px }
+  #message { top:60px; padding:9px 11px }
+  .forms,#settle { grid-template-columns:1fr }
+  .column { gap:12px }
+  .panel { padding:14px; border-radius:14px }
+  .price { grid-template-columns:repeat(3,minmax(0,1fr)) }
+  .price dd { font-size:14px }
+  .ticket { padding:12px }
+  .days,.asset { gap:4px; grid-template-columns:repeat(7,minmax(0,1fr)) }
+  .days>span:first-child { display:none }
+  .slot-name { grid-column:1/-1; justify-content:flex-start }
+  .slot-name span { display:flex; flex-wrap:wrap; align-items:center; gap:2px 12px }
+  .slot-name small { margin-top:0 }
+  .asset button[data-slot] { padding:0; min-height:44px }
+  .slip { grid-template-columns:1fr 1fr; gap:8px }
+  .slip button { justify-self:start }
+  .tools { gap:5px }
+  .tools button { padding-inline:8px }
+  .period { margin-top:10px }
+  .hint { font-size:12px }
+}
+</style>
+</head>
+<body id="top">
+<header>
+  <div class="wrap">
+    <svg viewBox="0 0 340 172" class="camera" fill="none" aria-hidden="true">
+      <defs>
+        <pattern id="dots" width="12" height="12" patternUnits="userSpaceOnUse"><circle cx="6" cy="6" r="1" fill="currentColor" opacity=".42"/></pattern>
+        <linearGradient id="body" x2="0.8" y2="1"><stop stop-color="#185354"/><stop offset="1" stop-color="#0b3539"/></linearGradient>
+      </defs>
+      <rect x="0" y="32" width="340" height="140" fill="url(#dots)"/>
+      <g stroke="currentColor" stroke-linejoin="round">
+        <g transform="translate(5 15) rotate(-9 165 90)">
+          <path fill="#103c3e" d="M55 52l17-13h41l8-15h58l12 16h42l10 12v69l-15 11H65l-10-10z"/>
+          <rect x="67" y="27" width="31" height="12" rx="4" fill="#2f6363"/>
+          <path d="M71 30h22M71 34h22M124 29h52l10 18h37l7 7v77M122 47h-12"/>
+          <path fill="url(#body)" d="M55 54h53l13-19h46l14 19h48v73l-5 6H65l-10-10z"/>
+          <path d="M55 70h174M105 70v63M205 70v63M230 54l8 -8"/>
+          <rect x="62" y="80" rx="5" width="29" height="45" fill="#104345"/>
+          <path d="M69 86v33m5-33v33m5-33v33m5-33v33" opacity=".6"/>
+          <circle cx="154" cy="96" r="49" fill="#255e5d"/>
+          <path d="M131 53l-1 13m9-16v12m9-14v12m9-13v13m9-11v12m9-9v13m9-7v14"/>
+          <circle cx="147" cy="104" r="48" fill="#0b3638"/>
+          <circle cx="147" cy="104" r="42" stroke="#ffc670" stroke-width="2.4"/>
+          <circle cx="147" cy="104" r="35" fill="#155052"/>
+          <path d="m147 69 24 35-24 35-24-35z" opacity=".26"/>
+          <circle cx="147" cy="104" r="22" fill="#0a3134"/>
+          <path d="M132 100a16 16 0 0 1 15-12M157 114a15 15 0 0 1-9 4" stroke="#fff2cf" stroke-width="3" stroke-linecap="round"/>
+          <circle cx="210" cy="61" r="3" fill="#ffb948" stroke="none"/>
+        </g>
+        <path d="M257 85h50v20m-50 32h50v-20M31 100H10v20" opacity=".8"/>
+      </g>
+    </svg>
+    <div class="title">
+      <div class="brand">
+        <svg class="logo" viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <circle cx="20" cy="20" r="17"/><path d="M11 6l14 0 7 12-7 13H11L4 20z" opacity=".2"/>
+          <path d="M12 5l8 15M28 5l-8 15M37 20H20M28 35l-8-15M12 35l8-15M3 20h17"/>
+          <circle cx="20" cy="20" r="7" fill="#0b3638"/>
+        </svg>
+        <h1>镜场</h1><small>设备租赁</small>
+      </div>
+      <div class="sync"><span id="synced">正在读取账本</span>
+        <button type="button" id="refresh"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M20 10a8 8 0 1 0 0 5m0-11v6h-6"/></svg>刷新</button>
+      </div>
+    </div>
+    <dl class="metrics">
+      <div><dt>设备总数</dt><dd id="asset-count">–</dd></div>
+      <div><dt>待领用单</dt><dd id="reserved">–</dd></div>
+      <div><dt>在外设备</dt><dd id="out">–</dd></div>
+      <div><dt>占用押金（分）</dt><dd id="held">–</dd></div>
+    </dl>
+  </div>
+</header>
+<div class="wrap">
+  <nav aria-label="工作区">
+    <button data-jump="setup">登记</button><button data-jump="calendar">排期</button>
+    <button data-jump="reserve">预订</button><button data-jump="list">租单</button><button data-jump="settle">归还</button>
+  </nav>
+  <div class="row" id="message" hidden>
+    <span id="error" role="alert"></span><span id="success" role="status"></span>
+    <button type="button" id="retry" hidden>重新读取</button>
+  </div>
+  <main>
+    <div class="column forms">
+      <form class="panel" id="setup" aria-label="设备登记" novalidate>
+        <div class="row"><h2><b>01</b>设备登记</h2><span class="hint">金额单位为分</span></div>
+        <label>设备编号<input id="asset-code" autocomplete="off" placeholder="如 CAM01" autocapitalize="characters" required></label>
+        <div class="pair">
+          <label>日租金<input id="daily" inputmode="numeric" placeholder="1200" required></label>
+          <label>设备押金<input id="deposit" inputmode="numeric" placeholder="5000" required></label>
+        </div>
+        <button class="primary" id="register">登记设备</button>
+      </form>
+      <form class="panel" id="reserve" aria-label="新建预订" novalidate>
+        <div class="row"><h2><b>02</b>新建预订</h2><span class="hint">止日不计费</span></div>
+        <label>租单号<input id="rental-ref" autocomplete="off" autocapitalize="characters" placeholder="如 R01" required></label>
+        <div class="pair">
+          <label>起日<input type="date" id="start" required></label>
+          <label>止日<input type="date" id="end" required></label>
+        </div>
+        <label>设备编号 <span class="hint">从排期点选，或用逗号分隔</span>
+          <input id="codes" autocapitalize="characters" autocomplete="off" placeholder="CAM01,MIC02" required>
+        </label>
+        <output class="quote" id="quote" for="start end codes">选好设备后，可预览租金和押金。</output>
+        <button class="primary" id="book">确认预订</button>
+      </form>
+      <form class="panel" id="settle" aria-label="归还结算" novalidate>
+        <h2><b>03</b>归还结算</h2>
+        <div class="pair">
+          <label>归还单号<input id="return-ref" autocomplete="off" autocapitalize="characters" placeholder="如 T01" required></label>
+          <label>原租单号<input id="rental" autocomplete="off" autocapitalize="characters" placeholder="如 R01" required></label>
+        </div>
+        <div class="pair">
+          <label>归还设备<input id="code" autocomplete="off" autocapitalize="characters" placeholder="CAM01" required></label>
+          <label>损坏扣款<input id="damage" inputmode="numeric" value="0" required></label>
+        </div>
+        <output class="quote" id="refund" for="rental code damage">从租单选择要归还的设备。</output>
+        <div class="quote" data-kind="warn" id="switch-return" role="group" aria-labelledby="switch-label" hidden>
+          <p id="switch-label"></p>
+          <div class="tools">
+            <button type="button" id="keep-return">保留草稿</button>
+            <button type="button" id="replace-return">清空并切换</button>
+          </div>
+        </div>
+        <button class="primary" id="give-back">确认归还</button>
+      </form>
+    </div>
+    <div class="column">
+      <section class="panel" id="calendar" aria-labelledby="plan-heading" tabindex="-1">
+        <div class="row">
+          <h2 id="plan-heading">设备排期 <small id="asset-total">0</small></h2>
+          <div class="tools">
+            <button id="prev" aria-label="上一周">←</button><button id="today">今天</button>
+            <button id="next" aria-label="下一周">→</button><button id="locate">回到租期</button>
+          </div>
+        </div>
+        <div class="period"><span id="period" aria-live="polite"></span>
+          <div class="pill-row">
+            <span><i data-slot="booked"></i>已预订</span><span><i data-slot="active"></i>已领用</span>
+            <label class="toggle"><input type="checkbox" id="available">仅看租期可订</label>
+          </div>
+        </div>
+        <div class="days" id="days"></div>
+        <div id="assets"></div>
+      </section>
+      <section class="panel" id="list" aria-labelledby="list-heading" tabindex="-1">
+        <div class="row">
+          <h2 id="list-heading">租单管理 <small id="rental-total">0</small></h2>
+          <button id="clear" hidden>清空筛选</button>
+        </div>
+        <div class="ledger-stats">
+          <input type="search" id="query" aria-label="查找租单" placeholder="租单、设备或归还单号" autocomplete="off">
+          <select id="state" aria-label="租单状态">
+            <option value="">全部状态</option><option value="booked">已预订</option><option value="active">已领用</option>
+            <option value="partial">部分归还</option><option value="closed">已结清</option><option value="cancelled">已取消</option>
+          </select>
+        </div>
+        <div id="rentals"></div>
+      </section>
+      <section class="panel" aria-labelledby="return-heading">
+        <h2 id="return-heading">归还流水 <small id="return-total">0</small></h2>
+        <div id="returns"></div>
+      </section>
+    </div>
+  </main>
+  <div class="footer"><span>本机演示 · 仅记录账目，不接入支付</span><a href="#top">回到顶部 ↑</a></div>
+</div>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const labels = {booked:"已预订",active:"已领用",partial:"部分归还",cancelled:"已取消",closed:"已结清"};
+const priceLabels = {fee:"租金",deposit:"押金",held:"占用",damage:"扣款",refund:"已退"};
+const money = value => Number(value).toLocaleString("zh-CN");
+const deviceId = /^[A-Z0-9]{1,16}$/;
+const today = () => {
+  const d = new Date();
+  return [d.getFullYear(),String(d.getMonth()+1).padStart(2,"0"),String(d.getDate()).padStart(2,"0")].join("-");
+};
+const DAY = 86400000;
+const iso = d => d.toISOString().slice(0,10);
+const dayTime = date => Date.parse(date+"T00:00:00Z");
+const validDate = date => /^\d{4}-\d{2}-\d{2}$/.test(date) && !date.startsWith("0000") &&
+  Number.isFinite(dayTime(date)) && iso(new Date(dayTime(date))) === date;
+const shift = (date,days) => iso(new Date(Math.min(dayTime("9999-12-31"),
+  Math.max(dayTime("0001-01-01"),dayTime(date) + days * DAY))));
+const duration = () => (dayTime($("end").value) - dayTime($("start").value)) / DAY;
+const validPeriod = () => validDate($("start").value) && validDate($("end").value) && duration() >= 1 && duration() <= 30;
+// Fold ASCII only. A Unicode expansion such as ß → SS can identify a different asset.
+const normalized = text => text.trim().replace(/[a-z]/g,letter=>letter.toUpperCase());
+const selectedCodes = () => $("codes").value.trim() ? $("codes").value.split(/[,，]/).map(normalized) : [];
+const value = id => normalized($(id).value);
+const active = r => r.status === "active" || r.status === "partial";
+const controlIds = ["setup","reserve","settle"];
+let data = {assets:[], rentals:[], returns:[]};
+let catalog, outstanding, ordered, byRef, receipts;
+let base = today(), busy = false, requiresSync = false;
+$("start").value = base;
+$("end").value = shift(base,1);
+// Preserve only the selected interval in this tab, never equipment or receipt data.
+const periodKey = "rental:period";
+try {
+  const saved = JSON.parse(sessionStorage.getItem(periodKey) ?? "null");
+  if (Array.isArray(saved) && saved.length === 2 && saved.every(d=>typeof d==="string" && validDate(d))
+      && dayTime(saved[1]) > dayTime(saved[0]) && dayTime(saved[1])-dayTime(saved[0]) <= 30*DAY) {
+    [$("start").value,$("end").value] = saved;
+    base = saved[0] > "9999-12-25" ? "9999-12-25" : saved[0];
+  }
+} catch { /* Storage can be unavailable in private browsing. */ }
+function element(tag,text,cls) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text != null) node.textContent = text;
+  return node;
+}
+function button(text,handler,cls) {
+  const node = element("button",text,cls);
+  node.type = "button";
+  node.addEventListener("click", handler);
+  return node;
+}
+function jump(node) {
+  node.focus({preventScroll:true});
+  node.scrollIntoView({block:"center",inline:"nearest"});
+}
+function notify(text="",problem=false,retry=false) {
+  $("message").hidden = !text;
+  $("message").classList.toggle("problem",problem);
+  $("error").textContent = problem ? text : "";
+  $("success").textContent = problem ? "" : text;
+  $("retry").hidden = !retry;
+}
+function invalid(field,message) {
+  $(field).setAttribute("aria-invalid","true");
+  $(field).setAttribute("aria-describedby","error");
+  jump($(field));
+  notify(message,true);
+  return false;
+}
+function clearErrors() {
+  document.querySelectorAll("[aria-invalid]").forEach(input=>{
+    input.removeAttribute("aria-invalid");
+    input.removeAttribute("aria-describedby");
+  });
+}
+function indexDesk() {
+  catalog = new Map(data.assets.map(item => [item.code,item]));
+  byRef = new Map(data.rentals.map(r => [r.ref,r]));
+  receipts = new Map(data.returns.map(row => [row.rental+"/"+row.code,row]));
+  outstanding = new Map();
+  ordered = new Map();
+  let held = 0, pending = 0;
+  for (const r of data.rentals) {
+    held += r.held;
+    if (r.status === "booked") pending++;
+    if (!(r.status === "booked" || active(r))) continue;
+    for (const code of r.codes) {
+      if (receipts.has(r.ref+"/"+code)) continue;
+      if (!ordered.has(code)) ordered.set(code,[]);
+      ordered.get(code).push(r);
+      if (active(r)) outstanding.set(code,r.ref);
+    }
+  }
+  $("asset-count").textContent = catalog.size;
+  $("reserved").textContent = pending;
+  $("out").textContent = outstanding.size;
+  $("held").textContent = money(held);
+  $("return-total").textContent = data.returns.length;
+}
+function clashes(code) {
+  return (ordered.get(code) ?? []).some(r => r.start < $("end").value && r.end > $("start").value);
+}
+function estimate(output,kind,text) {
+  output.dataset.kind = kind;
+  output.textContent = text;
+}
+function previewBooking() {
+  const codes = selectedCodes(), quote = $("quote");
+  if (requiresSync) return estimate(quote,"warn","账本待刷新，请先重新读取。");
+  if (!validPeriod()) return estimate(quote,"warn","请选择 1 至 30 天的租期，止日应晚于起日。");
+  if (!codes.length) return estimate(quote,"","共 "+duration()+" 天，选好设备后预览金额。");
+  if (codes.length>6 || new Set(codes).size !== codes.length) return estimate(quote,"warn","最多选 6 台，编号不能重复。");
+  const missing = codes.find(c => !catalog.has(c));
+  if (missing !== undefined) return estimate(quote,"warn","待核对设备编号 "+missing);
+  const blocked = codes.filter(clashes);
+  if (blocked.length) return estimate(quote,"warn","当前档期已占用 · "+blocked.join("、"));
+  const fee = codes.reduce((n,c) => n+catalog.get(c).daily,0)*duration();
+  const deposit = codes.reduce((n,c) => n+catalog.get(c).deposit,0);
+  estimate(quote,"ok",codes.length+" 台 × "+duration()+" 天 · 租金 "+money(fee)+" 分 · 押金 "+money(deposit)+" 分");
+}
+function previewReturn() {
+  const ref = value("rental"), code = value("code"), charge = value("damage");
+  const r = byRef.get(ref), item = catalog.get(code), refund = $("refund");
+  if (requiresSync) return estimate(refund,"warn","账本待刷新，请先重新读取。");
+  if (!ref || !code) return estimate(refund,"","从租单选择要归还的设备。");
+  if (!r || !item || !r.codes.includes(code)) return estimate(refund,"warn","请核对租单和设备编号。");
+  if (receipts.has(ref+"/"+code)) return estimate(refund,"warn","该设备已归还，请核对归还流水。");
+  if (!active(r)) return estimate(refund,"warn","该租单未领用。");
+  if (!/^\d+$/.test(charge) || Number(charge)>item.deposit)
+    return estimate(refund,"warn","可扣款 0 至 "+money(item.deposit)+" 分。");
+  estimate(refund,"ok","本台押金 "+money(item.deposit)+" 分 · 应退 "+money(item.deposit-Number(charge))+" 分");
+}
+function selectDevice(code) {
+  const codes = selectedCodes().filter(Boolean);
+  const selected = codes.includes(code);
+  if (!selected && codes.length>=6) return invalid("codes","每张租单最多选择 6 台设备。");
+  $("codes").value = (selected ? codes.filter(c=>c!==code) : [...codes,code]).join(",");
+  clearErrors();
+  previewBooking();
+  for (const node of $("assets").querySelectorAll(".slot-name")) {
+    node.setAttribute("aria-pressed",String(selectedCodes().includes(node.dataset.code)));
+  }
+  notify(selected ? "已从预订移除 "+code : "已选入预订 "+code);
+}
+function schedule() {
+  const period = validPeriod();
+  const days = Array.from({length:7},(_,i)=>shift(base,i));
+  $("period").textContent = base+" — "+days[6];
+  $("days").replaceChildren(element("span","点选设备 · 日租 / 押金"));
+  for (const day of days) {
+    const label = element("span","周"+"日一二三四五六"[new Date(dayTime(day)).getUTCDay()]);
+    label.append(element("strong",day.slice(-2)));
+    label.dataset.range = String(period && day >= $("start").value && day < $("end").value);
+    $("days").append(label);
+  }
+  $("available").disabled = !period;
+  const filter = period && $("available").checked;
+  const visible = data.assets.filter(a => !filter || !clashes(a.code));
+  $("asset-total").textContent = filter ? visible.length+" / "+catalog.size : catalog.size;
+  const rows = document.createDocumentFragment();
+  if (!visible.length) {
+    const empty = element("div",null,"empty");
+    const any = catalog.size > 0;
+    empty.append(element("strong",any ? "这段租期暂无空闲设备" : "还没有设备"),
+      element("p",any ? "切换日期，或查看全部设备的排期。" : "登记第一台设备后，在这里点选编号加入预订。"));
+    if (!any) empty.append(button("填写设备示例",()=>{
+      if (!$("asset-code").value && !$("daily").value && !$("deposit").value) {
+        $("asset-code").value="CAM01"; $("daily").value="1200"; $("deposit").value="5000";
+      }
+      jump($("asset-code"));
+    }));
+    rows.append(empty);
+  }
+  const selected = selectedCodes();
+  for (const item of visible) {
+    const code = item.code;
+    const row = element("div",null,"asset");
+    row.dataset.asset = code;
+    const select = button(null,()=>selectDevice(code),"slot-name");
+    select.dataset.code = code;
+    select.setAttribute("aria-pressed", String(selected.includes(code)));
+    select.setAttribute("aria-label","选择设备 "+code);
+    const name = element("span");
+    name.append(element("strong",code),element("small",money(item.daily)+" / "+money(item.deposit)+(outstanding.has(code)?" · 在外":"")));
+    const plus = element("b","+");
+    plus.setAttribute("aria-hidden","true");
+    select.append(plus,name);
+    row.append(select);
+    const slots = ordered.get(code)??[];
+    for (const day of days) {
+      const rental = slots.find(r => day >= r.start && day < r.end);
+      if (!rental) {
+        const cell = element("span","·","free");
+        cell.title = day+" 空闲";
+        row.append(cell);
+        continue;
+      }
+      const booked = rental.status==="booked";
+      const cell = button(booked?"订":"借",()=>locateRental(rental.ref));
+      cell.dataset.slot = booked?"booked":"active";
+      cell.title = day+" · "+code+" · "+rental.ref+" · "+labels[rental.status];
+      cell.setAttribute("aria-label",cell.title);
+      row.append(cell);
+    }
+    rows.append(row);
+  }
+  $("assets").replaceChildren(rows);
+}
+function cancelSwitch() {
+  $("switch-return").hidden=true;
+  $("replace-return").onclick=null;
+}
+$("keep-return").onclick=()=>{
+  cancelSwitch();
+  controls();
+  jump($("return-ref"));
+};
+function chooseReturn(ref,code) {
+  cancelSwitch();
+  const current = value("rental")===ref && value("code")===code;
+  if (!current && (value("return-ref") || value("damage")!=="0")) {
+    $("switch-label").textContent="有未提交的归还单号或扣款。切换到 "+ref+" 的 "+code+" 会清空这些内容。";
+    $("switch-return").hidden=false;
+    $("replace-return").onclick=()=>{
+      cancelSwitch();
+      controls();
+      prefill(ref,code);
+    };
+    controls();
+    jump($("keep-return"));
+  } else {
+    controls();
+    prefill(ref,code);
+  }
+}
+function prefill(ref,code) {
+  const next = value("rental") !== ref || value("code") !== code;
+  if (next) {
+    $("return-ref").value="";
+    $("damage").value="0";
+  }
+  $("rental").value=ref;
+  $("code").value=code;
+  clearErrors();
+  previewReturn();
+  jump($("return-ref"));
+}
+function locateRental(ref) {
+  $("query").value="";
+  $("state").value="";
+  ledger();
+  controls();
+  const target = [...$("rentals").children].find(row => row.dataset.rental === ref);
+  if (target) jump(target);
+}
+function ticket(rental) {
+  const card = element("article",null,"ticket");
+  const ref = rental.ref;
+  card.dataset.rental = ref;
+  card.tabIndex=-1;
+  card.setAttribute("aria-label","租单 "+ref);
+  const head = element("div",null,"row");
+  const status = element("span",labels[rental.status],"tag");
+  status.dataset.state=rental.status;
+  head.append(element("h3",ref),status);
+  const meta = element("p",null,"meta");
+  meta.append(element("span",rental.start+" → "+rental.end),element("span",rental.codes.join("、")));
+  const prices = element("dl",null,"price");
+  for (const [key,label] of Object.entries(priceLabels)) {
+    const pair = element("div");
+    pair.append(element("dt",label+"（分）"),element("dd",money(rental[key])));
+    prices.append(pair);
+  }
+  const actions = element("div",null,"actions");
+  if (rental.status==="booked") {
+    for (const [name,label] of [["pickup","领用"],["cancel","取消预订"]]) {
+      const btn = button(label,()=>write("/api/rentals/"+ref+"/"+name,null,ref+(name==="pickup"?" 已领用":" 已取消")),name==="pickup"?"primary":"");
+      btn.dataset[name]=ref;
+      actions.append(btn);
+    }
+  }
+  if (active(rental)) for (const code of rental.codes) {
+    if (receipts.has(ref+"/"+code)) continue;
+    const btn = button("归还 "+code,()=>chooseReturn(ref,code));
+    btn.dataset.return = code;
+    actions.append(btn);
+  }
+  card.append(head,meta,prices);
+  if (actions.childElementCount) card.append(actions);
+  return card;
+}
+function ledger() {
+  const query = value("query"), state = $("state").value;
+  const matchingReturns = new Set(data.returns.filter(t=>t.ref.includes(query)).map(t=>t.rental));
+  const rows = data.rentals.filter(r => (!state || r.status===state) &&
+    (r.ref.includes(query) || r.codes.some(c=>c.includes(query)) || matchingReturns.has(r.ref)));
+  $("clear").hidden = !state && !query;
+  $("rental-total").textContent = rows.length===data.rentals.length ? rows.length : rows.length+" / "+data.rentals.length;
+  $("rentals").replaceChildren(...rows.map(ticket));
+  if (!rows.length) $("rentals").append(element("p",data.rentals.length?"没有匹配的租单，试试清空筛选。":"选好日期和设备，提交预订后在这里领用。","empty"));
+}
+function slips() {
+  const lines = document.createDocumentFragment();
+  for (const t of data.returns) {
+    const row = element("div",null,"slip");
+    for (const [key,summary] of [["归还单",t.ref],["租单 · 设备",t.rental+" · "+t.code],
+      ["扣款 / 退还（分）",money(t.damage)+" / "+money(t.refund)]]) {
+      const cell = element("div");
+      cell.append(element("small",key),element("strong",summary));
+      row.append(cell);
+    }
+    row.append(button("查看租单",()=>locateRental(t.rental)));
+    lines.append(row);
+  }
+  if (!data.returns.length) lines.append(element("p","归还后可在这里核对每台设备的扣款和退款。","empty"));
+  $("returns").replaceChildren(lines);
+}
+function controls() {
+  const blocked = busy || requiresSync;
+  if (blocked) cancelSwitch();
+  if (requiresSync) {
+    $("synced").textContent="账本待刷新";
+    previewBooking();
+    previewReturn();
+  }
+  for (const id of controlIds) {
+    $(id).querySelector("button.primary").disabled = blocked || (id==="settle" && !$("switch-return").hidden);
+    for (const input of $(id).querySelectorAll("input")) input.readOnly = busy;
+  }
+  for (const node of document.querySelectorAll("[data-pickup],[data-cancel],[data-return],.slot-name")) node.disabled = blocked;
+  $("refresh").disabled = busy;
+  $("retry").disabled = busy;
+}
+async function refresh(committed="") {
+  if (busy && !committed) return;
+  busy=true;
+  controls();
+  $("synced").textContent="正在读取账本";
+  try {
+    const response=await fetch("/api/desk",{cache:"no-store",signal:AbortSignal.timeout(15000)});
+    if (!response.ok) throw new Error();
+    const next=await response.json();
+    if (!next || !["assets","rentals","returns"].every(key=>Array.isArray(next[key]))) throw new Error();
+    data=next;
+    requiresSync=false;
+    indexDesk();
+    schedule();
+    ledger();
+    slips();
+    previewBooking();
+    previewReturn();
+    $("synced").textContent="已同步 "+new Date().toLocaleTimeString("zh-CN",{hour12:false});
+    notify(committed);
+  } catch {
+    requiresSync=true;
+    notify((committed ? committed+"，写入已完成，无需重复提交。" : "")+"读取失败，请重新读取账本。",true,true);
+  } finally {
+    busy=false;
+    controls();
+  }
+}
+async function write(path,body,result,form) {
+  if (busy || requiresSync) return;
+  busy=true;
+  controls();
+  clearErrors();
+  notify();
+  let response;
+  try {
+    const request = {method:"POST",signal:AbortSignal.timeout(15000)};
+    if (body) {
+      request.body=JSON.stringify(body);
+      request.headers={"Content-Type":"application/json"};
+    }
+    response=await fetch(path,request);
+  } catch {
+    requiresSync=true;
+    notify("网络中断，提交结果未知。请先重新读取账本，必要时使用原单号重试。",true,true);
+  }
+  if (!response?.ok) {
+    if (response) {
+      const detail=(await response.json().catch(()=>null))?.detail;
+      const reason=typeof detail==="string" ? detail : response.status===422 ? "请检查编号、金额和租期。" : "提交失败，请核对账本后再试。";
+      requiresSync = response.status >= 500;
+      notify(requiresSync ? "服务暂时不可用，提交结果未知。请重新读取账本后核对原单号。" : reason,true,requiresSync);
+    }
+    busy=false;
+    controls();
+    return;
+  }
+  if (form==="reserve") {
+    $("codes").value="";
+    $("rental-ref").value="";
+    previewBooking();
+    schedule();
+    controls();
+  } else if (form) {
+    $(form).reset();
+    if (form==="settle") previewReturn();
+  }
+  await refresh(response.status===200 && body ? result+" · 已记录，无需重复提交" : result);
+}
+function checkId(id) {
+  return deviceId.test(value(id)) || invalid(id,"编号需为 1 至 16 位大写字母或数字。");
+}
+function amount(id,min=1) {
+  const text=value(id);
+  return (/^\d+$/.test(text) && Number(text)>=min && Number(text)<=1000000) ||
+    invalid(id,"请输入 "+min+" 至 1000000 的整数金额（分）。");
+}
+function submitted(form,handler) {
+  $(form).addEventListener("submit",event=>{
+    event.preventDefault();
+    if (busy || requiresSync || (form==="settle" && !$("switch-return").hidden)) return;
+    clearErrors();
+    handler();
+  });
+}
+submitted("setup",()=>{
+  if (!checkId("asset-code") || !amount("daily") || !amount("deposit")) return;
+  const code=value("asset-code");
+  write("/api/assets",{code,daily:Number(value("daily")),deposit:Number(value("deposit"))},code+" 已登记","setup");
+});
+submitted("reserve",()=>{
+  if (!checkId("rental-ref")) return;
+  if (!validDate($("start").value)) return invalid("start","请选择有效的起日。");
+  if (!validPeriod()) return invalid("end","租期应为 1 至 30 天，止日应晚于起日。");
+  const codes=selectedCodes(), ref=value("rental-ref");
+  if (!codes.length || codes.length>6 || !codes.every(c=>deviceId.test(c)) || new Set(codes).size!==codes.length)
+    return invalid("codes","请填入 1 至 6 个不同的设备编号，用逗号分隔。");
+  write("/api/rentals",{ref,codes,start:$("start").value,end:$("end").value},ref+" 已预订","reserve");
+});
+submitted("settle",()=>{
+  if (!checkId("return-ref") || !checkId("rental") || !checkId("code") || !amount("damage",0)) return;
+  const ref=value("return-ref");
+  write("/api/returns",{ref,rental:value("rental"),code:value("code"),damage:Number(value("damage"))},ref+" 已归还","settle");
+});
+function showWeek(date) {
+  if (!validDate(date)) return;
+  base=date > "9999-12-25" ? "9999-12-25" : date;
+  schedule();
+  controls();
+}
+$("prev").onclick=()=>showWeek(shift(base,-7));
+$("next").onclick=()=>showWeek(shift(base,7));
+$("today").onclick=()=>showWeek(today());
+$("locate").onclick=()=>showWeek($("start").value);
+$("available").onchange=()=>{schedule(); controls();};
+$("query").oninput=()=>{ledger(); controls();};
+$("state").onchange=$("query").oninput;
+$("clear").onclick=()=>{
+  $("query").value="";
+  $("state").value="";
+  ledger();
+  controls();
+  $("query").focus();
+};
+for (const input of document.querySelectorAll("form input")) {
+  input.oninput=()=>{
+    input.removeAttribute("aria-invalid");
+    input.removeAttribute("aria-describedby");
+    if (input.form.id==="reserve") {
+      if (input.id !== "codes" && validPeriod()) {
+        try { sessionStorage.setItem(periodKey,JSON.stringify([$("start").value,$("end").value])); }
+        catch { /* Optional tab preference. */ }
+      }
+      if (input.id==="start" && validDate(input.value)) showWeek(input.value);
+      else { schedule(); controls(); }
+      previewBooking();
+    }
+    if (input.form.id==="settle") {
+      if (!$("switch-return").hidden) { cancelSwitch(); controls(); }
+      previewReturn();
+    }
+  };
+}
+for (const link of document.querySelectorAll("[data-jump]")) {
+  link.onclick=()=>{
+    const panel=$(link.dataset.jump);
+    jump(panel.querySelector("input") && panel.tagName==="FORM" ? panel.querySelector("input") : panel);
+  };
+}
+$("refresh").onclick=$("retry").onclick=()=>refresh();
+indexDesk();
+refresh();
+</script>
+</body>
+</html>

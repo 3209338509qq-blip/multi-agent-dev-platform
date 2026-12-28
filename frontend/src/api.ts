@@ -18,6 +18,11 @@ export interface Event {
   seq: number; type: string; task_id: string | null; payload: Record<string, unknown> | null; ts: string;
 }
 
+export function errorMessage(error: unknown) {
+  if (error instanceof DOMException && error.name === "TimeoutError") return "请求超时，请重试。";
+  return error instanceof Error ? error.message : "请检查网络后重试。";
+}
+
 async function checkedFetch(path: string, expected: string, options: RequestInit): Promise<Response> {
   const response = await fetch(BASE + path, options);
   if (!response.ok) {
@@ -459,12 +464,37 @@ export const previewArtifact = (id: string, path: string, version?: DeliveryVers
   request<ArtifactPreview>(artifactRoot(id, version) + "/artifacts/file?path=" + encodeURIComponent(path),
     { cache: "no-store", signal: AbortSignal.timeout(35000) });
 
-export async function downloadArtifacts(id: string, version?: DeliveryVersion, path?: string): Promise<void> {
+export type ZipCheck = { bytes: number } & (
+  { sha256: string; unchecked?: never } | { sha256?: never; unchecked: string }
+);
+
+async function checkZip(blob: Blob, headers: Headers, version?: DeliveryVersion): Promise<ZipCheck> {
+  const commit = headers.get("X-Delivery-Commit");
+  const digest = headers.get("Content-Digest");
+  const bytes = blob.size;
+  if (version && commit !== null && commit !== version.commit.toLowerCase()) {
+    throw new Error("交付版本不一致，已停止下载。请刷新交付记录后重试。");
+  }
+  // Old installations can still serve archives. Never label those as verified.
+  if (digest === null) return { bytes, unchecked: "服务端未提供校验值" };
+  const match = /^sha-256=:([A-Za-z0-9+/]{43}=):$/i.exec(digest);
+  if (!match || (version && !commit)) throw new Error("ZIP 校验信息不完整，已停止下载。");
+  if (!globalThis.crypto?.subtle) return { bytes, unchecked: "请通过 HTTPS 或本机地址启用校验" };
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", await blob.arrayBuffer()));
+  if (btoa(String.fromCharCode(...hash)) !== match[1]) {
+    throw new Error("ZIP 内容与校验值不一致，已停止下载。请重新下载。");
+  }
+  return { bytes, sha256: Array.from(hash, b => b.toString(16).padStart(2, "0")).join("") };
+}
+
+export async function downloadArtifacts(id: string, version?: DeliveryVersion, path?: string) {
   const root = artifactRoot(id, version) + (version ? "" : "/artifacts");
   const query = path === undefined ? "" : "?path=" + encodeURIComponent(path);
   const type = path === undefined ? "application/zip" : "application/octet-stream";
   const r = await checkedFetch(root + "/download" + query, type, { cache: "no-store", signal: AbortSignal.timeout(60000) });
-  const url = URL.createObjectURL(await r.blob());
+  const blob = await r.blob();
+  const check = path === undefined ? await checkZip(blob, r.headers, version) : undefined;
+  const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
   const suffix = version ? `-run-${version.run}-${version.commit.slice(0, 10)}` : "";
@@ -472,14 +502,17 @@ export async function downloadArtifacts(id: string, version?: DeliveryVersion, p
     : (version ? `run-${version.run}-` : "") + path.split("/").pop();
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return check;
 }
 
-export function listRuns(id: string, filters: {taskId: string; offset: number; limit: number; status: string; startSeq?: number},
-  lifetime?: AbortSignal) {
+export function listRuns(id: string, filters: {
+  taskId: string; offset: number; limit: number; status: string; startSeq?: number; sort?: "latest" | "duration";
+}, lifetime?: AbortSignal) {
   const { taskId, offset, limit, status, startSeq } = filters;
   const params = new URLSearchParams({ offset: String(offset), limit: String(limit) });
   if (startSeq) params.set("start_seq", String(startSeq));
   if (taskId) params.set("task_id", taskId);
   if (status) params.set("status", status);
+  if (filters.sort === "duration") params.set("sort", filters.sort);
   return projectRead<{ total: number; items: AgentRun[] }>(`/projects/${encodeURIComponent(id)}/runs?${params}`, lifetime);
 }

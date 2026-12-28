@@ -1,0 +1,18 @@
+{
+  "name": "镜场 · 设备租赁",
+  "label": "设备租赁",
+  "summary": "多件排期、领用、分批归还与押金结算",
+  "requirement": [
+    "开发中文单页应用「镜场 · 设备租赁」，给摄影器材店登记单台设备，按日期整单预订多台，领用或取消，逐台归还并结算押金。只记账，不接支付，不校验今天的日期。严格按以下接口和页面交付，保持代码简洁。",
+    "后端 Python 3.12，FastAPI + Pydantic v2，app.py 的 app。标准库 sqlite3，环境变量 DB_PATH 指定数据库，默认 rental.db，自动建表，重启保留。每请求独立连接，参数化 SQL，写入在同一 BEGIN IMMEDIATE 事务内先查重再校验业务，失败全部回滚，支持多进程并发。读工作台使用单个一致快照。",
+    "请求体、codes 数组元素和路径中的编号 code、ref、rental 均须完整匹配 1 至 16 位大写英文字母或数字，不接受末尾换行。金额单位分，daily、deposit 为 1 至 1000000，damage 为 0 至 1000000，均为严格 JSON 整数，拒绝字符串、布尔值和浮点数。start、end 只接受 YYYY-MM-DD 的真实日期字符串，拒绝紧凑数字和时间戳，天数为 end 减 start，限 1 至 30 天。字段不合法返回 422。",
+    "POST /api/assets 登记设备，接收并返回 {code,daily,deposit}，分别是编号、日租金和押金。POST /api/rentals 预订，接收 {ref,start,end,codes}，codes 是按提交顺序的编号数组，1 至 6 个且不重复，否则 422。任一设备不存在返回 404。日期区间含起日不含止日，首尾相接允许。同一设备已有未取消且该设备未归还的租单与新区间重叠则整单 409，detail 为“档期冲突”。",
+    "预订返回租单 {ref,start,end,codes,status,fee,deposit,held,damage,refund}。预订状态 booked，报价 fee 为日租金之和乘天数，deposit 为各设备押金之和。这两项固定。占用押金 held、累计损坏扣款 damage 和累计已退押金 refund 初始均为 0。",
+    "POST /api/rentals/{ref}/pickup 领用整单，booked 转 active，held 等于 deposit。若任一设备在别单已领用尚未归还，即使日期不冲突也返回 409，detail 为“设备未归还”。POST /api/rentals/{ref}/cancel 取消，只能从 booked 转 cancelled，立即释放档期。领用与取消互斥，相反动作 409，重复同一动作返回 200 当前租单（含归还后重放领用）。成功均为 200 当前租单，未知租单 404。",
+    "POST /api/returns 逐台归还，接收 {ref,rental,code,damage}，rental 是租单号。未知租单 404。未领用、非本单设备、已归还都返回 409。damage 超过该台押金返回 409，detail 为“扣款超过押金”。成功返回 {ref,rental,code,damage,refund}，本次 refund 等于该台押金减本次扣款。租单 held 减该台押金，damage 与 refund 各累加本次金额。仅释放该设备档期。部分归还状态 partial，全退完 closed。领用后始终满足 held+damage+refund=deposit。",
+    "登记、预订、归还各自以 code、ref、ref 为唯一键，允许跨类重号。首次创建 201。同类同号同请求重放 200 返回当前对象，不重复记账。比较预订时保留原始 codes 顺序。同号不同内容 409。失败不占单号。GET /api/desk 返回 {assets,rentals,returns}，三个数组分别为上述响应对象，初始均空，按各自创建先后倒序，更新不改变顺序。",
+    "前端只生成 index.html，中文、深青和暖白、适配 390px 手机无横向溢出。无外部资源，使用相对 URL 和 textContent，每个输入都有关联标签。登记输入 #asset-code #daily #deposit，按钮 #register。预订输入 #rental-ref #start #end #codes，日期用 date，设备编号用英文逗号分隔，按钮 #book。归还输入 #return-ref #rental #code #damage，按钮 #give-back。全部金额按分输入与显示。首次加载和成功后刷新全部列表。",
+    "列表 #assets 展示设备编号、日租和押金。#rentals 内用 [data-rental] 包裹每个租单，属性值为单号，展示单号、起止日期、设备、五项金额和中文状态（已预订、已领用、已取消、部分归还、已结清）。仅当租单 status 为 booked 时，才在该租单内创建领用 button[data-pickup] 与取消 button[data-cancel]，属性值均为单号，点击直接执行。成功后按新状态重新渲染，active、partial、closed、cancelled 都不得显示这两个按钮。#returns 显示归还单号、租单号、设备、扣款与退还。#error 持续显示中文错误到下一次操作，原样显示业务错误，不用弹窗。",
+    "后端只生成 app.py、requirements.txt（fastapi、pydantic>=2、uvicorn、httpx）和 tests/test_app.py。用 TestClient 和每个测试独立的临时数据库写至少 14 个简短独立 pytest 业务测试，覆盖日期、非法金额、多设备冲突回滚、相邻租期、重放、取消、领用互斥与分批结算。示例：A 日租 1200 押金 5000，B 日租 300 押金 2000，合租 3 天报价 4500。领用后归还 A 扣 250 退 4750，仍占用 2000。B 无损归还后占用 0，累计退 6750。"
+  ]
+}

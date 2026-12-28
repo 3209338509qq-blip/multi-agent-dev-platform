@@ -13,7 +13,13 @@ from zipfile import ZipFile, ZipInfo
 
 from delivery_bundle import SOURCES, write_bundle
 from delivery_stack import ROOT, gateway
-from verify_fulfillment import verify_application
+from verify_fulfillment import verify_application as verify_orders
+from verify_rental import verify_application as verify_rentals
+
+EXAMPLES = {
+    "fulfillment": ("/api/dashboard", verify_orders),
+    "rental": ("/api/desk", verify_rentals),
+}
 
 
 def source_zip(example: Path) -> bytes:
@@ -32,7 +38,8 @@ def source_zip(example: Path) -> bytes:
     return output.getvalue()
 
 
-def verify(package, expected, proof):
+def verify(package, expected, proof, scenario):
+    health, verify_application = EXAMPLES[scenario]
     # Read the generated package once. Do not run a previously unpacked copy.
     data = package.read_bytes()
     if sha256(data).hexdigest() != expected:
@@ -40,17 +47,17 @@ def verify(package, expected, proof):
     with TemporaryDirectory(dir=package.parent) as work:
         with ZipFile(BytesIO(data)) as archive:
             archive.extractall(work)
-        folder = Path(work) / "fulfillment-compose"
+        folder = Path(work) / f"{scenario}-compose"
         index = (folder / "src/frontend/index.html").read_bytes()
         command = [*shlex.split(os.getenv("COMPOSE", "docker compose")),
-                   "-p", "madp-fulfillment-verify-" + uuid4().hex[:12], "-f", "compose.yaml"]
-        env = dict(os.environ, FULFILLMENT_PORT="0")
-        with gateway(command, folder, env, index, "/api/dashboard", build=True) as (client, recreate, compose):
+                   "-p", f"madp-{scenario}-verify-" + uuid4().hex[:12], "-f", "compose.yaml"]
+        env = {**os.environ, scenario.upper() + "_PORT": "0"}
+        with gateway(command, folder, env, index, health, build=True) as (client, recreate, compose):
             compose("run", "--rm", "--no-deps", "-T", "-e", "DB_PATH=/tmp/test.db", "api",
                     "python", "-m", "pytest", "-q", "-p", "no:cacheprovider",
                     "-o", "asyncio_default_fixture_loop_scope=function")
             checks, races = verify_application(client, recreate, proof)
-            subprocess.run(["node", "frontend/scripts/check-fulfillment-ux.mjs", str(proof), str(client.base_url)],
+            subprocess.run(["node", f"frontend/scripts/check-{scenario}-ux.mjs", str(proof), str(client.base_url)],
                            cwd=ROOT, check=True, timeout=120)
     result = {"example_sha256": expected, "browser": proof.name, "checks": checks, "concurrency": races}
     (proof / "verified.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -59,13 +66,15 @@ def verify(package, expected, proof):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("scenario", choices=EXAMPLES)
     parser.add_argument("--test", action="store_true", help="Build and test in a new disposable Compose project")
     args = parser.parse_args()
-    root = ROOT / "dist/fulfillment-example"
+    scenario = args.scenario
+    root = ROOT / "dist" / f"{scenario}-example"
     root.mkdir(parents=True, exist_ok=True)
-    source = source_zip(ROOT / "examples/fulfillment")
-    digest = write_bundle(root, source, "fulfillment", example=True)
-    package = root / "fulfillment-compose.zip"
+    source = source_zip(ROOT / "examples" / scenario)
+    digest = write_bundle(root, source, scenario, example=True)
+    package = root / f"{scenario}-compose.zip"
     print(f"Example: {package} (SHA-256 {digest})")
     if args.test:
         browser = os.getenv("MADP_E2E_BROWSER", "chromium")
@@ -73,7 +82,7 @@ def main():
             parser.error("MADP_E2E_BROWSER must be chromium or webkit")
         proof = root / "checks" / digest[:12] / browser
         proof.mkdir(parents=True, exist_ok=True)
-        verify(package, digest, proof)
+        verify(package, digest, proof, scenario)
 
 
 if __name__ == "__main__":

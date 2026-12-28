@@ -26,7 +26,32 @@
   align-items: center;
   gap: 10px;
 }
-.artifact-browser .file-filter input { min-width: 0; }
+.artifact-browser .file-query {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+.artifact-browser .file-filter input { min-width: 0; min-height: 36px; }
+.artifact-browser .file-filter input:not(:placeholder-shown) { padding-right: 36px; }
+.artifact-browser .file-filter input::-webkit-search-cancel-button { display: none; }
+.artifact-browser .file-query button {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: 36px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--fg-secondary);
+  background: transparent;
+  display: grid;
+  place-items: center;
+}
+.artifact-browser .file-query button:hover { color: var(--accent); background: var(--accent-soft); }
+.artifact-browser .file-filter-note {
+  padding: 8px 12px;
+  color: var(--fg-secondary);
+  font-size: 12px;
+  border-bottom: 1px solid var(--line);
+}
 .artifact-browser .file-list summary {
   cursor: pointer;
   font: 600 12px/1.5 var(--font-mono);
@@ -41,6 +66,7 @@
 }
 .artifact-browser details .file-row { padding-inline-start: 28px; }
 .artifact-browser .file-row span { min-width: 0; }
+.artifact-browser .file-row mark { color: var(--accent-fg); background: var(--accent); border-radius: 2px; }
 .artifact-browser .file-row[aria-pressed="true"] { box-shadow: inset 3px 0 var(--accent); }
 .artifact-browser .file-list :focus-visible {
   outline: 2px solid var(--accent);
@@ -60,7 +86,10 @@
   flex: 1 1 180px;
   white-space: normal;
   overflow-wrap: anywhere;
+  scroll-margin-top: calc(var(--nav-offset, 71px) + 68px);
 }
+.artifact-browser .preview-bar .actions { min-width: 0; }
+.artifact-browser .preview-bar .file-return { color: var(--accent); font-family: var(--font-body); }
 .artifact-browser .file-preview .error-note,
 .artifact-browser .file-preview .subtle {
   font-family: var(--font-body);

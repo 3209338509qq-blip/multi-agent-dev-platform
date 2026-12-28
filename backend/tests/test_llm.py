@@ -177,13 +177,39 @@ async def test_deepseek_stops_retrying_at_token_cap():
     assert limits == [24000, 32768]
 
 
-async def test_other_compatible_endpoints_keep_existing_json_request():
+@pytest.mark.parametrize(("content", "reason"), [
+    ('{"files":[{"content":"private source"}]', "JSON 未闭合"),
+    ('{"files":[{"content":"private source', "JSON 未闭合"),
+    ('{"files":,"private source"}', "不是有效 JSON"),
+    ('{"files":[]} extra ```', "不是有效 JSON"),
+    ('{"files":[]}{"files":[]}```', "不是有效 JSON"),
+    ('{"files":[```', "未闭合"),
+])
+async def test_unusable_completions_are_rejected_without_echoing_source(content, reason):
+    def respond(request):
+        return httpx.Response(200, json={"choices": [
+            {"message": {"content": content}, "finish_reason": "stop"},
+        ]})
+
+    url = "https://compatible.example/v1"
+    provider = OpenAICompatProvider(url, "fixture", "test-model")
+    async with httpx.AsyncClient(base_url=url, transport=httpx.MockTransport(respond)) as client:
+        provider._client = client
+        with pytest.raises(SchemaValidationError, match=reason) as failure:
+            await provider.generate_json([ChatMessage(role="user", content="test")], schema={"required": ["files"]})
+        assert "private source" not in str(failure.value)
+
+
+@pytest.mark.parametrize("opening,closing", [
+    ("", ""), ("```json\n", "\n```"), ("", "```"), ("```JSON\n", ""),
+])
+async def test_other_compatible_endpoints_keep_existing_json_request(opening, closing):
     def respond(request):
         payload = json.loads(request.content)
         assert "response_format" not in payload
         assert "thinking" not in payload
         return httpx.Response(200, json={"choices": [
-            {"message": {"content": '```json\n{"result": true}\n```'}, "finish_reason": "stop"},
+            {"message": {"content": opening + '{"result": true, "code": "```"}' + closing}, "finish_reason": "stop"},
         ]})
 
     base_url = "https://compatible.example/v1"
@@ -192,7 +218,7 @@ async def test_other_compatible_endpoints_keep_existing_json_request():
         provider._client = client
         assert await provider.generate_json(
             [ChatMessage(role="user", content="test")], schema={"required": ["result"]},
-        ) == {"result": True}
+        ) == {"result": True, "code": "```"}
 
 
 # ---------- 真机 smoke test（MiMo） ----------

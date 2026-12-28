@@ -1,9 +1,7 @@
 import { useEffect, useState } from "react";
 import { useModalDialog } from "../components/useModalDialog";
-import {
-  getSystemConfig, updateSystemConfig, testLLMConnection,
-  type LLMTestResult,
-} from "../api";
+import { getSystemConfig, updateSystemConfig, testLLMConnection, type SystemConfig } from "../api";
+import "./SettingsModal.css";
 
 const PROVIDER_PRESETS = [
   { label: "DeepSeek", url: "https://api.deepseek.com/v1", model: "deepseek-chat" },
@@ -13,31 +11,63 @@ const PROVIDER_PRESETS = [
   { label: "本地 Ollama", url: "http://127.0.0.1:11434/v1", model: "qwen2.5-coder:14b" },
 ];
 
+function draftOf(config: SystemConfig) {
+  return {
+    baseUrl: config.llm_base_url, model: config.llm_model, sandbox: config.sandbox_backend || "local",
+    debug: String(config.debug_max_rounds), parallel: String(config.max_parallel_tasks),
+    budget: String(config.project_token_budget),
+  };
+}
+type Draft = ReturnType<typeof draftOf>;
+
+const limits = [
+  { field: "debug", label: "自动 Debug 最大轮次", min: 0, max: 10 },
+  { field: "parallel", label: "并行 Worker 数", min: 1, max: 8 },
+  { field: "budget", label: "单次 Token 预算（0 不限）", min: 0, max: 50000000 },
+] as const;
+
+// Match the server's rule for reusing an existing credential.
+const endpoint = (value: string) => value.trim().replace(/\/+$/, "");
+
+function validAddress(value: string) {
+  if (!/^https?:\/\/[^/]/i.test(value) || /[?#\s\\]|\$\{/.test(value)) return false;
+  try {
+    const url = new URL(value);
+    return !!url.hostname && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
+
+function messageOf(error: unknown) {
+  if (error instanceof DOMException && error.name === "TimeoutError") return "请求超时，请稍后重试。";
+  if (error instanceof TypeError) return "无法连接后端，请检查网络后重试。";
+  return error instanceof Error ? error.message : "请求失败，请重试。";
+}
+
 export default function SettingsModal({ onClose, onSaved }: {
   onClose: () => void;
   onSaved: () => void;
 }) {
-  const [baseUrl, setBaseUrl] = useState("");
-  const [savedUrl, setSavedUrl] = useState<string | null>(null);
-  const [model, setModel] = useState("");
+  const [saved, setSaved] = useState<SystemConfig | null>(null);
+  const [draft, setDraft] = useState<Draft | null>(null);
+  // Keep the entered secret out of both the saved snapshot and any persistent storage.
   const [apiKey, setApiKey] = useState("");
-  const [hasKey, setHasKey] = useState(false);
-  const [sandbox, setSandbox] = useState("local");
-  const [compose, setCompose] = useState(false);
-  const [debugRounds, setDebugRounds] = useState("");
-  const [tokenBudget, setTokenBudget] = useState("");
-  const [maxParallel, setMaxParallel] = useState("");
-
   const [attempt, setAttempt] = useState(0);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [error, setError] = useState("");
-  const [testResult, setTestResult] = useState<LLMTestResult | null>(null);
+  const [issue, setIssue] = useState<{ field: string; text: string } | null>(null);
+  const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
   const [savedMsg, setSavedMsg] = useState("");
   const busy = saving || testing;
-  const endpointChanged = savedUrl !== null && savedUrl.replace(/\/+$/, "") !== baseUrl.trim().replace(/\/+$/, "");
-  const reuseKey = hasKey && !endpointChanged;
+  const compose = saved?.compose_mode;
+  const baseline = saved && draftOf(saved);
+  const dirty = !!apiKey || !!(draft && baseline &&
+    (Object.keys(draft) as (keyof Draft)[]).some(field => draft[field] !== baseline[field]));
+  const endpointChanged = saved && draft && endpoint(saved.llm_base_url) !== endpoint(draft.baseUrl);
+  const reuseKey = !!saved?.has_api_key && !endpointChanged;
 
   useEffect(() => {
     let active = true;
@@ -46,62 +76,111 @@ export default function SettingsModal({ onClose, onSaved }: {
     getSystemConfig().then(
       cfg => {
         if (!active) return;
-        setBaseUrl(cfg.llm_base_url);
-        setSavedUrl(cfg.llm_base_url);
-        setModel(cfg.llm_model);
-        setHasKey(cfg.has_api_key);
-        setSandbox(cfg.sandbox_backend || "local");
-        setCompose(!!cfg.compose_mode);
-        setDebugRounds(String(cfg.debug_max_rounds));
-        setTokenBudget(String(cfg.project_token_budget));
-        setMaxParallel(String(cfg.max_parallel_tasks));
+        setSaved(cfg);
+        setDraft(draftOf(cfg));
         setLoading(false);
       },
       err => {
         if (!active) return;
-        setError(String(err));
+        setError(messageOf(err));
         setLoading(false);
       },
     );
     return () => { active = false; };
   }, [attempt]);
 
-  const dialog = useModalDialog(() => { if (!saving) onClose(); });
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = true; };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
+
+  function close() {
+    if (!saving && (!dirty || window.confirm("设置尚未保存，放弃本次修改并关闭？"))) onClose();
+  }
+  const dialog = useModalDialog(close);
+
+  useEffect(() => {
+    if (!issue) return;
+    const input = dialog.current?.querySelector<HTMLInputElement>("#cfg-" + issue.field);
+    input?.focus({ preventScroll: true });
+    input?.scrollIntoView({ block: "center" });
+  }, [dialog, issue]);
+
+  useEffect(() => {
+    if (testResult) dialog.current?.querySelector("#cfg-result")?.scrollIntoView({ block: "nearest" });
+  }, [dialog, testResult]);
 
   function clearFeedback() {
     setSavedMsg("");
     setError("");
-    setTestResult(null);
+    setIssue(null);
   }
 
-  function changeEndpoint(next: string) {
+  function changeEndpoint(next: string, model?: string) {
+    if (!draft) return;
     clearFeedback();
-    if (next !== baseUrl) setApiKey("");
-    setBaseUrl(next);
+    if (endpoint(next) !== endpoint(draft.baseUrl)) setApiKey("");
+    if (next !== draft.baseUrl || (model && model !== draft.model)) setTestResult(null);
+    setDraft({ ...draft, baseUrl: next, model: model ?? draft.model });
   }
 
-  function validModel() {
-    if (!baseUrl.trim() || !model.trim() || (!reuseKey && !apiKey.trim())) {
-      setError("请填写接口地址、模型名称和对应的 API Key");
-      return false;
-    }
-    return true;
+  function restore() {
+    if (!baseline || !window.confirm("还原为上次保存的设置？本次输入的修改会被清除。")) return;
+    setDraft(baseline);
+    setApiKey("");
+    setTestResult(null);
+    clearFeedback();
+    dialog.current?.querySelector<HTMLInputElement>("#cfg-base-url")?.focus();
+  }
+
+  function invalid(field: string, text: string) {
+    setIssue({ field, text });
+    return null;
+  }
+
+  function feedback(field: string) {
+    return issue?.field === field
+      ? <small id="cfg-issue" role="alert" className="cfg-issue">{issue.text}</small>
+      : null;
+  }
+
+  function hints(field: string, description?: string) {
+    const invalid = issue?.field === field;
+    return { "aria-invalid": invalid, "aria-describedby": invalid ? "cfg-issue" : description };
+  }
+
+  function connection() {
+    if (!draft) return null;
+    const url = draft.baseUrl.trim();
+    const model = draft.model.trim();
+    const key = apiKey.trim();
+    if (!validAddress(url)) return invalid("base-url", "请填写完整的 HTTP 或 HTTPS 地址，不含账号、密码、查询参数或片段。");
+    if (!model || /\$\{/.test(model)) return invalid("model", "请填写有效的模型名称。");
+    if (!reuseKey && !key) return invalid("api-key", "请填写当前接口地址对应的 API Key。");
+    if (/[^\x20-\x7e]|\$\{/.test(key)) return invalid("api-key", "API Key 格式无效，请检查是否包含非法字符。");
+    return { llm_base_url: url, llm_model: model, ...(key ? { llm_api_key: key } : {}) };
+  }
+
+  function redact(message: string) {
+    const key = apiKey.trim();
+    return key ? message.split(key).join("***") : message;
   }
 
   async function handleTest() {
-    if (busy || !validModel()) return;
+    if (busy) return;
+    const params = connection();
+    if (!params) return;
     setTesting(true);
-    setError("");
     setTestResult(null);
     try {
-      const res = await testLLMConnection({
-        llm_base_url: baseUrl.trim(),
-        llm_model: model.trim(),
-        ...(apiKey.trim() ? { llm_api_key: apiKey.trim() } : {}),
-      });
-      setTestResult(res);
+      const res = await testLLMConnection(params);
+      setTestResult({ ok: res.ok, text: res.ok
+        ? `连通成功 · ${redact(res.model)} · 延迟 ${res.latency_ms}ms`
+        : `连通失败（${res.latency_ms}ms） · ${redact(res.error || "请检查地址与密钥")}` });
     } catch (err) {
-      setError(String(err));
+      setTestResult({ ok: false, text: "连通失败 · " + redact(messageOf(err)) });
     } finally {
       setTesting(false);
     }
@@ -109,129 +188,127 @@ export default function SettingsModal({ onClose, onSaved }: {
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
-    if (busy || !validModel()) return;
+    if (busy || !draft) return;
+    const params = connection();
+    if (!params) return;
+    for (const { field, label, min, max } of limits) {
+      const value = Number(draft[field]);
+      if (!draft[field] || !Number.isInteger(value) || value < min || value > max) {
+        return invalid(field, `${label}须为 ${min} 至 ${max} 的整数。`);
+      }
+    }
     setSaving(true);
-    setError("");
-    setSavedMsg("");
+    clearFeedback();
     try {
       const updated = await updateSystemConfig({
-        llm_base_url: baseUrl.trim(),
-        llm_model: model.trim(),
-        ...(apiKey.trim() ? { llm_api_key: apiKey.trim() } : {}),
-        sandbox_backend: sandbox,
-        debug_max_rounds: Number(debugRounds),
-        project_token_budget: Number(tokenBudget),
-        max_parallel_tasks: Number(maxParallel),
+        ...params, sandbox_backend: draft.sandbox, debug_max_rounds: Number(draft.debug),
+        project_token_budget: Number(draft.budget), max_parallel_tasks: Number(draft.parallel),
       });
-      setHasKey(updated.has_api_key);
-      setSavedUrl(updated.llm_base_url);
+      if (!updated.has_api_key || updated.llm_model !== params.llm_model ||
+          endpoint(updated.llm_base_url) !== endpoint(params.llm_base_url)) setTestResult(null);
+      setSaved(updated);
+      setDraft(draftOf(updated));
       setApiKey("");
-      setSavedMsg(`已保存到 ${compose ? "Compose 数据卷" : ".env"}，下次运行将使用新设置。`);
+      setSavedMsg(`已保存到 ${updated.compose_mode ? "Compose 数据卷" : ".env"}，下次运行将使用新设置。`);
       onSaved();
     } catch (err) {
-      setError(String(err));
+      setError("保存失败 · " + redact(messageOf(err)));
     } finally {
       setSaving(false);
     }
   }
 
   return (
-    <div className="modal-backdrop" role="presentation" onClick={e => { if (e.target === e.currentTarget && !saving) onClose(); }}>
-      <div ref={dialog} tabIndex={-1} className="panel modal-card" role="dialog" aria-modal="true" aria-label="模型与运行设置">
+    <div className="modal-backdrop settings-backdrop" role="presentation" onClick={e => { if (e.target === e.currentTarget) close(); }}>
+      <div ref={dialog} tabIndex={-1} className="panel modal-card settings-dialog" role="dialog" aria-modal="true" aria-label="模型与运行设置">
         <div className="section-head">
           <h2>模型与运行设置</h2>
-          <button type="button" disabled={saving} onClick={onClose} className="button compact ghost" aria-label="关闭设置">✕</button>
+          {dirty && <small>未保存</small>}
+          <button type="button" disabled={saving} onClick={close} className="button compact ghost" aria-label="关闭设置">✕</button>
         </div>
 
         {loading ? (
-          <p className="empty">正在读取配置…</p>
-        ) : savedUrl === null ? (
+          <p className="empty" role="status">正在读取配置…</p>
+        ) : !saved || !draft ? (
           <div className="form-panel">
             <p role="alert" className="error-note">无法读取配置 · {error}</p>
             <button type="button" className="button" onClick={() => setAttempt(n => n + 1)}>重新读取</button>
           </div>
         ) : (
-          <form className="form-panel" onChange={clearFeedback} onSubmit={handleSave}>
-            <div className="preset-row" aria-label="模型服务预设">
+          <form className="form-panel" noValidate onChange={clearFeedback} onSubmit={handleSave}>
+            <div className="preset-row" role="group" aria-label="模型服务预设">
               {PROVIDER_PRESETS.map(p => (
-                <button
-                  key={p.label}
-                  type="button"
-                  className="preset-chip"
-                  disabled={busy}
-                  onClick={() => { changeEndpoint(p.url); setModel(p.model); }}
-                >
-                  {p.label}
-                </button>
+                <button key={p.label} type="button" className="preset-chip" disabled={busy}
+                  aria-pressed={endpoint(draft.baseUrl) === p.url && draft.model === p.model}
+                  onClick={() => changeEndpoint(p.url, p.model)}>{p.label}</button>
               ))}
             </div>
 
             <label htmlFor="cfg-base-url">模型接口地址（OpenAI 兼容 Base URL）</label>
-            <input id="cfg-base-url" disabled={busy} maxLength={500} type="url" value={baseUrl} onChange={e => changeEndpoint(e.target.value)} required />
-            {compose && <small className="subtle">请填写后端容器可访问的地址。localhost 和 127.0.0.1 指向容器自身。</small>}
+            <input id="cfg-base-url" disabled={busy} maxLength={500} type="url" value={draft.baseUrl}
+              spellCheck={false} autoCapitalize="none" autoComplete="off" {...hints("base-url", compose ? "cfg-compose" : undefined)}
+              onChange={e => changeEndpoint(e.target.value)} required />
+            {feedback("base-url")}
+            {compose && <small id="cfg-compose" className="subtle">请填写后端容器可访问的地址。localhost 和 127.0.0.1 指向容器自身。</small>}
 
             <label htmlFor="cfg-model">模型名称（Model ID）</label>
-            <input id="cfg-model" disabled={busy} maxLength={200} value={model} onChange={e => setModel(e.target.value)} required />
+            <input id="cfg-model" disabled={busy} maxLength={200} value={draft.model} spellCheck={false} autoCapitalize="none"
+              {...hints("model")}
+              onChange={e => { setDraft({ ...draft, model: e.target.value }); setTestResult(null); }} required />
+            {feedback("model")}
 
             <label htmlFor="cfg-api-key">API Key {reuseKey ? "（已配置，留空保持不变）" : "（必填）"}</label>
-            <input
-              id="cfg-api-key"
-              type="password"
-              disabled={busy}
-              maxLength={500}
-              required={!reuseKey}
-              autoComplete="off"
-              value={apiKey}
-              onChange={e => setApiKey(e.target.value)}
-              placeholder={reuseKey ? "••••••••••••••••（已配置）" : "sk-..."}
-            />
-            {hasKey && endpointChanged && <small className="subtle">地址已更改，请填写新地址的密钥。原密钥不会发送至新地址。</small>}
+            <input id="cfg-api-key" type="password" disabled={busy} maxLength={500} required={!reuseKey}
+              autoComplete="off" value={apiKey} {...hints("api-key", saved.has_api_key && endpointChanged ? "cfg-new-key" : undefined)}
+              onChange={e => { setApiKey(e.target.value); setTestResult(null); }}
+              placeholder={reuseKey ? "••••••••••••••••（已配置）" : "sk-..."} />
+            {feedback("api-key")}
+            {saved.has_api_key && endpointChanged && <small id="cfg-new-key" className="subtle">地址已更改，请填写新地址的密钥。原密钥不会发送至新地址。</small>}
 
-            <label htmlFor="cfg-sandbox">测试执行沙箱</label>
-            <select id="cfg-sandbox" disabled={busy} value={sandbox} onChange={e => setSandbox(e.target.value)}>
-              <option value="local">{compose ? "后端容器内的 Python 虚拟环境" : "本地 Python 虚拟环境"}</option>
-              <option value="docker" disabled={compose}>Docker 容器沙箱（无外网、只读源码）</option>
-            </select>
-            <small className="subtle">{compose
+            <div className="cfg-test">
+              <button type="button" onClick={handleTest} disabled={busy} className="button" aria-describedby="cfg-billing">
+                {testing ? "测试中..." : "测试连通性"}
+              </button>
+              <small id="cfg-billing" className="subtle">测试会向当前模型发送简短请求，可能产生费用。不会保存配置或重跑项目。</small>
+            </div>
+            {testResult && <p id="cfg-result" role="status" className={testResult.ok ? "success-note" : "error-note"}>{testResult.text}</p>}
+
+            <label className="cfg-run" htmlFor="cfg-sandbox">测试执行沙箱</label>
+            <div className="cfg-select">
+              <select id="cfg-sandbox" disabled={busy} value={draft.sandbox} aria-describedby="cfg-sandbox-note"
+                onChange={e => setDraft({ ...draft, sandbox: e.target.value })}>
+                <option value="local">{compose ? "后端容器内的 Python 虚拟环境" : "本地 Python 虚拟环境"}</option>
+                <option value="docker" disabled={compose}>Docker 容器沙箱（无外网、只读源码）</option>
+              </select>
+            </div>
+            <small id="cfg-sandbox-note" className="subtle">{compose
               ? "Compose 未连接宿主 Docker。虚拟环境内的代码可访问容器文件、工作区和网络，请仅运行可信代码。"
-              : sandbox === "docker"
+              : draft.sandbox === "docker"
               ? "需要运行中的 Docker 和已预装测试依赖的 madp-test:local 镜像。条件不满足时测试会停止，不会切换到本地执行。"
               : "虚拟环境仅隔离 Python 依赖。生成的代码仍可访问本机文件和网络，请仅运行可信代码。"}</small>
 
             <div className="modal-grid">
-              <div>
-                <label htmlFor="cfg-debug">自动 Debug 最大轮次</label>
-                <input id="cfg-debug" disabled={busy} required type="number" min={0} max={10} value={debugRounds} onChange={e => setDebugRounds(e.target.value)} />
-              </div>
-              <div>
-                <label htmlFor="cfg-parallel">并行 Worker 数</label>
-                <input id="cfg-parallel" disabled={busy} required type="number" min={1} max={8} value={maxParallel} onChange={e => setMaxParallel(e.target.value)} />
-              </div>
-              <div>
-                <label htmlFor="cfg-budget">单次 Token 预算（0 不限）</label>
-                <input id="cfg-budget" disabled={busy} required type="number" min={0} max={50000000} value={tokenBudget} onChange={e => setTokenBudget(e.target.value)} />
-              </div>
+              {limits.map(({ field, label, min, max }) => (
+                <div key={field}>
+                  <label htmlFor={"cfg-" + field}>{label}</label>
+                  <input id={"cfg-" + field} disabled={busy} required type="number" min={min} max={max} inputMode="numeric"
+                    value={draft[field]} onChange={e => setDraft({ ...draft, [field]: e.target.value })}
+                    {...hints(field)} />
+                  {feedback(field)}
+                </div>
+              ))}
             </div>
 
-            {error && <p role="alert" className="error-note">{error}</p>}
-            {savedMsg && <p role="status" className="success-note">{savedMsg}</p>}
-            {testResult && (
-              <p role="status" className={testResult.ok ? "success-note" : "error-note"}>
-                {testResult.ok
-                  ? `连通成功 · ${testResult.model} · 延迟 ${testResult.latency_ms}ms`
-                  : `连通失败（${testResult.latency_ms}ms）：${testResult.error || "请检查地址与密钥"}`}
-              </p>
-            )}
-
-            <small className="subtle">测试连通性会向当前模型发送简短请求，可能产生费用。测试不会保存配置或重跑项目。</small>
-            <div className="actions">
-              <button type="submit" disabled={saving || testing} className="button primary">
-                {saving ? "保存中..." : "保存并热生效"}
-              </button>
-              <button type="button" onClick={handleTest} disabled={saving || testing} className="button">
-                {testing ? "测试中..." : "测试连通性"}
-              </button>
-              <button type="button" disabled={saving} onClick={onClose} className="button ghost">关闭</button>
+            <div className="cfg-footer">
+              {error && <p role="alert" className="error-note">{error}</p>}
+              {savedMsg && <p role="status" className="success-note">{savedMsg}</p>}
+              <div className="actions">
+                <button type="submit" disabled={busy} className="button primary">
+                  {saving ? "保存中..." : "保存并热生效"}
+                </button>
+                {dirty && <button type="button" onClick={restore} disabled={busy} className="button">还原设置</button>}
+                <button type="button" disabled={saving} onClick={close} className="button ghost">关闭</button>
+              </div>
             </div>
           </form>
         )}

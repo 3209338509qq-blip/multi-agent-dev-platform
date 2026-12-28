@@ -1,0 +1,68 @@
+.settings-backdrop { grid-template-columns: minmax(0, 1fr); }
+.settings-dialog { overscroll-behavior: contain; }
+.settings-dialog .section-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--glass-surface-strong);
+}
+.settings-dialog .section-head small { color: var(--warn); font-weight: 600; }
+.settings-dialog .section-head button { margin-inline-start: auto; }
+.settings-dialog .form-panel { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+.settings-dialog form.form-panel { --pad: 24px; padding: 16px var(--pad) 0; }
+.settings-dialog .form-panel :is(input, select, button, #cfg-result) { min-width: 0; scroll-margin-block: 86px 92px; }
+.cfg-select { position: relative; }
+/* The default macOS WebKit menu can remain 23px tall despite min-height. */
+.settings-dialog .cfg-select select { appearance: none; min-height: 42px; padding-inline-end: 32px; }
+.cfg-select::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  top: calc(50% - 6px);
+  right: 15px;
+  width: 8px;
+  height: 8px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+}
+.settings-dialog .form-panel small { font-size: 12px; }
+.settings-dialog .preset-chip { min-height: 34px; }
+.settings-dialog .preset-chip[aria-pressed=true] {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.settings-dialog .form-panel input[aria-invalid=true] { border-color: var(--crit); }
+.cfg-issue { display: block; color: var(--crit); }
+.cfg-test { display: flex; gap: 10px; align-items: center; }
+.cfg-run { border-top: 1px solid var(--line); padding-top: 14px; margin-top: 4px; }
+.settings-dialog .modal-grid { align-items: start; }
+.settings-dialog .modal-grid label { display: block; margin-bottom: 4px; }
+.cfg-footer {
+  background: var(--glass-surface-strong);
+  margin: 4px calc(-1 * var(--pad)) 0;
+  padding: 10px var(--pad);
+  border-top: 1px solid var(--line);
+}
+.cfg-footer p { max-height: 16dvh; overflow: auto; margin-bottom: 8px; }
+.cfg-footer .actions { justify-content: flex-end; }
+@media (min-height: 500px) {
+  .cfg-footer { position: sticky; bottom: 0; }
+}
+@media (max-width: 680px) {
+  .settings-dialog form.form-panel { --pad: 16px; }
+  .settings-dialog .section-head { padding: 6px 14px; gap: 6px; }
+  .settings-dialog :is(.button, .button.compact, .preset-chip, input, select) { min-height: 44px; }
+  .settings-dialog .section-head button { min-width: 44px; }
+  .settings-dialog :is(input, select) { font-size: 16px; }
+  .settings-dialog .preset-row { display: flex; flex-wrap: wrap; }
+  .settings-dialog .preset-chip { flex-grow: 1; }
+  .settings-dialog .modal-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .settings-dialog .modal-grid > :last-child { grid-column: 1 / -1; }
+  .settings-dialog .actions .button { flex-grow: 1; padding-inline: 10px; }
+}
+@media (max-width: 420px) {
+  .cfg-test { flex-direction: column; align-items: stretch; gap: 6px; }
+  .cfg-test small { order: -1; }
+}

@@ -1,6 +1,16 @@
 .cmd-palette {
   display: flex;
   flex-direction: column;
+  min-width: 0;
+}
+
+.cmd-input-row:focus-within {
+  border-bottom-color: var(--accent);
+}
+
+.cmd-input-row input::placeholder {
+  color: var(--muted);
+  opacity: 1;
 }
 
 .cmd-keys {
@@ -9,16 +19,62 @@
   white-space: nowrap;
 }
 
-.cmd-view {
-  min-height: 44px;
+.cmd-palette .cmd-list {
+  min-height: 0;
+  grid-template-columns: minmax(0, 1fr);
+  overscroll-behavior: contain;
 }
 
-.cmd-view .cmd-item-main {
+.cmd-group + .cmd-group {
+  margin-top: 4px;
+  border-top: 1px solid var(--line);
+}
+
+.cmd-heading {
+  padding: 7px 12px 2px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.cmd-group .cmd-item {
+  min-height: 38px;
+  padding-block: 6px;
+}
+
+.cmd-group .cmd-item:first-of-type {
+  scroll-margin-block-start: 30px;
+}
+
+.cmd-group .cmd-item-main {
   flex: 1;
+}
+
+.cmd-group .cmd-item svg,
+.cmd-group .run-chip,
+.cmd-current {
+  flex-shrink: 0;
+}
+
+.cmd-current {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--good);
+}
+
+.cmd-footer {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.cmd-footer [role="status"] {
+  margin-right: auto;
 }
 
 @media (max-width: 680px) {
@@ -28,5 +84,16 @@
 
   .cmd-keys {
     display: none;
+  }
+
+  .cmd-palette .button.compact,
+  .cmd-group .cmd-item {
+    min-height: 44px;
+    padding-inline: 9px;
+  }
+
+  .cmd-palette .cmd-input-row,
+  .cmd-footer {
+    padding: 6px 10px;
   }
 }

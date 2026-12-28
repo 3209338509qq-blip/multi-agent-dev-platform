@@ -18,10 +18,10 @@ from zipfile import ZipFile
 import httpx
 
 from check_compose import ROOT, UP, isolated_stack, wait_ready
-from live_delivery import BOOKING, DISCOUNT, FULFILLMENT, INVENTORY, TRANSFER, run_project, verify
+from live_delivery import BOOKING, DISCOUNT, FULFILLMENT, INVENTORY, RENTAL, TRANSFER, run_project, verify
 
 SCENARIOS = {"discount": DISCOUNT, "inventory": INVENTORY, "booking": BOOKING, "transfer": TRANSFER,
-             "fulfillment": FULFILLMENT}
+             "fulfillment": FULFILLMENT, "rental": RENTAL}
 
 sys.path.insert(0, str(ROOT / "backend"))
 MAX_CALLS = 12

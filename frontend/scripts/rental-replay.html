@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>设备租赁 · 验收回放</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:light dark;--paper:light-dark(#f4f4ed,#101c1e);--panel:light-dark(#fffefa,#17282a);--ink:light-dark(#102f30,#f1f5ed);--sub:light-dark(#526667,#b3c4c0);--line:light-dark(#dbe2db,#384b4d);--green:light-dark(#006b5c,#6fd8c0);--orange:light-dark(#92470a,#ffbf73)}
+body,h1,h2,p,dl,dd{margin:0}
+body{background:var(--paper);color:var(--ink);font:15px/1.5 system-ui,sans-serif;overflow-wrap:anywhere}
+main{max-width:1050px;margin:auto;padding:clamp(12px,3vw,36px)}
+header,.panel,.line,.split,.tools,.stat{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header,.line,.split{justify-content:space-between}
+header{padding:10px 0 20px}
+h1{font:650 clamp(24px,3vw,36px)/1.3 Georgia,serif;letter-spacing:.02em}
+h2{font-size:18px}
+small,dt,p,footer{color:var(--sub);font-size:13px}
+p{margin-top:6px}
+.panel,article{border-radius:18px;background:var(--panel);border:1px solid var(--line);padding:clamp(14px,2vw,24px)}
+.panel{display:grid;gap:16px}
+select,button{border:1px solid var(--line);padding:8px 14px;color:inherit;border-radius:12px;background:var(--panel);font:inherit;min-height:44px;max-width:100%;cursor:pointer}
+select{width:100%}
+button:disabled{opacity:.5;cursor:default}
+button:enabled:hover{border-color:var(--green)}
+#next{background:#006859;color:white;border-color:transparent}
+input{width:100%;accent-color:var(--green);margin:0;cursor:pointer;height:36px}
+:focus-visible{outline:3px solid var(--green);outline-offset:2px}
+#summary{font-size:15px;font-weight:620;color:var(--green);margin:0}
+#summary[data-warning=true]{color:var(--orange)}
+.balance{padding:22px;background:#083637;color:white;border-radius:16px}
+.balance dt{color:#c3ded8}
+.balance dd{font-size:clamp(20px,3.2vw,36px)}
+dd,code,#engine,#counter{font-family:ui-monospace,monospace;font-weight:600}
+dl{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+#bar{height:9px;display:flex;border-radius:5px;overflow:hidden;background:#476668;margin:14px 0 6px}
+#bar span{background:#82dbcf}
+#bar span:nth-child(2){background:#ffbb6e}
+#bar span:last-child{background:#e2efe1}
+.tools{gap:8px}
+#engine,article strong{font-size:14px;color:var(--green)}
+.split{margin:26px 0 12px}
+#cards{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(min(100%,380px),1fr))}
+article dl{margin-top:14px}
+article dd{font-size:18px}
+code{font-size:16px}
+footer{margin-top:24px}
+@media(max-width:560px){.balance{padding:14px}.panel{gap:10px}.tools{width:100%}.tools button{flex:1;padding-inline:6px}.line{gap:8px}}
+</style>
+<main>
+  <header><div><h1>设备租赁 · 验收回放</h1><p>按实际操作顺序核对租单，所有金额以分计。</p></div><span id="engine"></span></header>
+  <section class="panel" aria-label="操作记录">
+    <div class="line"><b id="counter"></b><div class="tools">
+      <button id="prev">上一步</button><button id="next">下一步</button><button id="conflict">下个拦截</button>
+    </div></div>
+    <select id="steps" aria-label="选择操作"></select>
+    <input type="range" id="position" aria-label="操作进度" min="1" step="1">
+    <p id="summary" role="status"></p>
+    <div class="balance">
+      <dl id="total"></dl>
+      <div id="bar" aria-hidden="true"><span></span><span></span><span></span></div>
+      <small style="color:#d0e6db" id="deposits"></small>
+    </div>
+  </section>
+  <div class="split"><h2>租单明细</h2><small id="count"></small></div>
+  <section id="cards" aria-label="租单明细"></section>
+  <footer>当前回放只包含本次浏览器测试创建的租单。桌面与窄屏使用同一账本，已对照页面和 API 核验。此页面离线运行，不会写入数据。</footer>
+</main>
+<script type="application/json" id="evidence">__REPLAY__</script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const { steps, engine, labels } = JSON.parse($("evidence").textContent);
+const money = value => value.toLocaleString("zh-CN");
+const fields = ["held","damage","refund"], names = ["占用押金","累计扣款","已退押金"];
+const titles = {register:"登记设备", book:"预订", pickup:"领用", cancel:"取消租单", return:"归还", initial:"初始账本"};
+function title(step) {
+  const [action,ref] = step.split(" ");
+  if (action==="reload") return step.includes("partial") ? "刷新核对部分归还" : "刷新核对最终结算";
+  return action==="initial" ? titles.initial : titles[action]+" · "+ref;
+}
+function tag(type,text) {
+  const node = document.createElement(type);
+  node.textContent=text;
+  return node;
+}
+function balances(row) {
+  return fields.map((field,i)=>{
+    const item=document.createElement("div");
+    item.append(tag("dt", names[i]),tag("dd",money(row[field])));
+    return item;
+  });
+}
+function card(row) {
+  const node=document.createElement("article"), head=document.createElement("div");
+  head.className="line";
+  head.append(tag("code",row.ref), tag("strong",labels[row.status]));
+  const amounts=document.createElement("dl");
+  amounts.append(...balances(row));
+  node.append(head,tag("p",row.start+" 至 "+row.end+" · "+row.codes.join("、")),
+    tag("p","租金 "+money(row.fee)+" · 约定押金 "+money(row.deposit)),amounts);
+  return node;
+}
+let index=0;
+function show(i) {
+  if (!steps[i]) return;
+  index=i;
+  const {width,step,reason,rentals}=steps[i];
+  $("counter").textContent="第 "+(i+1)+" / "+steps.length+" 步 · "+width+" px";
+  $("steps").selectedIndex=i;
+  $("position").value=i+1;
+  $("position").setAttribute("aria-valuetext",title(step));
+  $("prev").disabled=i===0;
+  $("next").disabled=i===steps.length-1;
+  $("summary").dataset.warning=String(!!reason);
+  $("summary").textContent=reason ? "已拦截 · "+reason+"，账本未变更" : title(step)+" · 核对通过";
+  const funded=rentals.filter(r=>["active","partial","closed"].includes(r.status));
+  const sum=field=>funded.reduce((n,r)=>n+r[field],0);
+  const deposit=sum("deposit");
+  $("total").replaceChildren(...balances(Object.fromEntries(fields.map(k=>[k,sum(k)]))));
+  fields.forEach((field,j)=>$("bar").children[j].style.width=(deposit?100*sum(field)/deposit:0)+"%");
+  $("deposits").textContent="已领用租单押金合计 "+money(deposit)+" 分，含已结清租单";
+  $("count").textContent=rentals.length+" 张 · 按创建时间倒序";
+  $("cards").replaceChildren(...(rentals.length?rentals.map(card):[tag("p","尚未创建租单")]));
+}
+$("engine").textContent=engine==="webkit"?"WebKit":"Chromium";
+steps.forEach(({width,step,reason},i)=>{
+  $("steps").add(new Option((i+1)+" · "+width+"px · "+title(step)+(reason?" · 拦截":""),i));
+});
+$("position").max=steps.length;
+$("position").oninput=()=>show(Number($("position").value)-1);
+$("steps").onchange=()=>show($("steps").selectedIndex);
+$("next").onclick=()=>show(index+1);
+$("prev").onclick=()=>show(index-1);
+$("conflict").onclick=()=>{
+  const next=steps.findIndex((step,i)=>i>index && step.reason);
+  show(next<0 ? steps.findIndex(step=>step.reason) : next);
+};
+show(Math.max(0,steps.findIndex(step=>step.rentals.some(r=>r.status==="partial"))));
+</script>
+</html>

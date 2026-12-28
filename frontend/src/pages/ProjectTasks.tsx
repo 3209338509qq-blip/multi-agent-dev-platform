@@ -4,6 +4,7 @@ import type { AgentRun, Connection, Event, ProjectMetrics, Task } from "../api";
 import { buildTaskGraph, ROLES, TASK_STATUS } from "../components/taskGraph";
 import { projectStatus } from "../status";
 import { runTimeline } from "./runTimeline";
+import { escapeSearch } from "./textSearch";
 import "./ProjectTasks.css";
 
 const eventNames: Record<string, string> = {
@@ -116,16 +117,27 @@ function describeEvent(e: Event, taskRole?: string) {
   return { role, label, detail: typeof error === "string" ? error : "" };
 }
 
-const EventRow = memo(function EventRow({ event: e, taskRole }: { event: Event; taskRole?: string }) {
-  const { label, detail } = describeEvent(e, taskRole);
+// Highlight one occurrence per field so even a very repetitive traceback has
+// a bounded number of DOM nodes. Use the original text's Unicode offsets.
+function highlight(text: string, pattern: RegExp | null) {
+  const match = pattern?.exec(text);
+  if (!match) return text;
+  return <>{text.slice(0, match.index)}<mark>{match[0]}</mark>{text.slice(match.index + match[0].length)}</>;
+}
+
+const EventRow = memo(function EventRow({ event: e, taskRole, pattern }: {
+  event: Event; taskRole?: string; pattern: RegExp | null;
+}) {
+  const { role, label, detail } = describeEvent(e, taskRole);
   const timestamp = Date.parse(e.ts);
   return (
     <div data-event-seq={e.seq} className="event-row" data-event-kind={e.type.includes("fail") ? "failed" : e.type.includes("complete") ? "success" : "neutral"}>
       <time dateTime={e.ts}>{Number.isFinite(timestamp) ? eventTime.format(timestamp) : "—"}</time>
       <div>
-        {label && <span>{label}</span>}
-        <small>{e.type}</small>
-        {detail && <p>{detail}</p>}
+        {label && <span>{highlight(label, pattern)}</span>}
+        {role && pattern?.test(role) && <code>{highlight(role, pattern)}</code>}
+        <small>{highlight(e.type, pattern)}</small>
+        {detail && <p>{highlight(detail, pattern)}</p>}
       </div>
     </div>
   );
@@ -138,6 +150,7 @@ const BATCH = 100;
 function useEventWindow(total: number, scope: string, visible: boolean) {
   const log = useRef<HTMLDivElement>(null);
   const position = useRef(0);
+  const followed = useRef({ scope: "", end: 0 });
   const [page, setPage] = useState<{ start: number; end: number }>();
   const end = page?.end ?? total;
   const start = page?.start ?? Math.max(0, end - BATCH);
@@ -145,15 +158,30 @@ function useEventWindow(total: number, scope: string, visible: boolean) {
   useLayoutEffect(() => { setPage(undefined); }, [scope]);
   useLayoutEffect(() => {
     const el = log.current;
-    if (!visible || !el) return;
+    if (!visible || !el) {
+      followed.current = { scope: "", end: 0 };
+      return;
+    }
     // Writing the same position can interrupt a native smooth scroll in WebKit.
-    if (!page) el.scrollTop = el.scrollHeight;
-    else if (el.scrollTop !== position.current) el.scrollTop = position.current;
+    if (!page) {
+      el.scrollTop = el.scrollHeight;
+      // The latest traceback can be taller than the log. Show its first hit
+      // on a new result without moving the surrounding page or search field.
+      if (followed.current.scope !== scope || followed.current.end !== end) {
+        const hit = el.lastElementChild?.querySelector("mark")?.getClientRects()[0];
+        if (hit) {
+          const offset = hit.top - el.getBoundingClientRect().top;
+          if (offset < 0) el.scrollTop += offset - 24;
+        }
+        followed.current = { scope, end };
+      }
+      position.current = el.scrollTop;
+    } else if (el.scrollTop !== position.current) el.scrollTop = position.current;
   }, [visible, page, scope, end]);
 
   function onScroll() {
     const el = log.current;
-    if (!visible || !el) return;
+    if (!visible || !el || (!page && el.scrollTop === position.current)) return;
     position.current = el.scrollTop;
     const bottom = el.scrollHeight - el.clientHeight - el.scrollTop < 12;
     if (!bottom && !page) setPage({ start, end });
@@ -199,6 +227,10 @@ export default memo(function ProjectTasks({
   const [eventFilter, setEventFilter] = useState("");
   const [failuresOnly, setFailuresOnly] = useState(false);
   const [round, setRound] = useState("");
+  // The event feed is immutable and append-only. Keep a stable search space
+  // during manual pause, even when changing filters or switching tabs.
+  const [snapshot, setSnapshot] = useState<Event[]>();
+  const history = snapshot ?? events;
   const searchInput = useRef<HTMLInputElement>(null);
   const inspector = useRef<HTMLElement>(null);
   const previousSelection = useRef("");
@@ -224,26 +256,29 @@ export default memo(function ProjectTasks({
   }, [metrics]);
 
   const selected = taskMap.get(selectedId);
-  const search = eventFilter.toLowerCase().trim();
-  const rounds = useMemo(() => visible ? runTimeline(events) : [], [visible, events]);
+  const search = eventFilter.trim();
+  const pattern = useMemo(() => search ? new RegExp(escapeSearch(search), "iu") : null, [search]);
+  const rounds = useMemo(() => visible ? runTimeline(history) : [], [visible, history]);
   const matches = useMemo(() => {
     if (!visible) return [];
-    if (!round && !selected && !failuresOnly && !search) return events;
+    if (!round && !selected && !failuresOnly && !pattern) return history;
     const index = rounds.findIndex(r => String(r.start?.seq ?? r.end?.seq) === round);
     if (round && index < 0) return [];
     // Timeline is newest first. A lost terminal event ends at the next start.
     // With only a terminal snapshot, never infer which earlier events belong to it.
     const first = round ? Number(round) : 0;
     const last = rounds[index]?.end?.seq ?? ((rounds[index - 1]?.start?.seq ?? Infinity) - 1);
-    return events.filter(e => {
+    return history.filter(e => {
       if (e.seq < first || e.seq > last || (selected && e.task_id !== selected.id)) return false;
       if (failuresOnly && !e.type.endsWith("_failed") && e.type !== "task_blocked") return false;
-      if (!search) return true;
+      if (!pattern) return true;
       const { role, label, detail } = describeEvent(e, taskMap.get(e.task_id ?? "")?.agent_role);
-      return [e.type, label, detail, role].join(" ").toLowerCase().includes(search);
+      return pattern.test([e.type, label, detail, role].join(" "));
     });
-  }, [visible, events, selected, taskMap, rounds, round, failuresOnly, search]);
+  }, [visible, history, selected, taskMap, rounds, round, failuresOnly, pattern]);
   const stream = useEventWindow(matches.length, JSON.stringify([selected?.id, round, failuresOnly, search]), visible);
+  const paused = !!snapshot || stream.paused;
+  const filtered = round || search || failuresOnly;
 
   // Keep the filter and expanded row on other tabs without rendering the entire event log.
   if (!visible) return null;
@@ -357,11 +392,14 @@ export default memo(function ProjectTasks({
         <section className="panel event-stream">
           <div className="section-head">
             <h2>{selected ? "任务事件" : "实时事件"}</h2>
-            <span className="subtle" role="status">{connectionLabels[connection]} · {matches.length} 条</span>
+            <span className="subtle" role="status" aria-live={paused ? "off" : "polite"}>
+              {connectionLabels[connection]} · {matches.length} 条
+            </span>
           </div>
           <div className="event-filter">
             <input className="search-input" type="search" aria-label="筛选事件类型" ref={searchInput}
-              placeholder="搜索角色、事件或错误信息" value={eventFilter} onChange={e => setEventFilter(e.target.value)} />
+              placeholder="搜索角色、事件或错误信息" maxLength={255} autoComplete="off" spellCheck={false}
+              value={eventFilter} onChange={e => setEventFilter(e.target.value)} />
             {rounds.length > 0 && <select aria-label="事件轮次" value={round} onChange={e => setRound(e.target.value)}>
               <option value="">全部轮次</option>
               {rounds.map(({ start, end, number, beforeStart, incomplete }) =>
@@ -374,25 +412,35 @@ export default memo(function ProjectTasks({
               onClick={() => setFailuresOnly(value => !value)}>只看失败与阻塞</button>
           </div>
           <div ref={stream.log} onScroll={stream.onScroll} onKeyDown={stream.onKeyDown} tabIndex={0} role="log" aria-label="实时事件"
-            aria-live={stream.paused ? "off" : "polite"} className="event-log">
+            aria-live={paused ? "off" : "polite"} className="event-log">
             {matches.slice(stream.start, stream.end).map(e => (
-              <EventRow key={e.seq} event={e} taskRole={taskMap.get(e.task_id ?? "")?.agent_role} />
+              <EventRow key={e.seq} event={e} taskRole={taskMap.get(e.task_id ?? "")?.agent_role} pattern={pattern} />
             ))}
-            {!matches.length && (round || search || failuresOnly ? <div className="empty">
-              <p>没有匹配的事件</p>
-              <button type="button" className="button compact" onClick={() => {
-                setEventFilter(""); setFailuresOnly(false); setRound(""); searchInput.current?.focus();
-              }}>清除事件筛选</button>
-            </div> : <p className="empty">暂无事件</p>)}
+            {!matches.length && <p className="empty">{filtered ? "没有匹配的事件" : "暂无事件"}</p>}
           </div>
           {(stream.start > 0 || matches.length > stream.end) && <div className="event-pager">
             <button className="button compact" type="button" disabled={!stream.start} onClick={() => stream.move("older")}>更早事件</button>
-            <span className="mono" role="status">{stream.start + 1}–{stream.end} / {matches.length}</span>
+            <span className="mono" role="status" aria-live={paused ? "off" : "polite"}>{stream.start + 1}–{stream.end} / {matches.length}</span>
             <button className="button compact" type="button" disabled={stream.end >= matches.length} onClick={() => stream.move("next")}>后续事件</button>
           </div>}
-          {stream.paused && <button type="button" className="button compact resume-events" onClick={() => stream.move("latest")}>
-            回到最新事件 ↓
-          </button>}
+          {(history.length > 0 || filtered) && <div className="event-controls">
+            {filtered && <button type="button" className="button compact ghost" onClick={() => {
+              setEventFilter(""); setFailuresOnly(false); setRound(""); searchInput.current?.focus();
+            }}>清除事件筛选</button>}
+            {paused && <span className="event-paused">
+              {snapshot ? "已暂停跟随" : "正在回看"}
+              {snapshot && events.length > snapshot.length && ` · 共新增 ${events.length - snapshot.length} 条`}
+              {!snapshot && matches.length > stream.end && ` · 后续 ${matches.length - stream.end} 条`}
+            </span>}
+            {history.length > 0 && <button type="button" className="button compact event-follow"
+              title={paused ? "恢复跟随当前筛选的最新事件" : "暂停更新列表，仍在后台接收全部事件"}
+              onClick={() => {
+                if (!paused) setSnapshot(events);
+                else { setSnapshot(undefined); stream.move("latest"); }
+              }}>
+              {paused ? "回到最新事件 ↓" : "暂停跟随"}
+            </button>}
+          </div>}
         </section>
       </div>
     </div>

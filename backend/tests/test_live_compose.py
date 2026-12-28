@@ -517,3 +517,40 @@ def test_contention_validates_outcomes_each_movement_and_stock(live, monkeypatch
                 verify_inventory.check_contention(client)
         else:
             assert verify_inventory.check_contention(client) == {"batches": 10, "accepted": 50, "rejected": 110}
+
+
+@pytest.mark.parametrize("fault", [None, "wrong_commit", "stale_digest", "changed_bytes", "missing_header"])
+async def test_repeated_snapshot_checks_bytes_and_headers(live, fault):
+    from base64 import b64encode
+    from live_delivery import download_delivery
+
+    calls = 0
+    head = "b" * 40
+    content = b"PK-example"
+
+    def response(request):
+        nonlocal calls
+        assert request.url.path == "/api/projects/p/deliveries/17/download"
+        calls += 1
+        data = content
+        headers = {"X-Delivery-Commit": head, "Content-Digest": f"sha-256=:{b64encode(sha256(data).digest()).decode()}:"}
+        if calls == 2:
+            if fault == "wrong_commit":
+                headers["X-Delivery-Commit"] = "a" * 40
+            elif fault == "stale_digest":
+                headers["Content-Digest"] = "sha-256=:stale:"
+            elif fault == "missing_header":
+                headers.pop("Content-Digest")
+            elif fault == "changed_bytes":
+                data += b"changed timestamp"
+                headers["Content-Digest"] = f"sha-256=:{b64encode(sha256(data).digest()).decode()}:"
+        return httpx.Response(200, content=data, headers=headers)
+
+    async with httpx.AsyncClient(base_url="http://local", transport=httpx.MockTransport(response)) as client:
+        if fault:
+            with pytest.raises(RuntimeError, match="different bytes" if fault == "changed_bytes" else "commit and checksum"):
+                await download_delivery(client, "/api/projects/p", 17, head)
+        else:
+            result = await download_delivery(client, "/api/projects/p", 17, head)
+            assert result == (content, sha256(content).hexdigest())
+    assert calls == 2

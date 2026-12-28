@@ -1,14 +1,17 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Icon from "../components/Icon";
 import { literalOffsets } from "./textSearch";
+import { EndpointIndex, useEndpoints } from "./EndpointIndex";
 import "./Requirement.css";
 
-export default function Requirement({ text, find = "" }: { text: string; find?: string }) {
+export default function Requirement({ text, find = "", onReuse }: { text: string; find?: string; onReuse?: () => void }) {
   const [expanded, setExpanded] = useState(false);
   const [searching, setSearching] = useState(!!find);
   const [query, setQuery] = useState(find);
   const [index, setIndex] = useState(0);
   const [copy, setCopy] = useState("");
+  const endpoints = useEndpoints(text);
+  const [showEndpoints, setShowEndpoints] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const open = useRef<HTMLButtonElement>(null);
   const pane = useRef<HTMLParagraphElement>(null);
@@ -97,7 +100,18 @@ export default function Requirement({ text, find = "" }: { text: string; find?: 
         requestAnimationFrame(() => { input.current?.focus(); input.current?.select(); });
       }}><Icon name="search" size={14} />查找需求</button>}
       <button className="brief-toggle" type="button" onClick={copyAll}>复制需求</button>
+      {!!endpoints.length && <button className="brief-toggle" type="button" aria-expanded={showEndpoints}
+        onClick={() => setShowEndpoints(!showEndpoints)}>接口定位 · {endpoints.length}</button>}
+      {onReuse && <button className="brief-toggle" type="button" onClick={onReuse}
+        title="在新建表单中预览完整需求，保留原项目和草稿"><Icon name="plus" size={14} />复用需求</button>}
       {copy && <span role="status">{copy}</span>}
     </div>
+    {showEndpoints && endpoints.length > 0 && <EndpointIndex endpoints={endpoints} onLocate={item => {
+      setShowEndpoints(false);
+      setSearching(true);
+      setQuery(item.source);
+      setIndex(Math.max(0, literalOffsets(text, item.source).indexOf(item.start)));
+      requestAnimationFrame(() => { input.current?.focus(); input.current?.select(); });
+    }} />}
   </div>;
 }

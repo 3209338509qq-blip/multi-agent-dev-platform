@@ -1,18 +1,15 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import {
   listArtifacts, previewArtifact, downloadArtifacts, saveArtifactFile,
   getPreviewStatus, startPreview, stopPreview,
   type Artifact, type ArtifactPreview, type DeliveryVersion, type PreviewStatus,
 } from "../api";
+import { formatSize, useZipDownload } from "./ZipDownload";
 import DraftDiff from "./DraftDiff";
 import SourceViewer from "./SourceViewer";
+import Icon from "../components/Icon";
+import { escapeSearch } from "./textSearch";
 import "./ProjectArtifacts.css";
-
-function formatSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
-}
 
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 const modes = ["fullstack", "frontend", "backend"] as const;
@@ -118,35 +115,109 @@ function LocalPreview({ projectId, projectStatus, revision }: Props & { revision
   );
 }
 
-function FileList({ files, selected, onSelect }: {
-  files: Artifact[]; selected: string; onSelect: (path: string) => void;
-}) {
+function filterFiles(files: Artifact[], query: string) {
+  const terms = [...new Set(query.split(/\s+/).filter(Boolean))].sort((a, b) => b.length - a.length);
+  const tests = terms.map(term => new RegExp(escapeSearch(term), "iu"));
+  const matches = files.filter(file => tests.every(test => test.test(file.path)));
+  // An exact pasted path takes precedence over another path containing the same words.
+  const exact = matches.findIndex(file => file.path === query);
+  if (exact > 0) matches.unshift(...matches.splice(exact, 1));
+  const highlight = tests.length ? new RegExp("(" + terms.map(escapeSearch).join("|") + ")", "iu") : null;
+  // Show the full path in search results so matches spanning a directory boundary stay visible.
   const groups = new Map<string, Artifact[]>();
-  for (const file of files) {
-    const dir = file.path.slice(0, file.path.lastIndexOf("/") + 1);
+  for (const file of matches) {
+    const dir = highlight ? "" : file.path.slice(0, file.path.lastIndexOf("/") + 1);
     if (!groups.has(dir)) groups.set(dir, []);
     groups.get(dir)!.push(file);
   }
+  return { groups, highlight, matches };
+}
+
+// An edit in the other pane should not render up to 1,000 file rows on each keystroke.
+const FileList = memo(function FileList({ files, selected, onSelect, filter, onFilter, version }: {
+  files: Artifact[]; selected: string; onSelect: (path: string) => void;
+  filter: string; onFilter: (value: string) => void; version?: DeliveryVersion;
+}) {
+  const search = useRef<HTMLInputElement>(null);
+  const query = filter.trim().replace(/\\/g, "/").replace(/^\.\//, "");
+  const { groups, matches, highlight } = useMemo(() => filterFiles(files, query), [files, query]);
+  function focusSearch() {
+    search.current?.focus({ preventScroll: true });
+    search.current?.scrollIntoView({ block: "nearest" });
+  }
+  function clear() {
+    onFilter("");
+    focusSearch();
+  }
+  function navigate(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 ||
+        event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+    const typing = event.target === search.current;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      if (typing) clear();
+      else {
+        focusSearch();
+        search.current?.select();
+      }
+      return;
+    }
+    if (typing && event.key === "Enter" && query && matches.length) {
+      event.preventDefault();
+      onSelect(matches[0].path);
+      return;
+    }
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp" &&
+        (typing || (event.key !== "Home" && event.key !== "End"))) return;
+    // Native <details> owns its open state. Skip collapsed files, including at list boundaries.
+    const rows = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>(
+      ".file-list > .file-row, details[open] > .file-row"));
+    const position = rows.indexOf(event.target as HTMLButtonElement);
+    if (!rows.length || (!typing && position < 0)) return;
+    event.preventDefault();
+    if (event.key === "ArrowUp" && position === 0) return focusSearch();
+    if (event.key === "Home") rows[0].focus();
+    else if (event.key === "End" || (typing && event.key === "ArrowUp")) rows[rows.length - 1].focus();
+    else rows[Math.min(position + (event.key === "ArrowUp" ? -1 : 1), rows.length - 1)].focus();
+  }
   return (
-    <div className="file-list">
-      {Array.from(groups, ([dir, items]) => {
-        const rows = items.map(file => (
-          <button key={file.path} type="button" onClick={() => onSelect(file.path)}
-            title={file.path} aria-label={file.path} aria-pressed={selected === file.path} className="file-row">
-            <span>{file.path.slice(dir.length)}</span>
-            <small>{formatSize(file.size)}</small>
-          </button>
-        ));
-        return dir ? (
-          <details key={dir} open>
-            <summary>{dir} <small>({items.length})</small></summary>
-            {rows}
-          </details>
-        ) : rows;
-      })}
+    <div className="file-sidebar" onKeyDown={navigate}>
+      <div className="file-filter">
+        <div className="file-query">
+          <input type="search" ref={search} aria-label={version ? "筛选版本文件" : "筛选成果文件"}
+            placeholder="搜路径，空格分词" title="空格分隔多个关键词，↑ ↓ 浏览，Enter 打开，Esc 清空"
+            spellCheck={false} autoComplete="off" autoCapitalize="none" enterKeyHint="search" maxLength={8192}
+            value={filter} onChange={event => onFilter(event.target.value)} />
+          {filter && <button type="button" aria-label="清空筛选" title="清空筛选 (Esc)" onClick={clear}>
+            <Icon name="close" size={16} />
+          </button>}
+        </div>
+        <span role="status">{matches.length}/{files.length}</span>
+      </div>
+      {!matches.length ? <div className="empty">无匹配文件</div> :
+        query && selected && !matches.some(file => file.path === selected) &&
+          <div className="file-filter-note">当前打开的文件不在筛选结果中</div>}
+      <div className="file-list" key={query}>
+        {Array.from(groups, ([dir, items]) => {
+          const rows = items.map(file => (
+            <button key={file.path} type="button" onClick={() => onSelect(file.path)}
+              title={file.path} aria-label={file.path} aria-pressed={selected === file.path} className="file-row">
+              <span>{highlight ? file.path.split(highlight).map((part, i) =>
+                i % 2 ? <mark key={i}>{part}</mark> : part) : file.path.slice(dir.length)}</span>
+              <small>{formatSize(file.size)}</small>
+            </button>
+          ));
+          return dir ? (
+            <details key={dir} open>
+              <summary>{dir} <small>({items.length})</small></summary>
+              {rows}
+            </details>
+          ) : rows;
+        })}
+      </div>
     </div>
   );
-}
+});
 
 // srcdoc inherits the workbench base URL. Restrict this view to self-contained HTML.
 const htmlPolicy = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; base-uri 'none'; form-action 'none'">`;
@@ -180,10 +251,11 @@ function downloadDraft(path: string, text: string) {
 }
 
 function FilePreview({
-  projectId, path, version, canEdit, onSaved, draft, updateDraft, location, focusReview,
+  projectId, path, version, canEdit, onSaved, draft, updateDraft, location, focusReview, onBack,
 }: Props & {
   location?: ReviewLocation;
   focusReview: (node: HTMLParagraphElement | null) => void;
+  onBack: () => void;
   path: string; canEdit: boolean; onSaved: (updated: ArtifactPreview) => void;
   draft?: Draft; updateDraft: (draft?: Draft) => void;
 }) {
@@ -279,9 +351,18 @@ function FilePreview({
         审查位置{location.line && " · 第 " + location.line + " 行"}　
         {draft ? "已保留编辑中的草稿，行号可能已变化。" : "显示当前工作区，内容可能与审查时不同。"}
       </p>}
-      <div className="preview-bar">
-        <p className="preview-path" title={path}>{path}</p>
+      <div className="preview-bar" onKeyDown={event => {
+        if (event.key === "Escape" && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
+          event.preventDefault();
+          onBack();
+        }
+      }}>
+        <p className="preview-path" title={path} tabIndex={-1}>{path}</p>
         <div className="actions">
+          <button type="button" className="button compact ghost file-return" onClick={onBack}
+            title="返回文件列表 (Esc)">
+            <Icon name="list" size={15} />返回文件列表
+          </button>
           {saveState === "saved" && <span className="subtle" role="status">已保存修改</span>}
           {!draft && <FileDownload projectId={projectId} path={path} version={version} />}
           {preview && !draft && <>
@@ -395,9 +476,10 @@ export default function ProjectArtifacts({ projectId, projectStatus, version, re
   useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
 
   const [files, setFiles] = useState<Artifact[]>([]);
-  const [selected, setSelected] = useState("");
+  const [opened, setOpened] = useState<{ path: string; review?: ReviewLocation }>({ path: "" });
+  const { path: selected, review } = opened;
   const [fileQuery, setFileQuery] = useState("");
-  const [review, setReview] = useState<ReviewLocation>();
+  const grid = useRef<HTMLDivElement>(null);
   const focused = useRef(0);
   function focusReview(node: HTMLParagraphElement | null) {
     if (!node || !review || !focusLocation || focused.current === review.request) return;
@@ -407,19 +489,30 @@ export default function ProjectArtifacts({ projectId, projectStatus, version, re
   }
   useLayoutEffect(() => {
     if (!location || version) return;
-    setReview(location);
     setFileQuery("");
-    setSelected(location.path);
+    setOpened({ path: location.path, review: location });
   }, [location, version]);
-  function selectFile(path: string) {
-    setReview(undefined);
-    setSelected(path);
+  const selectFile = useCallback((path: string) => setOpened({ path }), []);
+  // Reopening the same path moves focus without remounting the editor or rereading the file.
+  useLayoutEffect(() => {
+    if (!opened.path || opened.review) return;
+    const path = grid.current?.querySelector<HTMLElement>(".preview-path");
+    path?.focus({ preventScroll: true });
+    path?.scrollIntoView({ block: window.matchMedia("(max-width: 680px)").matches ? "start" : "nearest" });
+  }, [opened]);
+  function returnToFiles() {
+    const row = grid.current?.querySelector<HTMLButtonElement>('.file-row[aria-pressed="true"]');
+    const folder = row?.closest("details");
+    if (folder) folder.open = true;
+    // Another filter or a deleted file with a retained draft can hide the current selection.
+    const target = row ?? grid.current?.querySelector<HTMLInputElement>(".file-filter input");
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: "nearest" });
   }
   const [revision, setRevision] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [downloading, setDownloading] = useState(false);
-  const [downloadError, setDownloadError] = useState("");
+  const zip = useZipDownload(projectId);
 
   useEffect(() => {
     let active = true;
@@ -441,16 +534,6 @@ export default function ProjectArtifacts({ projectId, projectStatus, version, re
     return () => { active = false; };
   }, [projectId, projectStatus, revision, version?.seq, restored]);
 
-  async function download() {
-    setDownloading(true);
-    setDownloadError("");
-    try { await downloadArtifacts(projectId); }
-    catch (e) { setDownloadError("下载失败，请重试。" + message(e)); }
-    finally { setDownloading(false); }
-  }
-
-  const query = fileQuery.trim().toLowerCase();
-  const visibleFiles = query ? files.filter(f => f.path.toLowerCase().includes(query)) : files;
   const total = files.reduce((sum, file) => sum + file.size, 0);
   const activePath = drafts.has(selected) || files.some(f => f.path === selected) ? selected : "";
   const title = version ? `第 ${version.run} 次运行的文件` : "成果文件";
@@ -463,13 +546,13 @@ export default function ProjectArtifacts({ projectId, projectStatus, version, re
           {(!version || error) && <button type="button" onClick={() => setRevision(n => n + 1)} disabled={loading} className="button compact">
             {loading ? "加载中…" : "刷新文件"}
           </button>}
-          {!version && <button type="button" onClick={download} disabled={loading || downloading || !files.length} className="button primary compact">
-            {downloading ? "打包中…" : "下载 ZIP"}
+          {!version && <button type="button" onClick={zip.download} disabled={loading || zip.busy || !files.length} className="button primary compact">
+            {zip.busy ? "打包中…" : "下载 ZIP"}
           </button>}
         </div>
       </div>
       {!version && <LocalPreview projectId={projectId} projectStatus={projectStatus} revision={revision} />}
-      {downloadError && <p role="alert" className="error-note artifact-note">{downloadError}</p>}
+      {!version && zip.result}
       {error && <p role="alert" className="error-note artifact-note">文件列表加载失败，请刷新文件。{error}</p>}
       {review && !activePath && !loading && !error && <p role="alert" className="error-note artifact-note">
         当前成果文件中找不到审查指向的文件 <code>{review.path}</code>。请核对路径或刷新文件。
@@ -485,23 +568,15 @@ export default function ProjectArtifacts({ projectId, projectStatus, version, re
       {!loading && (!error || drafts.size > 0) && (files.length === 0 && !drafts.size ? (
         <p className="empty">暂无可用成果文件</p>
       ) : (
-        <div className="artifact-grid">
-          <div className="file-sidebar">
-            <div className="file-filter">
-              <input type="search" aria-label={version ? "筛选版本文件" : "筛选成果文件"} placeholder="筛选文件路径…" value={fileQuery}
-                onChange={event => setFileQuery(event.target.value)} />
-              <span role="status">{visibleFiles.length}/{files.length}</span>
-            </div>
-            {!visibleFiles.length && (
-              <div className="empty">无匹配文件 <button type="button" className="button compact" onClick={() => setFileQuery("")}>清空筛选</button></div>
-            )}
-            <FileList key={query} files={visibleFiles} selected={selected} onSelect={selectFile} />
-          </div>
+        <div className="artifact-grid" ref={grid}>
+          <FileList files={files} selected={activePath} onSelect={selectFile}
+            filter={fileQuery} onFilter={setFileQuery} version={version} />
           {activePath ? (
             <FilePreview
               key={JSON.stringify([selected, review?.request])}
               location={review}
               focusReview={focusReview}
+              onBack={returnToFiles}
               projectId={projectId}
               path={selected}
               version={version}

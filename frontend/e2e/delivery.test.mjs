@@ -498,6 +498,8 @@ test("integrated demo with FastAPI, SQLite, Vite and " + browserType.name(), { t
     await versions.last().getByRole("button", { name: "下载此版本 ZIP" }).click();
     const oldZip = join(state, "first-delivery.zip");
     await (await download).saveAs(oldZip);
+    assert.equal(await versions.last().locator(".zip-result code").textContent(),
+      createHash("sha256").update(await readFile(oldZip)).digest("hex"));
     assert.equal(execFileSync(python, ["-c",
       "import sys,zipfile; print(zipfile.ZipFile(sys.argv[1]).read('src/frontend/index.html').decode().strip())",
       oldZip], { encoding: "utf8" }).trim(), "<p>验收前端</p>");
@@ -510,6 +512,12 @@ test("integrated demo with FastAPI, SQLite, Vite and " + browserType.name(), { t
     const snapshot = page.waitForEvent("download");
     await receipt.getByRole("button", { name: "下载交付 ZIP" }).click();
     const archive = await snapshot;
+    const digest = createHash("sha256").update(await readFile(await archive.path())).digest("hex");
+    assert.equal(await receipt.locator(".zip-result code").textContent(), digest);
+    const repeat = page.waitForEvent("download");
+    await current.getByRole("button", { name: "下载此版本 ZIP" }).click();
+    assert.deepEqual(await readFile(await (await repeat).path()), await readFile(await archive.path()));
+    assert.equal(await current.locator(".zip-result code").textContent(), digest);
     assert.match(archive.suggestedFilename(), /-run-2-[a-f0-9]{10}\.zip$/);
     assert.equal(execFileSync(python, ["-c",
       "import sys,zipfile; print(zipfile.ZipFile(sys.argv[1]).read('src/frontend/index.html').decode().strip())",

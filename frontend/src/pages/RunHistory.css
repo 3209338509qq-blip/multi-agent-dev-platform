@@ -36,6 +36,20 @@
 .run-title h2 {
   scroll-margin-top: calc(var(--nav-offset, 0px) + 90px);
 }
+.run-title .run-sort[aria-pressed="true"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: var(--accent-border);
+}
+.run-origin {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 10px 18px 0;
+  color: var(--muted);
+  font-size: 13px;
+}
 .run-statuses,
 .run-pager {
   padding: 10px 18px;
@@ -133,6 +147,7 @@
 @media (max-width: 640px) {
   .history .section-head,
   .run-scope,
+  .run-origin,
   .run-insights,
   .history .run-row,
   .run-statuses,
@@ -148,6 +163,7 @@
     width: 100%;
     min-height: 40px;
   }
+  .run-title h2 { width: 100%; }
   .history select {
     flex: 1;
     max-width: none;

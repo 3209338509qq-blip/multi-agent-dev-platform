@@ -247,11 +247,16 @@ class OpenAICompatProvider(LLMProvider):
             _reject("模型未返回可解析的正文，请检查模型是否支持 JSON 输出。")
         if text.startswith("```"):
             text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.IGNORECASE)
-            text = re.sub(r"\s*```$", "", text)
-            text = text.strip()
+        # Some text bridges remove only the opening fence. Strip at most
+        # one trailing fence, never search for JSON inside a longer response.
+        text = text.removesuffix("```").strip()
         try:
             result = json.loads(text)
         except json.JSONDecodeError as e:
+            if e.pos == len(text) or e.msg.startswith("Unterminated string"):
+                raise SchemaValidationError(
+                    f"模型返回的 JSON 未闭合（第 {e.lineno} 行，第 {e.colno} 列）。请检查输出长度限制或精简生成内容。"
+                ) from None
             raise SchemaValidationError(f"模型输出不是有效 JSON（第 {e.lineno} 行，第 {e.colno} 列）。") from None
         except (ValueError, RecursionError):
             raise SchemaValidationError("模型输出的 JSON 数值或嵌套层级超出解析限制。") from None

@@ -1,5 +1,6 @@
 """Real Git objects under temporary workspaces, no external repositories."""
 import asyncio
+from base64 import b64encode
 from hashlib import sha256
 import io
 import zipfile
@@ -66,7 +67,13 @@ async def test_snapshot_excludes_later_changes_private_files_and_links(history):
     resp = await client.get(f"{path}/deliveries/{first}/download")
     assert resp.status_code == 200, resp.content
     assert resp.headers["cache-control"] == "no-store"
+    async with database.async_session_factory() as db:
+        assert resp.headers["x-delivery-commit"] == await deliveries.delivery_commit(db, ws.name, first)
+    assert resp.headers["content-digest"] == f"sha-256=:{b64encode(sha256(resp.content).digest()).decode()}:"
+    assert (await client.get(f"{path}/deliveries/{first}/download")).content == resp.content
     with zipfile.ZipFile(io.BytesIO(resp.content)) as z:
+        assert z.namelist() == sorted(z.namelist())
+        assert deliveries.archive({p: z.read(p) for p in reversed(z.namelist())}) == resp.content
         assert sorted(z.namelist()) == ["src/binary.bin", "src/empty.txt", "src/remove.py", "src/页面.html"]
         assert z.read("src/页面.html") == b"old\n"
     assert (ws / "src/页面.html").read_text() == "unverified"

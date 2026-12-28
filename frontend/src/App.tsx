@@ -114,10 +114,11 @@ export default function App() {
         </div>
       </header>
       <main className="workspace">
-        {page.type === "home" && <ProjectList supportsSkills={!demo} filters={filters} setFilters={setFilters} onDirtyChange={setDirty}
+        {page.type === "home" && <ProjectList supportsSkills={!demo} filters={filters} setFilters={setFilters} onDirtyChange={setDirty} brief={page.brief}
           onOpen={(id, find) => navigate({ type: "project", id, find })} />}
         {page.type === "project" && <Suspense fallback={<p className="empty" role="status">正在载入项目…</p>}>
           <ProjectDetail key={page.id} projectId={page.id} view={page.view ?? "tasks"} onView={selectView} find={page.find}
+            onReuse={brief => navigate({ type: "home", brief })}
             startSeq={page.startSeq} viewRequest={viewRequest} onSettings={demo ? undefined : () => setShowSettings(true)}
             dirty={dirty} onDirtyChange={setDirty} onBack={() => navigate({ type: "home" })} />
         </Suspense>}
@@ -134,10 +135,13 @@ export default function App() {
       {showPalette && (
         <CommandPalette
           demo={demo}
+          currentView={page.type === "project" ? page.view ?? "tasks" : undefined}
+          theme={theme}
           onClose={() => setShowPalette(false)}
           onNavigateHome={() => navigate({ type: "home" })}
           onSelectView={page.type === "project" ? view => {
-            selectView(view);
+            // Re-focus the current pane without discarding its run scope (even an invalid one).
+            if (view !== (page.view ?? "tasks")) selectView(view);
             setViewRequest(n => n + 1);
           } : undefined}
           onOpenProject={(id) => navigate({ type: "project", id })}

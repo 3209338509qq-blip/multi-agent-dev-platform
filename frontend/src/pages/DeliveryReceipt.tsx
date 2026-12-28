@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useZipDownload } from "./ZipDownload";
 import Icon from "../components/Icon";
-import { downloadArtifacts, type DeliveryVersion, type Event } from "../api";
+import type { DeliveryVersion, Event } from "../api";
 import { runTimeline } from "./runTimeline";
 import "./DeliveryReceipt.css";
 
@@ -40,11 +40,6 @@ export function TestEvidence({ test }: { test: NonNullable<Evidence["tests"]> })
   </span>;
 }
 
-export function errorMessage(error: unknown) {
-  if (error instanceof DOMException && error.name === "TimeoutError") return "请求超时，请重试。";
-  return error instanceof Error ? error.message : "请检查网络后重试。";
-}
-
 export function versionFor({ end, number }: ReturnType<typeof runTimeline>[number]): DeliveryVersion | undefined {
   const commit = (end?.payload?.delivery as Evidence | undefined)?.commit;
   if (end?.type !== "project_completed" || !Number.isSafeInteger(end.seq) || end.seq < 1 ||
@@ -52,27 +47,10 @@ export function versionFor({ end, number }: ReturnType<typeof runTimeline>[numbe
   return { seq: end.seq, run: number, commit };
 }
 
-export function useVersionDownload(projectId: string, version: DeliveryVersion) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  async function download() {
-    setBusy(true);
-    setError("");
-    try {
-      await downloadArtifacts(projectId, version);
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setBusy(false);
-    }
-  }
-  return { busy, error, download };
-}
-
 function Receipt({ projectId, version, data, onDetails }: {
   projectId: string; version: DeliveryVersion; data: Evidence; onDetails: () => void;
 }) {
-  const { busy, error, download } = useVersionDownload(projectId, version);
+  const { busy, result, download } = useZipDownload(projectId, version);
   return <section className="delivery-receipt" aria-label="本次交付">
     <span className="receipt-icon"><Icon name="box" size={24} /></span>
     <div className="receipt-result">
@@ -90,7 +68,7 @@ function Receipt({ projectId, version, data, onDetails }: {
         <Icon name="download" size={16} />{busy ? "正在打包…" : "下载交付 ZIP"}
       </button>
     </div>
-    {error && <p role="alert">版本下载失败。{error}</p>}
+    {result}
   </section>;
 }
 
@@ -101,6 +79,6 @@ export default function DeliveryReceipt({ projectId, events, onDetails }: {
   const latest = runTimeline(events)[0];
   const version = latest && versionFor(latest);
   if (!version) return null;
-  return <Receipt key={version.seq} projectId={projectId} version={version}
+  return <Receipt key={version.seq + ":" + version.commit} projectId={projectId} version={version}
     data={latest.end!.payload!.delivery as Evidence} onDetails={onDetails} />;
 }

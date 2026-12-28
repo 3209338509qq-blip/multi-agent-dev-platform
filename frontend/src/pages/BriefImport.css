@@ -1,0 +1,35 @@
+.brief-import {
+  display: grid;
+  min-width: 0;
+  gap: 10px;
+  padding: 12px 16px;
+  color: var(--fg-secondary);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-md);
+  background: var(--accent-soft);
+  scroll-margin-block: 88px 16px;
+}
+.brief-import-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.brief-import-head strong { min-width: 0; color: var(--fg); }
+.brief-import-head button { flex: none; }
+.brief-import [role="alert"] { color: var(--crit); }
+.brief-import pre {
+  margin: 0;
+  font: 14px/1.65 var(--font-body);
+  white-space: pre-wrap;
+  padding-block: 8px;
+  max-height: min(30vh, 15rem);
+  border-block: 1px solid var(--accent-border);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+.creator-fields .requirement-label { flex-wrap: wrap; gap: 4px 12px; }
+.creator-fields .requirement-label small { margin-inline-start: auto; }
+.creator-fields .requirement-label button { padding: 3px 8px; min-height: 32px; color: var(--accent); }
+@media (max-width: 680px) {
+  .brief-import { padding: 10px; }
+  .brief-import .button, .creator-fields .requirement-label button { min-height: 44px; }
+}

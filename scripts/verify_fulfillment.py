@@ -4,41 +4,14 @@ from collections import Counter
 from dataclasses import dataclass
 import json
 from pathlib import Path
-import re
 import subprocess
 
 from delivery_bundle import write_bundle
 from delivery_stack import ROOT, check_browser_origin, deployment, read_delivery, together
+from ledger_checks import by, matches, require
 from live_delivery import FULFILLMENT
 
 STOCK, ORDERS, RECEIPTS, RETURNS = "/api/stock", "/api/orders", "/api/receipts", "/api/returns"
-
-
-def require(ok, message):
-    if not ok:
-        raise AssertionError(message)
-
-
-def matches(actual, expected):
-    """Check contract fields, preserving array order and distinguishing bool, float and int."""
-    if type(actual) is not type(expected):
-        return False
-    if isinstance(expected, dict):
-        return all(k in actual and matches(actual[k], v) for k, v in expected.items())
-    if isinstance(expected, list):
-        return len(actual) == len(expected) and all(matches(x, y) for x, y in zip(actual, expected))
-    return actual == expected
-
-
-def by(rows, key):
-    require(isinstance(rows, list), f"Expected a list indexed by {key}")
-    index = {}
-    for row in rows:
-        identifier = row.get(key) if isinstance(row, dict) else None
-        require(isinstance(identifier, str) and re.fullmatch(r"[A-Z0-9]{1,16}", identifier)
-                and identifier not in index, f"Invalid or duplicate {key}")
-        index[identifier] = row
-    return index
 
 
 @dataclass

@@ -21,7 +21,7 @@ from live_compose import MAX_CALLS, ROOT, export_entries
 from live_delivery import check_single_delivery
 
 HEALTH = {"inventory": "/api/items", "booking": "/api/sessions",
-          "transfer": "/api/stock", "fulfillment": "/api/stock"}
+          "transfer": "/api/stock", "fulfillment": "/api/stock", "rental": "/api/desk"}
 
 
 def together(count, request):

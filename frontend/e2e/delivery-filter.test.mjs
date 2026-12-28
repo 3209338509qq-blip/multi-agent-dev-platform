@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
@@ -18,6 +19,7 @@ test("delivery filters keep run numbers, snapshot targets and per-version drafts
   const errors = [], requests = [], writes = [];
   page.on("pageerror", error => errors.push(error.message));
   let revision = 0;
+  let zipHeaders = {};
   await page.route("**/api/**", route => {
     const request = route.request();
     const url = new URL(request.url());
@@ -32,7 +34,9 @@ test("delivery filters keep run numbers, snapshot targets and per-version drafts
       case "/artifacts": return json({ files: [] });
       case "/preview/status": return json({ running: false, available_modes: [] });
       case "/deliveries/11/diff": return json({ files: [] });
-      case "/deliveries/11/download": return route.fulfill({ contentType: "application/zip", body: "PK-test" });
+      case "/deliveries/11/download": return route.fulfill({
+        contentType: "application/zip", body: "PK-test", headers: zipHeaders,
+      });
       case "/deliveries/11/workspace-diff": return json({ files: [{
         path: "app.py", status: "modified", patch: "+fresh-" + ++revision, workspace_revision: "revision-" + revision,
       }] });
@@ -123,6 +127,34 @@ test("delivery filters keep run numbers, snapshot targets and per-version drafts
   await button("下载此版本 ZIP").click();
   assert.equal((await download).suggestedFilename(), "project-demo-run-5-aaaaaaaaaa.zip");
   assert.equal(requests.at(-1), "/deliveries/11/download");
+  await rows.getByText(/ZIP 未校验/).waitFor();
+  const hash = createHash("sha256").update("PK-test").digest();
+  const valid = { "Content-Digest": "sha-256=:" + hash.toString("base64") + ":", "X-Delivery-Commit": "a".repeat(40) };
+  const saved = [];
+  page.on("download", d => saved.push(d.suggestedFilename()));
+  for (const [headers, message] of [
+    [{ ...valid, "X-Delivery-Commit": "b".repeat(40) }, "交付版本不一致"],
+    [{ ...valid, "Content-Digest": "truncated" }, "校验信息不完整"],
+    [{ ...valid, "Content-Digest": "sha-256=:" + Buffer.alloc(32).toString("base64") + ":" }, "内容与校验值不一致"],
+  ]) {
+    zipHeaders = headers;
+    await button("下载此版本 ZIP").click();
+    await rows.getByRole("alert").filter({ hasText: message }).waitFor();
+    assert.equal(await rows.locator(".zip-result").count(), 0);
+  }
+  zipHeaders = valid;
+  const verified = page.waitForEvent("download");
+  await button("下载此版本 ZIP").click();
+  await verified;
+  assert.deepEqual(saved, ["project-demo-run-5-aaaaaaaaaa.zip"]);
+  assert.equal(await rows.locator(".zip-result code").textContent(), hash.toString("hex"));
+  await page.evaluate(() => Object.defineProperty(navigator, "clipboard", { value: {
+    writeText: async data => { document.body.dataset.copied = data; },
+  } }));
+  await button("复制 SHA-256").click();
+  await rows.getByText("已复制", { exact: true }).waitFor();
+  assert.equal(await page.locator("body").getAttribute("data-copied"), hash.toString("hex"));
+  assert(await fits(), "mobile checksum");
 
   await button("对比工作区").click();
   await rows.locator(".delivery-changes summary").click();

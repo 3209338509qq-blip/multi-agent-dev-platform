@@ -8,7 +8,9 @@ export const projectViews = [
   { id: "files", label: "成果文件", short: "文件", icon: "folder" },
 ] as const;
 export type ProjectView = typeof projectViews[number]["id"];
-type Page = { type: "home" } | { type: "project"; id: string; view?: ProjectView; startSeq?: number | null; find?: string };
+export type ReusableBrief = { name: string; requirement: string };
+type Page = { type: "home"; brief?: ReusableBrief } |
+  { type: "project"; id: string; view?: ProjectView; startSeq?: number | null; find?: string };
 
 function parse(): Page {
   const [path, search] = window.location.hash.split("?", 2);
@@ -33,7 +35,7 @@ export default function useHashRoute() {
   const unsaved = useRef(false);
   // Transfer a directory hit to the next matching page in memory only. Never
   // store requirement text in a URL, persistent storage or browser history.
-  const pendingFind = useRef<{ id: string; term: string } | undefined>(undefined);
+  const pendingPage = useRef<Page | undefined>(undefined);
   const setDirty = useCallback((value: boolean) => {
     // Creating or deleting can navigate in the same tick as clearing a draft.
     unsaved.current = value;
@@ -48,9 +50,10 @@ export default function useHashRoute() {
   useEffect(() => {
     const handler = (event: HashChangeEvent) => {
       const next = parse();
-      const pending = pendingFind.current;
-      pendingFind.current = undefined;
-      if (next.type === "project" && next.id === pending?.id) next.find = pending.term;
+      const pending = pendingPage.current;
+      pendingPage.current = undefined;
+      if (next.type === "project" && pending?.type === "project" && next.id === pending.id) next.find = pending.find;
+      if (next.type === "home" && pending?.type === "home") next.brief = pending.brief;
       // Switching views keeps the same editor and its pending writes mounted.
       const withinProject = page.type === "project" && next.type === "project" && page.id === next.id;
       if (page.type === "home" && next.type === "home") return;
@@ -67,9 +70,9 @@ export default function useHashRoute() {
     return () => window.removeEventListener("hashchange", handler);
   }, [setDirty, page]);
   const navigate = useCallback((p: Page) => {
-    pendingFind.current = p.type === "project" && p.find ? { id: p.id, term: p.find } : undefined;
-    if (p.type === "home") window.location.hash = "/";
-    else window.location.hash = projectHash(p.id, p.view, p.startSeq ?? undefined);
+    const target = p.type === "home" ? "#/" : projectHash(p.id, p.view, p.startSeq ?? undefined);
+    pendingPage.current = target === window.location.hash ? undefined : p;
+    window.location.hash = target;
   }, []);
   const selectView = useCallback((view: ProjectView, startSeq?: number) => {
     if (page.type !== "project") return;

@@ -12,7 +12,7 @@ const projects = [
   { id: "by-name", name: term + " 查询", requirement },
 ].map(p => ({ ...p, status: "completed", completed_tasks: 7, task_count: 7, updated_at: "2026-12-20T08:10:00Z" }));
 
-async function directory(t) {
+async function directory(t, brief = requirement) {
   const vite = await createServer({
     root: fileURLToPath(new URL("../", import.meta.url)), envFile: false,
     server: { host: "127.0.0.1", port: 0 },
@@ -43,7 +43,7 @@ async function directory(t) {
       return send({ total: 2, matched: items.length, active: 0, failed: 0, completed: 2, page: 1, items });
     }
     const project = projects.find(p => path === "/api/projects/" + p.id);
-    if (project) return send({ ...project, tasks: [], config: {} });
+    if (project) return send({ ...project, requirement: brief, tasks: [], config: {} });
     if (path === "/api/skills") return send([]);
     if (path.endsWith("/metrics")) return send({ total_runs: 0 });
     if (path.endsWith("/artifacts")) return send({ files: [] });
@@ -153,3 +153,23 @@ test("name matches, cancelled draft navigation and direct links never inherit a 
     assert.equal(await reader.getByRole("searchbox").inputValue(), "");
     assert.deepEqual(errors, []);
   });
+
+test("jump from the endpoint index to a late route without exposing parameters", async t => {
+  const brief = requirement + "\nGET /api/rentals/log\n" + paragraph + "\nGET /api/rentals?private=yes\nGET /api/rentals";
+  const { page, base, errors, card, reader, button } = await directory(t, brief);
+  await card.getByRole("button").click();
+  await button("接口定位 · 2").click();
+  const group = page.getByRole("group", { name: "需求中的接口" });
+  assert.doesNotMatch(await group.innerText(), /private/);
+  await button("定位 GET /api/rentals").press("Enter");
+  await reader.getByText("2 / 3").waitFor();
+  const query = reader.getByRole("searchbox");
+  assert.equal(await query.inputValue(), "GET /api/rentals");
+  assert.equal(await page.locator("#project-brief mark").textContent(), "GET /api/rentals");
+  assert(await page.locator("#project-brief").evaluate(p => p.scrollTop > 0 && p.scrollWidth <= p.clientWidth + 1));
+  await query.press("Enter");
+  await reader.getByText("3 / 3").waitFor();
+  assert.equal(await page.locator("#project-brief").textContent(), brief);
+  assert.equal(page.url(), base + "#/projects/order");
+  assert.deepEqual(errors, []);
+});

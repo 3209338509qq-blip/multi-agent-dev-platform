@@ -1,4 +1,6 @@
 """Artifact API integration tests with real SQLite and workspace files."""
+from base64 import b64encode
+from hashlib import sha256
 import io
 import os
 import zipfile
@@ -51,9 +53,18 @@ async def test_list_preview_zip(client):
     assert download.status_code == 200
     assert download.headers["content-type"] == "application/zip"
     assert "attachment" in download.headers["content-disposition"]
+    assert "x-delivery-commit" not in download.headers
+    assert download.headers["content-digest"] == f"sha-256=:{b64encode(sha256(download.content).digest()).decode()}:"
+    assert download.headers["x-content-type-options"] == "nosniff"
+    os.utime(root / "image.bin", (1, 1))
+    assert (await c.get(url + "/download")).content == download.content
     with zipfile.ZipFile(io.BytesIO(download.content)) as z:
+        assert all(info.date_time == (1980, 1, 1, 0, 0, 0) for info in z.infolist())
         assert sorted(z.namelist()) == ["image.bin", "src/你好.py"]
         assert z.read("src/你好.py").decode() == preview.json()["content"]
+    (root / "image.bin").write_bytes(b"updated")
+    changed = await c.get(url + "/download")
+    assert changed.headers["content-digest"] != download.headers["content-digest"]
 
 
 @pytest.mark.parametrize("path", ["", "../secret", "/etc/passwd", "src/../../secret", "src\\file", ".env", ".agent/memory.json", "private.key", "a//b", "a\x00b"])

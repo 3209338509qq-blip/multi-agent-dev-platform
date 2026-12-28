@@ -36,6 +36,7 @@
   color: var(--fg-secondary);
   flex: 1 1 26em;
 }
+.project-activity p.activity-hint { flex-basis: 100%; font-size: 13px; }
 .project-activity button {
   border: 1px solid var(--edge);
   font-size: 13px;
@@ -52,6 +53,6 @@
 .activity-tasks .mono { color: var(--fg-secondary); }
 @media (max-width: 520px) {
   .project-activity { padding: 12px; }
-  .project-activity button { min-height: 40px; }
+  .project-activity button { min-height: 44px; }
   .project-activity .activity-quality { margin: 0; padding-inline: 0; }
 }

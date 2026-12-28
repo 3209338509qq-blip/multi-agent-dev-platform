@@ -3,7 +3,7 @@ import Icon from "../components/Icon";
 import { ROLES, TASK_STATUS } from "../components/taskGraph";
 import type { ProjectCategory, ProjectPage, ProjectSummary, ProjectSort } from "../api";
 import { projectStatus } from "../status";
-import { projectViews } from "../useHashRoute";
+import { projectViews, type ReusableBrief } from "../useHashRoute";
 import ProjectCreator from "./ProjectCreator";
 import { PAGE_SIZE, useProjectDirectory, type Filters } from "./useProjectDirectory";
 import { escapeSearch } from "./textSearch";
@@ -99,6 +99,7 @@ function ProjectCard({ project: p, onOpen, pattern, nameOnly, term }: {
 }
 
 type Props = {
+  brief?: ReusableBrief;
   onOpen: (id: string, find?: string) => void;
   onDirtyChange: (dirty: boolean) => void;
   supportsSkills: boolean;
@@ -106,7 +107,7 @@ type Props = {
   setFilters: (filters: Filters) => void;
 };
 
-export default function ProjectList({ onOpen, onDirtyChange, supportsSkills, filters, setFilters }: Props) {
+export default function ProjectList({ onOpen, onDirtyChange, supportsSkills, filters, setFilters, brief }: Props) {
   const { stats, results, error, refresh } = useProjectDirectory(filters, setFilters);
   const { query, scope, category, sort, stage } = filters;
   const term = query.trim();
@@ -134,7 +135,7 @@ export default function ProjectList({ onOpen, onDirtyChange, supportsSkills, fil
     <div className="page-stack project-overview">
       <Overview stats={stats} selected={term || stage ? undefined : category}
         select={category => reveal({ category, query: "", stage: null })} />
-      <ProjectCreator empty={stats?.total === 0} supportsSkills={supportsSkills} onOpen={onOpen} onDirtyChange={onDirtyChange} />
+      <ProjectCreator empty={stats?.total === 0} supportsSkills={supportsSkills} onOpen={onOpen} onDirtyChange={onDirtyChange} brief={brief} />
       {(!!stats?.total || !!query || category !== "all") && (
         <div className="list-toolbar" ref={toolbar}>
           <div className="categories" role="group" aria-label="按状态筛选">

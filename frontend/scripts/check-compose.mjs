@@ -1,5 +1,7 @@
 // Exercise the production bundle and the actual proxy, including WebSocket replay.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { chromium } from "playwright";
 
 const [origin, id, name, scenario] = process.argv.slice(2);
@@ -85,10 +87,16 @@ try {
   await receipt.getByRole("button", { name: "版本详情" }).click();
   await page.waitForURL(origin + "/#/projects/" + id + "/deliveries");
   const archive = page.waitForEvent("download");
+  const response = page.waitForResponse(res => /\/deliveries\/\d+\/download$/.test(res.url()));
   await receipt.getByRole("button", { name: "下载交付 ZIP" }).click();
   const download = await archive;
   assert.ok(download.suggestedFilename().endsWith("-run-" + snapshot.run + "-" + short + ".zip"));
   assert.equal(await download.failure(), null);
+  const headers = (await response).headers();
+  const hash = createHash("sha256").update(await readFile(await download.path())).digest();
+  assert.equal(headers["x-delivery-commit"], snapshot.commit);
+  assert.equal(headers["content-digest"], "sha-256=:" + hash.toString("base64") + ":");
+  assert.equal(await receipt.locator(".zip-result code").textContent(), hash.toString("hex"));
   console.log("Delivery receipt and ZIP match WebSocket replay", short, passed, total);
   if (scenario === "double") {
     await receipt.getByText("测试通过 1 / 1", { exact: true }).waitFor();
@@ -105,6 +113,12 @@ try {
     await history.getByRole("heading", { name: "Agent 执行记录 · 0 次" }).waitFor();
     await states.getByRole("button", { name: "成功", exact: true }).click();
     await history.getByRole("heading", { name: "Agent 执行记录 · 7 次" }).waitFor();
+    const sorted = page.waitForResponse(res => new URL(res.url()).searchParams.get("sort") === "duration");
+    await history.getByRole("button", { name: "耗时优先" }).click();
+    const runs = (await (await sorted).json()).items;
+    assert.equal(runs.length, 7);
+    const times = runs.map(run => run.duration_ms);
+    assert.deepEqual(times, [...times].sort((a, b) => b - a));
     await page.getByRole("button", { name: "成果文件", exact: true }).click();
     await page.waitForURL(origin + "/#/projects/" + id + "/files");
     await page.reload();

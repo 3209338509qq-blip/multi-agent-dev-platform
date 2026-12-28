@@ -162,6 +162,49 @@ async def test_project_runs_page_and_task_filter():
 
 
 @pytest.mark.asyncio
+async def test_run_duration_order_applies_to_filtered_records_before_paging():
+    async with db_mod.async_session_factory() as db:
+        db.add(Project(id="p1", name="demo", workspace_path="p1"))
+        for task in ("A", "B"):
+            db.add(Task(id=task, project_id="p1", agent_role=AgentRole.PM, title=task))
+        await db.flush()
+        db.add(Event(id=1, project_id="p1", type="project_started"))
+        for i, (key, task, status, day, ms) in enumerate([
+            ("old", "A", RunStatus.FAILED, 1, 90000),
+            ("tie1", "A", RunStatus.FAILED, 2, 6000),
+            ("tie2", "A", RunStatus.FAILED, 2, 6000),
+            ("newer", "A", RunStatus.FAILED, 3, 6000),
+            ("zero", "A", RunStatus.SUCCESS, 4, 0),
+            ("live", "A", RunStatus.RUNNING, 5, 500000),
+            ("other", "B", RunStatus.TIMEOUT, 6, 100000),
+            ("next", "A", RunStatus.FAILED, 7, 200000),
+        ], 2):
+            db.add(AgentRun(id=key, project_id="p1", task_id=task, agent_role=AgentRole.PM,
+                            started_at=datetime(2026, 1, day, tzinfo=timezone.utc),
+                            status=status, duration_ms=ms))
+            if key == "next":
+                db.add(Event(id=i, project_id="p1", type="project_started"))
+            db.add(Event(id=i + 1 if key == "next" else i, project_id="p1", type="agent_started", run_id=key))
+        await db.commit()
+
+    url = "/api/projects/p1/runs"
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        async def ids(**params):
+            page = (await client.get(url, params=params)).raise_for_status().json()
+            return page["total"], [row["id"] for row in page["items"]]
+
+        assert await ids(sort="latest") == await ids()
+        assert await ids(sort="duration", start_seq=1) == (7, [
+            "other", "old", "newer", "tie2", "tie1", "zero", "live",
+        ])
+        filters = dict(sort="duration", start_seq=1, task_id="A", status="failed", limit=2)
+        assert await ids(**filters) == (4, ["old", "newer"])
+        assert await ids(**filters, offset=2) == (4, ["tie2", "tie1"])
+        assert await ids(sort="duration", limit=1) == (8, ["next"])
+        assert (await client.get(url, params={"sort": "invalid"})).status_code == 422
+
+
+@pytest.mark.asyncio
 async def test_create_project_validation():
     """name 和 requirement 不能为空。"""
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
