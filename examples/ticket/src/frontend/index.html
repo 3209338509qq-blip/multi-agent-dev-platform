@@ -1,0 +1,595 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>光幕 · 演出票务</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:light;--bg:#f4f3ee;--sheet:#fffefa;--ink:#18274a;--sub:#596580;--line:#dcdedc;--soft:#f3f5f9;--blue:#254db4;--fog:#eaf0ff;--mint:#12655f;--pale:#e4f4ef;--danger:#a02c28;--rose:#ffebe7;--glow:#f2b769;--night:#102047;--shadow:0 4px 18px #192c5507}
+:root[data-theme=dark]{color-scheme:dark;--bg:#101625;--sheet:#192238;--ink:#edf1fc;--sub:#b0bdd7;--line:#34425c;--soft:#212f48;--blue:#adc7ff;--fog:#283f66;--mint:#84ded0;--pale:#173d42;--danger:#ffa99e;--rose:#502d3a;--night:#101f42;--shadow:none}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC",system-ui,sans-serif;font-variant-numeric:tabular-nums}
+.wrap{width:min(1200px,94vw);margin:auto}
+h1,h2,h3,p,ul{margin:0}h1{font-size:21px;letter-spacing:.13em}h2{font-size:17px;letter-spacing:.03em}h3{font-size:15px}
+small,.muted{color:var(--sub);font-size:12px}b,strong{font-weight:650}
+[hidden]{display:none!important}button,input,select{font:inherit;color:inherit;border:1px solid var(--line);border-radius:9px;min-width:0;max-width:100%;background:var(--sheet);padding:8px 10px;min-height:39px}
+button{cursor:pointer;font-weight:600;line-height:1.4;overflow-wrap:anywhere}
+button:hover:not(:disabled){border-color:var(--blue);background:var(--fog);color:var(--blue)}
+button:disabled{cursor:default;opacity:.6}
+:focus-visible{outline:3px solid #cf8222;outline-offset:3px}
+input,select{width:100%}input::placeholder{color:var(--sub);opacity:.82}
+input:focus,select:focus{border-color:var(--blue)}
+label{display:grid;gap:5px;font-size:13px;font-weight:550;min-width:0}
+label input,label select{font-size:14px;font-weight:450}
+header{border-bottom:1px solid var(--line);background:var(--sheet)}
+.row,.identity,.tools,.legend,.ticket-head,.foot{display:flex;align-items:center;flex-wrap:wrap;gap:9px}
+.row,.ticket-head{justify-content:space-between}.top{min-height:71px;padding:10px 0}
+.mark{width:39px;height:39px;flex:none}
+.identity span{color:var(--sub);border-left:1px solid var(--line);padding-left:14px;font-weight:500}
+.tools button{font-size:13px;display:flex;align-items:center;justify-content:center;gap:6px}
+.tools svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8}
+main{padding:20px 0 36px;display:grid;gap:18px}
+.layout{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(340px,1fr);gap:18px;align-items:start}
+.column{display:grid;gap:16px;min-width:0}
+.panel{background:var(--sheet);padding:20px;box-shadow:var(--shadow);border:1px solid var(--line);border-radius:17px;min-width:0}
+#status{position:sticky;top:8px;z-index:6;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:5px;padding:10px 14px;border-radius:10px;box-shadow:var(--shadow);background:var(--pale);color:var(--mint);overflow-wrap:anywhere}
+#status.bad{background:var(--rose);color:var(--danger)}#error:empty,#notice:empty{display:none}
+#status button{background:none;min-height:32px;border-color:currentColor;padding:5px 9px;font-size:12px}
+#status .dismiss{margin-left:auto;border:0;font-size:19px}
+#status p{flex:1;min-width:145px}#status p:empty{display:none}
+.stage{position:relative;isolation:isolate;overflow:hidden;background:radial-gradient(ellipse at 50% 50%,#304d88 0%,transparent 74%),var(--night);color:white;padding:20px 24px;border-radius:18px;box-shadow:var(--shadow)}
+.stage select{width:auto;max-width:100%;flex:0 1 215px;background:#243968;color:#fff;border-color:#526692;font-size:14px}
+.stage small{color:#bbc9e5}
+.stage-title{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.lamp{width:8px;height:8px;border-radius:50%;background:#ffd395;box-shadow:0 0 0 4px #eeb97b1f}
+.screen{position:relative;height:67px;max-width:450px;margin:8px auto 0;text-align:center}
+.screen svg{width:100%;height:100%;display:block}.screen b{position:absolute;top:16px;inset-inline:0;color:#ffe1aa;font-size:12px;letter-spacing:.5em;padding-left:.5em}
+#map{display:grid;gap:10px;margin:0 auto 16px;max-width:515px}
+.tier{display:grid;grid-template-columns:38px repeat(3,minmax(0,1fr)) 12px repeat(3,minmax(0,1fr)) 60px;align-items:center;gap:8px}
+.tier em{font-style:normal;color:#d1dbef;font-size:13px;font-weight:550}.tier .price{text-align:right;font:550 12px ui-monospace,monospace;letter-spacing:-.03em}
+.seat{position:relative;padding:9px 0 11px;min-height:44px;background:#304a7e;color:#fff;border:1px solid #7894c6;border-bottom:4px solid #7291cc;border-radius:10px 10px 6px 6px;font:600 14px ui-monospace,monospace;transition:background .15s,transform .15s}
+.seat:before,.seat:after{position:absolute;content:"";bottom:1px;border-left:2px solid currentColor;height:38%;opacity:.32}.seat:before{left:3px}.seat:after{right:3px}
+.seat[data-state=chosen]{color:#212640;background:#ffda93;border-color:#ffc569;border-bottom-color:#d39642}
+.seat[data-state=locked]{background:#685379;border-color:#b49ace}.seat[data-state=valid]{background:#175e6b;border-color:#52bcbd}
+.seat[data-state=used]{background:#162341;color:#b6c1d8;border-color:#526483}
+.seat:disabled{opacity:.65}.seat:focus-visible{outline-color:#fff}
+.legend{justify-content:center;gap:10px 16px;padding:7px 0 15px;border-bottom:1px solid #ffffff24;color:#e3ebff;font-size:12px}
+.legend span:before{content:"";display:inline-block;margin-right:6px;border-radius:3px;width:10px;height:10px;background:var(--dot);box-shadow:inset 0 0 0 1px #ffffff30}
+#map-meta{padding-top:13px;color:#d8e4ff;font-size:13px}
+#clear{font-size:12px;background:none;color:#ffe1ac;border:0;min-height:32px;padding:4px 0}
+#clear:hover{color:white;text-decoration:underline}
+.summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));background:var(--sheet);border:1px solid var(--line);border-radius:14px;padding:16px 0;box-shadow:var(--shadow)}
+.summary div{padding:0 18px;min-width:0}.summary div+div{border-left:1px solid var(--line)}
+.summary span{font-size:12px;color:var(--sub)}
+.summary strong{display:block;margin-top:3px;font-size:clamp(18px,2.1vw,25px);font-weight:650;overflow-wrap:anywhere;letter-spacing:-.02em}
+.summary div:last-child strong{color:var(--mint)}
+.indicator{color:var(--blue);background:var(--fog);padding:4px 8px;border-radius:6px;margin-right:8px;font:600 12px ui-monospace,monospace;vertical-align:2px}
+.fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:14px}
+.create{grid-template-columns:1fr 1fr auto;align-items:end}
+.fields .wide{grid-column:1/-1}
+.primary{background:#244da9;border-color:#244da9;color:white;padding:10px 17px}
+.primary:hover:not(:disabled){background:#173880;color:white}
+.submit{margin-top:14px;gap:9px;flex-wrap:wrap}.submit output{flex:1;min-width:115px;font-size:13px;font-weight:600;color:var(--blue);overflow-wrap:anywhere}
+#shows{display:flex;gap:6px;flex-wrap:wrap;max-height:128px;overflow:auto;margin-top:14px;padding:3px}
+#shows button{padding:5px 10px;font-size:12px;min-height:32px;color:var(--sub)}
+#shows button[aria-pressed=true],.filter[aria-pressed=true]{background:var(--fog);color:var(--blue);border-color:var(--blue)}
+.filters{gap:8px;margin:14px 0;display:flex;flex-wrap:wrap;align-items:center}
+.filter{padding:6px 11px;min-height:34px;font-size:13px}
+#search{width:185px;flex:1;min-width:min(145px,100%)}
+#orders,#actions{display:grid;gap:13px;list-style:none;padding:0;margin-top:13px}
+.order{background:var(--sheet);border:1px solid var(--line);border-radius:13px;overflow-wrap:anywhere;scroll-margin-top:92px}
+.order.flash{outline:3px solid var(--glow)}.ticket-head{padding:13px 15px 10px}
+.badge{font-size:12px;border-radius:6px;padding:3px 7px;color:var(--blue);background:var(--fog);white-space:nowrap}
+.badge.paid,.badge.valid{background:var(--pale);color:var(--mint)}.badge.cancelled,.badge.released,.badge.used,.badge.refunded{background:var(--soft);color:var(--sub)}
+.line{border-block:1px dashed var(--line);padding:10px 15px;display:flex;flex-wrap:wrap;gap:8px;position:relative}
+.stub{display:flex;flex-wrap:wrap;gap:7px;align-items:center;padding:8px 9px;border-radius:8px;background:var(--soft);flex:1 1 160px;min-width:0}
+.stub b{font:650 15px ui-monospace,monospace}.stub span{font-size:12px}.stub button{font-size:12px;min-height:32px;padding:4px 9px;margin-left:auto;color:var(--blue)}
+.foot{padding:10px 15px;gap:6px 15px;font-size:13px}.foot b{color:var(--mint)}.foot button{font-size:13px;padding:6px 12px;min-height:34px}
+.foot button:first-of-type{margin-left:auto}
+#actions li{display:flex;justify-content:space-between;align-items:center;gap:7px;overflow-wrap:anywhere;border-top:1px solid var(--line);padding-top:12px}
+#actions li div{min-width:0}#actions li strong{display:block}#actions li b{font-size:14px;color:var(--blue);text-align:right}
+#actions .minus{color:var(--mint)}.empty{padding:20px 12px;text-align:center;color:var(--sub);background:var(--soft);border-radius:10px;font-size:13px}
+#action-form{scroll-margin-top:85px}footer{color:var(--sub);font-size:12px;padding-bottom:32px;text-align:center}
+@media(max-width:960px){.layout{grid-template-columns:1fr}.wrap{width:min(94vw,720px)}.summary{order:0}.stage{order:1}#show-form{order:2}}
+@media(max-width:580px){
+  .wrap{width:calc(100% - 24px)}.top{min-height:60px}.identity{gap:7px}.identity span{display:none}
+  .tools{gap:5px}.tools button{font-size:12px;min-height:40px;padding:7px 9px}
+  .mark{width:32px;height:32px}h1{font-size:19px}main{padding-top:12px;gap:12px}.column,.layout{gap:12px}
+  .summary{grid-template-columns:1fr 1fr;padding:0}.summary div{padding:10px 13px}.summary div:nth-child(3){border-left:0}
+  .summary div:nth-child(n+3){border-top:1px solid var(--line)}.summary strong{font-size:19px}
+  .panel,.stage{padding:14px}.stage select{flex:1;min-width:115px}.screen{height:45px}.screen b{top:9px}
+  .tier{grid-template-columns:repeat(3,minmax(0,1fr)) 6px repeat(3,minmax(0,1fr));gap:5px}
+  .tier em{grid-column:1 / 5;grid-row:1;font-size:12px}.tier .price{grid-column:5 / 8;grid-row:1}
+  .seat{min-height:41px;font-size:13px}.legend{gap:7px 11px}.legend span:before{margin-right:4px}
+  .create{grid-template-columns:repeat(2,minmax(0,1fr))}.create button{grid-column:1/-1}
+  .fields{gap:10px}label input,label select{font-size:16px;padding:9px 8px}button{min-height:42px}
+  .foot button:first-of-type{margin-left:0}.foot button{flex:1;min-height:40px}.stub button{min-height:38px}
+  .ticket-head,.foot,.line{padding:10px}.filters{gap:5px}.filter{padding:7px 9px}
+  #search{order:-1;flex-basis:100%;width:100%}#map-meta{gap:3px}.tools svg{width:14px}
+}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<header><div class="wrap row top">
+  <div class="identity"><svg class="mark" viewBox="0 0 44 44" aria-hidden="true"><rect width="44" height="44" rx="12" fill="#152d63"/><path d="M7 9h30v23l-7-3-8 6-8-6-7 3Z" fill="#f7ca82"/><path d="M15 9v16l7 6 7-6V9M7 15h30" fill="none" stroke="#152d63" stroke-width="2"/><path d="M21 9h2v12h-2z" fill="#152d63"/></svg>
+    <h1>光幕</h1><span>剧场票务台</span></div>
+  <div class="tools">
+    <button id="refresh"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2 7M20 4v7h-7"/></svg>刷新</button>
+    <button id="theme" aria-label="切换明暗主题"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18Z" fill="currentColor"/></svg>主题</button>
+  </div>
+</div></header>
+<main class="wrap">
+  <div id="status" hidden><p id="error" role="alert"></p><p id="notice" role="status"></p><button id="retry" hidden>重新读取</button><button id="dismiss" class="dismiss" aria-label="关闭提示">×</button></div>
+  <section class="summary" aria-label="全部场次汇总">
+    <div><span>在售场次 · 入场人数</span><strong id="audience">—</strong></div>
+    <div><span>累计收款 / 分</span><strong id="income">—</strong></div>
+    <div><span>累计退款 / 分</span><strong id="outflow">—</strong></div>
+    <div><span>净收票款 / 分</span><strong id="balance">—</strong></div>
+  </section>
+  <div class="layout">
+    <div class="column">
+      <section class="stage" aria-label="座位图">
+        <div class="row"><div class="stage-title"><i class="lamp"></i><h2>选座现场</h2></div>
+          <select id="scene" aria-label="当前场次"></select></div>
+        <div class="screen"><svg viewBox="0 0 450 67" preserveAspectRatio="none" aria-hidden="true"><defs><linearGradient id="beam" x1="0" x2="0" y1="0" y2="1"><stop stop-color="#fbce82" stop-opacity=".19"/><stop offset="1" stop-color="#ffe4a2" stop-opacity="0"/></linearGradient></defs><path d="M35 18Q225 -8 415 18L450 67H0Z" fill="url(#beam)"/><path d="M35 18Q225 -8 415 18" stroke="#ffcc7d" stroke-width="3" fill="none" stroke-linecap="round"/></svg><b>舞台</b></div>
+        <div id="map"></div>
+        <div class="legend"><span style="--dot:#7291cc">可选</span><span style="--dot:#ffda93">已选</span><span style="--dot:#b49ace">锁定</span><span style="--dot:#52bcbd">已售</span><span style="--dot:#526483">入场</span></div>
+        <div class="row" id="map-meta"><span id="capacity"></span><button id="clear">清空选座</button></div>
+      </section>
+      <form id="show-form" class="panel">
+        <div class="row"><h2>场次管理</h2><small>每场 18 座 · 金额单位为分</small></div>
+        <div class="fields create">
+          <label>场次编号<input id="show-code" required placeholder="如 EVE"></label>
+          <label>基价<input id="base" inputmode="numeric" required placeholder="如 1000"></label>
+          <button class="primary" id="create-show">新建场次</button>
+        </div>
+        <div id="shows"></div>
+      </form>
+    </div>
+    <div class="column">
+      <form id="hold-form" class="panel">
+        <div class="row"><h2><span class="indicator">01</span>创建订单</h2><small>每单最多 6 张</small></div>
+        <div class="fields">
+          <label>订单号<input id="order-ref" required placeholder="如 O1"></label>
+          <label>场次编号<input id="show" required placeholder="如 EVE"></label>
+          <label class="wide">座号 · 点选座位或用英文逗号分隔<input id="seats" required placeholder="A1,C1"></label>
+        </div>
+        <div class="row submit"><output id="quote" aria-live="polite"></output><button id="hold" class="primary">锁定座位</button></div>
+      </form>
+      <form id="action-form" class="panel">
+        <div class="row"><h2><span class="indicator">02</span>办理票务</h2><small>仅限已收款的有效票</small></div>
+        <div class="fields">
+          <label>流水号<input id="action-ref" required placeholder="如 M1"></label>
+          <label>订单号<input id="order" required placeholder="如 O1"></label>
+          <label>操作<select id="kind"><option value="move">换座</option><option value="refund">退票</option><option value="check">核销</option></select></label>
+          <label>当前座号<input id="seat" required placeholder="A1"></label>
+          <label class="wide" id="destination">目标座号<input id="target" required placeholder="如 B1"></label>
+        </div>
+        <div class="row submit"><output id="estimate" aria-live="polite"></output><button id="apply" class="primary">确认换座</button></div>
+      </form>
+    </div>
+  </div>
+  <div class="layout">
+    <section class="panel" id="sales">
+      <div class="row"><h2>订单与票夹</h2><small id="order-count"></small></div>
+      <div class="filters" aria-label="筛选订单"><button class="filter" data-status="">全部</button><button class="filter" data-status="held">已锁座</button><button class="filter" data-status="paid">已收款</button><button class="filter" data-status="cancelled">已取消</button>
+        <input id="search" type="search" aria-label="搜索订单、场次或座号" placeholder="搜索订单、场次或座号"></div>
+      <div id="orders"></div>
+    </section>
+    <section class="panel"><div class="row"><h2>票务流水</h2><small id="action-count"></small></div><ul id="actions"></ul></section>
+  </div>
+</main>
+<footer class="wrap">光幕 · 本地票务演示　仅模拟记账，不连接支付</footer>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const labels = { held:"已锁座", paid:"已收款", cancelled:"已取消", locked:"已锁定", valid:"可入场", used:"已入场",
+  refunded:"已退票", released:"已释放", move:"换座", refund:"退票", check:"核销", free:"可选", chosen:"已选" };
+// Only ASCII letters are aliases. Other alphabets must not turn into a
+// different account or seat identifier under Unicode case conversion.
+const code = id => $(id).value.trim().replace(/[a-z]/g, letter => letter.toUpperCase());
+const isCode = value => /^[A-Z0-9]{1,16}$/.test(value);
+const isSeat = value => /^[ABC][1-6]$/.test(value);
+const price = (name, base) => ({A:3,B:2,C:1})[name[0]] * base;
+const fmt = number => number.toLocaleString("en-US");
+let desk = { shows:[], orders:[], actions:[] };
+let busy = false, stale = true, filter = "", pending = null;
+let selected = "";
+let originalSeat = "";
+const shows = new Map(), taken = new Map(), cards = new Map();
+
+function el(tag, text, cls) {
+  const node = document.createElement(tag);
+  if (text != null) node.textContent = text;
+  if (cls) node.className = cls;
+  return node;
+}
+function button(text, onClick, cls) {
+  const b = el("button", text, cls);
+  b.type = "button";
+  b.addEventListener("click", onClick);
+  return b;
+}
+function banner(message = "", bad = false, retry = false) {
+  $("status").hidden = !message;
+  $("error").textContent = bad ? message : "";
+  $("notice").textContent = bad ? "" : message;
+  $("status").classList.toggle("bad", bad);
+  $("dismiss").hidden = retry;
+  $("retry").hidden = !retry;
+}
+const problem = message => banner(message, true, stale);
+$("dismiss").onclick = () => banner();
+function theme(name) {
+  document.documentElement.dataset.theme = name;
+  $("theme").setAttribute("aria-pressed", name === "dark");
+}
+theme(matchMedia("(prefers-color-scheme:dark)").matches ? "dark" : "light");
+try { if (localStorage.getItem("ticket-theme")) theme(localStorage.getItem("ticket-theme")); } catch {}
+$("theme").onclick = () => {
+  const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  theme(next);
+  try { localStorage.setItem("ticket-theme", next); } catch {}
+};
+
+function focusOrder(ref) {
+  $("search").value = "";
+  filter = "";
+  renderOrders();
+  const card = cards.get(ref);
+  if (card) {
+    card.classList.add("flash");
+    card.focus({preventScroll:true});
+    card.scrollIntoView({block:"center"});
+    card.addEventListener("blur", () => card.classList.remove("flash"), {once:true});
+  }
+}
+function changeScene(value) {
+  if (value !== selected) $("seats").value = "";
+  $("show").value = value;
+  selected = value;
+  renderMap();
+}
+function seats() {
+  return code("seats") ? code("seats").split(",").map(s => s.trim()) : [];
+}
+function seatIssue(list) {
+  if (list.length > 6) return "每单最多选择 6 个座位";
+  if (!list.every(isSeat)) return "请填写 A1 至 C6 的有效座号，逗号之间不能留空";
+  if (new Set(list).size !== list.length) return "请勿重复选座";
+  return "";
+}
+function toggleSeat(name) {
+  if (busy || stale) return;
+  const record = taken.get(name);
+  if (record) return focusOrder(record.ref);
+  const list = seats();
+  const issue = seatIssue(list);
+  if (issue) return problem(issue);
+  if (!list.includes(name) && list.length === 6) return problem("每单最多选择 6 个座位");
+  $("seats").value = (list.includes(name) ? list.filter(s => s !== name) : [...list, name]).join(",");
+  renderMap();
+  $("map").querySelector('[data-seat="' + name + '"]').focus({preventScroll:true});
+}
+function renderMap() {
+  const show = shows.get(selected);
+  const list = seats();
+  const issue = seatIssue(list);
+  $("scene").value = selected;
+  $("scene").disabled = !desk.shows.length || busy || stale;
+  for (const b of $("shows").querySelectorAll("button")) b.setAttribute("aria-pressed", b.dataset.code === selected);
+  taken.clear();
+  for (const o of desk.orders) {
+    if (o.show !== selected) continue;
+    for (const t of o.tickets) if (["valid","locked","used"].includes(t.state)) taken.set(t.seat, {ref:o.ref,state:t.state});
+  }
+  const fragment = document.createDocumentFragment();
+  for (const row of "ABC") {
+    const tier = el("div", null, "tier");
+    tier.append(el("em", row + " 排"));
+    for (let n = 1; n <= 6; n++) {
+      if (n === 4) tier.append(el("span"));
+      const name = row + n, ticket = taken.get(name), active = list.includes(name) && !ticket;
+      const state = ticket ? ticket.state : active ? "chosen" : "free";
+      const b = button(name, () => toggleSeat(name), "seat");
+      b.dataset.seat = name;
+      b.dataset.state = state;
+      b.setAttribute("aria-pressed", String(active));
+      b.setAttribute("aria-label", name + " " + labels[state] + (ticket ? "，查看订单 " + ticket.ref : ""));
+      b.disabled = !show || busy || stale;
+      tier.append(b);
+    }
+    tier.append(el("em", show ? String(price(row,show.base)) + " 分" : "—", "price"));
+    fragment.append(tier);
+  }
+  $("map").replaceChildren(fragment);
+  $("clear").disabled = busy || stale || !list.length;
+  $("capacity").textContent = show ? "余 " + (18-taken.size) + " / 18 座 · 点已占座位可查看订单" :
+    desk.shows.length ? "请先选择有效场次" : "新建首个场次后即可点选座位";
+  $("quote").textContent = !show ? "请先选择场次" : issue || (!list.length ? "等待选座" :
+    list.some(s => taken.has(s)) ? "座位已占用" : list.length + " 张 · 合计 " + list.reduce((a,s)=>a+price(s,show.base),0) + " 分");
+}
+$("clear").onclick = () => { $("seats").value = ""; renderMap(); };
+$("scene").onchange = () => changeScene($("scene").value);
+$("show").oninput = () => {
+  selected = code("show");
+  renderMap();
+};
+$("seats").oninput = renderMap;
+
+function pinTicket() {
+  const row = desk.orders.find(o => o.ref === code("order"));
+  const index = row?.tickets.findIndex(t => t.seat === code("seat") && t.state === "valid");
+  originalSeat = row?.seats[index] || "none";
+  estimate();
+}
+function estimate() {
+  const kind = $("kind").value;
+  $("destination").hidden = $("target").disabled = kind !== "move";
+  $("apply").textContent = "确认" + labels[kind];
+  const order = desk.orders.find(o => o.ref === code("order"));
+  const seat = code("seat"), target = code("target");
+  const ticket = order?.tickets.find(t => t.seat === seat && t.state === "valid");
+  let text = "可从订单选择有效票";
+  if (code("order") && seat) {
+    if (!order) text = "未找到订单";
+    else if (!ticket) text = "票不可操作";
+    else if (originalSeat !== order.seats[order.tickets.indexOf(ticket)]) text = "座位已换票，请重新选择";
+    else if (kind === "check") text = "入场后不可退票";
+    else if (kind === "refund") text = "预计退还 " + ticket.price + " 分";
+    else if (!isSeat(target) || target === seat) text = "请选择其他座位";
+    else {
+      const delta = price(target,shows.get(order.show).base) - ticket.price;
+      text = delta ? (delta > 0 ? "应补 " : "应退 ") + Math.abs(delta) + " 分" : "同价换座";
+      if (desk.orders.some(o => o.show === order.show && o.tickets.some(t =>
+        t.seat === target && ["locked","valid","used"].includes(t.state)))) text = "座位已占用";
+    }
+  }
+  $("estimate").textContent = text;
+}
+$("kind").onchange = () => { $("target").value = ""; estimate(); };
+for (const id of ["order","seat"]) $(id).oninput = pinTicket;
+$("target").oninput = estimate;
+function prepare(row,ticket) {
+  if (busy || stale) return;
+  if (code("order") !== row.ref || code("seat") !== ticket.seat ||
+      row.seats[row.tickets.indexOf(ticket)] !== originalSeat) {
+    if ((code("action-ref") || code("target")) && !confirm("切换票张将清空未提交的流水号和目标座号。继续吗？")) return;
+    $("action-form").reset();
+    $("order").value = row.ref;
+    $("seat").value = ticket.seat;
+  }
+  pinTicket();
+  $("action-form").scrollIntoView({block:"center"});
+  $("action-ref").focus({preventScroll:true});
+}
+function renderOrders() {
+  cards.clear();
+  const q = code("search");
+  const found = desk.orders.filter(o => (!filter || o.status === filter) && (!q ||
+    [o.ref,o.show,...o.seats,...o.tickets.map(t => t.seat)].some(k => k.includes(q))));
+  for (const b of document.querySelectorAll(".filter")) b.setAttribute("aria-pressed", b.dataset.status === filter);
+  $("order-count").textContent = found.length + " / " + desk.orders.length + " 单";
+  const fragment = document.createDocumentFragment();
+  for (const row of found) {
+    const card = el("article",null,"order");
+    cards.set(row.ref,card);
+    card.dataset.order = row.ref;
+    card.tabIndex = -1;
+    const head = el("div",null,"ticket-head"), line = el("div",null,"line"), foot = el("div",null,"foot");
+    head.append(el("h3", row.ref),el("span","场次 " + row.show,"muted"),el("span",labels[row.status],"badge " + row.status));
+    for (const t of row.tickets) {
+      const stub = el("div",null,"stub");
+      stub.append(el("b",t.seat),el("span",t.price+" 分"),el("span",labels[t.state],"badge "+t.state));
+      if (t.state === "valid") {
+        const b = button("办理", () => prepare(row,t));
+        b.setAttribute("aria-label","办理 " + row.ref + " " + t.seat);
+        stub.append(b);
+      }
+      line.append(stub);
+    }
+    foot.append(el("span","收款 "+row.charged),el("span","退款 "+row.refunded),el("b","净收 "+row.net+" 分"));
+    if (row.status === "held") {
+      for (const [verb,label] of [["pay","收款"],["cancel","取消"]]) {
+        const b = button(label, () => write("orders/"+row.ref+"/"+verb, undefined, () => {},
+          row.ref + (verb === "pay" ? " 已收款" : " 已取消")), verb === "pay" ? "primary" : "");
+        b.dataset[verb] = row.ref;
+        b.setAttribute("aria-label",label + " " + row.ref);
+        foot.append(b);
+      }
+    }
+    card.append(head,line,foot);
+    fragment.append(card);
+  }
+  if (!found.length) fragment.append(el("p",desk.orders.length ? "没有匹配的订单" : "锁座成功后，在这里收款或取消订单。","empty"));
+  $("orders").replaceChildren(fragment);
+  lockControls();
+}
+for (const b of document.querySelectorAll(".filter")) b.onclick = () => { filter = b.dataset.status; renderOrders(); };
+$("search").oninput = renderOrders;
+function render() {
+  shows.clear();
+  $("shows").replaceChildren();
+  $("scene").replaceChildren();
+  if (!desk.shows.length) $("scene").add(new Option("暂无场次",""));
+  for (const s of desk.shows) {
+    shows.set(s.code,s);
+    $("scene").add(new Option("场次 "+s.code,s.code));
+    const b = button(s.code + " · 基价 " + s.base + " 分",() => changeScene(s.code));
+    b.dataset.code = s.code;
+    $("shows").append(b);
+  }
+  if (!selected && !$("show").value.trim()) {
+    selected = desk.shows[0]?.code || "";
+    $("show").value = selected;
+  }
+  const totals = {charged:0,refunded:0,net:0};
+  let used = 0;
+  for (const o of desk.orders) {
+    for (const key of Object.keys(totals)) totals[key] += o[key];
+    used += o.tickets.filter(t => t.state === "used").length;
+  }
+  $("audience").textContent = desk.shows.length + " 场 · " + used + " 人";
+  $("income").textContent = fmt(totals.charged);
+  $("outflow").textContent = fmt(totals.refunded);
+  $("balance").textContent = fmt(totals.net);
+  $("action-count").textContent = desk.actions.length + " 笔";
+  $("actions").replaceChildren();
+  for (const a of desk.actions) {
+    const li = el("li"), info = el("div");
+    info.append(el("strong",a.ref+" · "+labels[a.kind]),
+      el("small","订单 "+a.order+" · "+a.seat+(a.target ? " → "+a.target : "")));
+    li.append(info,el("b",(a.delta>0 ? "+" : "")+a.delta+" 分",a.delta<0?"minus":""));
+    $("actions").append(li);
+  }
+  if (!desk.actions.length) $("actions").append(el("li","换座、退票和入场核销后可在这里对账。","empty"));
+  renderMap();
+  renderOrders();
+  estimate();
+}
+
+function lockControls() {
+  if (stale) $("quote").textContent = $("estimate").textContent = "待刷新";
+  $("refresh").disabled = busy;
+  $("retry").disabled = busy;
+  for (const b of document.querySelectorAll("form button,#orders button,#map button,#scene,#clear")) {
+    b.disabled = busy || stale || (b.dataset.seat && !shows.has(selected)) ||
+      (b.id === "scene" && !desk.shows.length) || (b.id === "clear" && !code("seats"));
+  }
+  for (const field of document.querySelectorAll("form input,form select")) {
+    field.disabled = busy || stale || (field.id === "target" && $("kind").value !== "move");
+  }
+}
+function currentSnapshot(data) {
+  // The three lists grow at the front. No operation can delete a row or
+  // revert payment, even if a cached response arrives after reconciliation.
+  for (const key of ["shows","orders","actions"]) {
+    const rows = data?.[key], previous = desk[key];
+    if (!Array.isArray(rows) || rows.length < previous.length) return false;
+    const offset = rows.length - previous.length;
+    for (const [i, old] of previous.entries()) {
+      const row = rows[offset + i];
+      if (key === "orders") {
+        if (old.ref !== row.ref || old.show !== row.show || old.seats.join() !== row.seats.join() ||
+            (old.status !== "held" && old.status !== row.status) ||
+            row.charged < old.charged || row.refunded < old.refunded) return false;
+      } else if (Object.keys(old).some(k => old[k] !== row[k])) return false;
+    }
+  }
+  const bases = new Map(data.shows.map(s => [s.code,s.base]));
+  const states = {held:["locked"],cancelled:["released"],paid:["valid","used","refunded"]};
+  return data.orders.every(o => {
+    if (!bases.has(o.show) || !Array.isArray(o.tickets) || !Array.isArray(o.seats) ||
+        !o.seats.length || o.seats.length !== o.tickets.length ||
+        ![o.charged,o.refunded,o.net].every(Number.isSafeInteger) || o.net !== o.charged - o.refunded) return false;
+    let value = 0;
+    for (const ticket of o.tickets) {
+      if (!states[o.status]?.includes(ticket.state) || !isSeat(ticket.seat) ||
+          ticket.price !== price(ticket.seat,bases.get(o.show))) return false;
+      if (ticket.state === "valid" || ticket.state === "used") value += ticket.price;
+    }
+    return o.net === value;
+  });
+}
+async function read() {
+  const r = await fetch("/api/desk", {cache:"no-store",signal:AbortSignal.timeout(10000)});
+  if (!r.ok) throw new Error();
+  const data = await r.json();
+  if (!currentSnapshot(data) || (pending && !pending.visible(data))) throw new Error();
+  desk = data;
+  stale = false;
+  if (pending) {
+    pending.done();
+    banner(pending.message);
+    pending = null;
+  } else banner();
+  render();
+}
+async function refresh() {
+  if (busy) return;
+  busy = true;
+  lockControls();
+  try { await read(); }
+  catch {
+    stale = true;
+    problem(pending ? "已写入，列表读取失败。请重新读取，不要重复提交。" : "读取失败，请检查连接后重新读取。");
+  } finally { busy = false; lockControls(); }
+}
+async function write(path, body, done, message) {
+  if (busy || stale) return;
+  busy = true;
+  banner();
+  lockControls();
+  try {
+    const headers = {"Content-Type":"application/json"};
+    if (path === "actions") headers["X-Original-Seat"] = originalSeat || "none";
+    const r = await fetch("/api/"+path, {method:"POST",headers,
+      body:JSON.stringify(body),signal:AbortSignal.timeout(15000)});
+    if (!r.ok) {
+      if (r.status >= 500) throw new Error();
+      const detail = (await r.json().catch(() => ({}))).detail;
+      if (detail === "座位已换票，请刷新后重新选择") stale = true;
+      problem(typeof detail === "string" ? detail : "请核对编号、座号和金额格式。");
+      return;
+    }
+    // A proxy can return a sign-in page with status 200. Only accept a
+    // matching receipt; an uncertain response must leave the draft intact.
+    if (![200,201].includes(r.status) || !r.headers.get("Content-Type")?.startsWith("application/json")) throw new Error();
+    const receipt = await r.json();
+    let matches;
+    if (body) {
+      matches = item => Object.keys(body).every(k => JSON.stringify(item[k]) === JSON.stringify(body[k]));
+      if (path === "actions" && !Number.isSafeInteger(receipt.delta)) throw new Error();
+    } else {
+      const [,ref,verb] = path.split("/");
+      matches = item => item.ref === ref && item.status === (verb === "pay" ? "paid" : "cancelled");
+    }
+    if (!matches(receipt)) throw new Error();
+    pending = {done, message:r.status===200 && body ? "原单已存在，已同步最新记录。" : message,
+      visible:data => data[path.split("/")[0]].some(item => matches(item) &&
+        (path !== "actions" || item.delta === receipt.delta))};
+    await read();
+  } catch {
+    stale = true;
+    problem(pending ? "已写入，列表读取失败。请重新读取，不要重复提交。" :
+      "提交结果未知。请重新读取并按原单号核对，勿更换单号重试。");
+  } finally { busy = false; lockControls(); }
+}
+$("refresh").onclick = $("retry").onclick = refresh;
+$("show-form").onsubmit = e => {
+  e.preventDefault();
+  const value = $("base").value.trim(), name = code("show-code");
+  if (!isCode(name)) return problem("场次编号需为 1 至 16 位英文字母或数字");
+  if (!/^\d+$/.test(value) || +value < 1 || +value > 1000000) return problem("基价需为 1 至 1000000 的整数分");
+  write("shows",{code:name,base:+value},() => {
+    $("show-form").reset();
+    if (!code("seats")) { selected=name; $("show").value=name; }
+  },"场次 "+name+" 已创建");
+};
+$("hold-form").onsubmit = e => {
+  e.preventDefault();
+  const ref = code("order-ref"), show = code("show"), list = seats();
+  if (!isCode(ref) || !isCode(show)) return problem("订单号和场次编号需为 1 至 16 位英文字母或数字");
+  if (!list.length || seatIssue(list)) return problem(seatIssue(list) || "请先选择座位");
+  write("orders",{ref,show,seats:list},() => {
+    $("seats").value = $("order-ref").value = $("search").value = "";
+    filter = "";
+  },"订单 "+ref+" 已同步，请在票夹查看。");
+};
+$("action-form").onsubmit = e => {
+  e.preventDefault();
+  const ref = code("action-ref"), order = code("order"), kind = $("kind").value;
+  const seat = code("seat"), target = kind === "move" ? code("target") : "";
+  if (!isCode(ref) || !isCode(order)) return problem("流水号和订单号需为 1 至 16 位英文字母或数字");
+  if (!isSeat(seat) || (target && !isSeat(target)) || seat===target) return problem("请核对原座号和目标座号");
+  write("actions",{ref,order,kind,seat,target},() => {
+    $("action-form").reset();
+    originalSeat = "";
+    $("search").value = filter = "";
+  },ref+" · "+labels[kind]+" 已记录");
+};
+refresh();
+</script>
+</body>
+</html>

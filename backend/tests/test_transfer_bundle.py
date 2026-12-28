@@ -36,9 +36,12 @@ def delivery(files):
     ("transfer", 18083, "/api/stock"),
     ("fulfillment", 18085, "/api/stock"),
     ("rental", 18087, "/api/desk"),
+    ("ticket", 18089, "/api/desk"),
 ])
-def test_bundle_is_reproducible_and_has_no_host_bind_mounts(tmp_path, shared, scenario, port, health):
+def test_bundle_is_reproducible_and_has_no_host_bind_mounts(tmp_path, shared, scenario, port, health, monkeypatch):
     data = delivery(shared.SOURCES)
+    secret = "temporary-test-credential"
+    monkeypatch.setenv("MADP_SMOKE_API_KEY", secret)
     (tmp_path / "delivery.zip").write_bytes(data)
     (tmp_path / "evidence.json").write_text("local model settings")
     (tmp_path / "nginx.conf").write_text("local settings")
@@ -50,6 +53,7 @@ def test_bundle_is_reproducible_and_has_no_host_bind_mounts(tmp_path, shared, sc
     root = f"{scenario}-compose/"
     with ZipFile(path) as package, ZipFile(BytesIO(data)) as original:
         assert package.testzip() is None
+        assert all(secret.encode() not in package.read(name) for name in package.namelist())
         assert set(package.namelist()) == {root + name for name in shared.SOURCES | {
             "compose.yaml", "README.md", ".dockerignore", "nginx.conf", "runtime/api.Dockerfile", "runtime/web.Dockerfile",
         }}
@@ -65,6 +69,11 @@ def test_bundle_is_reproducible_and_has_no_host_bind_mounts(tmp_path, shared, sc
                 "镜场 · 设备租赁", "金额单位为分", "A,B", "2028-02-28", "2028-03-02", "档期冲突",
                 "设备未归还", "部分归还", "已结清", "累计已退 6750", "本机功能演示", "设备、租单和归还记录",
             ))
+        if scenario == "ticket":
+            assert all(label in manual for label in (
+                "光幕 · 演出票务", "金额单位为分", "A1,C1", "座位已占用", "换座", "核销",
+                "收款 6000", "退款 3000", "净收 3000", "场次、订单和票务流水",
+            ))
         assert package.read(root + "nginx.conf") == (shared.ROOT / "docker/delivery.nginx.conf").read_bytes()
         spec = yaml.safe_load(package.read(root + "compose.yaml"))
         assert spec["name"] == f"madp-{scenario}-{sha256(data).hexdigest()[:12]}"
@@ -77,6 +86,7 @@ def test_bundle_is_reproducible_and_has_no_host_bind_mounts(tmp_path, shared, sc
         assert api["command"][-2:] == ["--workers", "2"]
         assert web["ports"] == [f"127.0.0.1:${{{scenario.upper()}_PORT:-{port}}}:8080"]
         for service in (api, web):
+            assert "env_file" not in service and "secrets" not in service
             assert service["read_only"] and service["user"] == "10001:10001"
             assert service["cap_drop"] == ["ALL"] and "no-new-privileges:true" in service["security_opt"]
             assert f"127.0.0.1:8080{health}" in service["healthcheck"]["test"][-1]
@@ -102,9 +112,11 @@ def test_each_scenario_has_its_own_package_and_volume_namespace(tmp_path, shared
     assert legacy == shared.write_bundle(tmp_path, data, "transfer")
     order = shared.write_bundle(tmp_path, data, "fulfillment")
     rental = shared.write_bundle(tmp_path, data, "rental", example=True)
-    assert len({legacy, order, rental}) == 3
+    ticket = shared.write_bundle(tmp_path, data, "ticket")
+    digests = {"transfer": legacy, "fulfillment": order, "rental": rental, "ticket": ticket}
+    assert len(set(digests.values())) == len(digests)
     namespaces = set()
-    for scenario, digest in (("transfer", legacy), ("fulfillment", order), ("rental", rental)):
+    for scenario, digest in digests.items():
         path = tmp_path / f"{scenario}-compose.zip"
         assert sha256(path.read_bytes()).hexdigest() == digest
         with ZipFile(path) as package:
@@ -114,7 +126,7 @@ def test_each_scenario_has_its_own_package_and_volume_namespace(tmp_path, shared
             manual = package.read(root + "README.md").decode()
             assert ("改进版示例" in manual) == (scenario == "rental")
             assert ("原始交付" in manual) == (scenario != "rental")
-    assert len(namespaces) == 3
+    assert len(namespaces) == len(digests)
     # A packaged demo is not a source delivery, even if it contains the four
     # expected filenames inside its own directory.
     wrong = (tmp_path / "fulfillment-compose.zip").read_bytes()

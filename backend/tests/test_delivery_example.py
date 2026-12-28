@@ -10,7 +10,7 @@ from zipfile import ZipFile
 import pytest
 
 
-@pytest.fixture(params=["fulfillment", "rental"])
+@pytest.fixture(params=["fulfillment", "rental", "ticket"])
 def example(tmp_path, monkeypatch, request):
     root = Path(__file__).resolve().parents[2]
     monkeypatch.syspath_prepend(str(root / "scripts"))
@@ -27,8 +27,9 @@ def example(tmp_path, monkeypatch, request):
 def test_reviewed_package_is_reproducible_and_only_includes_tracked_sources(example, tmp_path):
     demo, root, scenario = example
     source = demo.source_zip(root)
-    (root / "src/backend/orders.db").write_bytes(b"do not copy this")
-    (root / "src/backend/.env").write_bytes(b"do not copy this")
+    db = "orders" if scenario == "fulfillment" else scenario
+    for name in (".env", f"{db}.db", f"{db}.db-wal", f"{db}.db-shm"):
+        (root / "src/backend" / name).write_bytes(b"do not copy this")
     (root / "src/backend/app.py").touch()
     assert demo.source_zip(root) == source
     digest = demo.write_bundle(tmp_path, source, scenario, example=True)

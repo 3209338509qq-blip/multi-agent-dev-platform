@@ -1,0 +1,19 @@
+{
+  "name": "光幕 · 演出票务",
+  "label": "演出票务",
+  "summary": "多座锁票、改签补退差价、逐票退票与核销",
+  "requirement": [
+    "开发中文单页应用「光幕 · 演出票务」，小剧场在多个场次按座位售票。一次锁多座，确认收款或取消，逐张换座改签、退票和入场核销。只模拟记账，不连接支付，不需要登录、时间或过期逻辑。",
+    "后端 Python 3.12 FastAPI + Pydantic v2，app.py 的 app。sqlite3 读取 DB_PATH 环境变量，默认 ticket.db。自动建表，重启保留，每请求独立连接。参数化 SQL，所有写请求均在同一 BEGIN IMMEDIATE 事务中先查幂等键再查业务、写入并读取响应，失败全部回滚。多进程并发不得超售或重复结算，读工作台使用一个一致快照。",
+    "所有 code、ref、show、order（含路径参数）均为完整匹配 1 至 16 位大写英文字母或数字的字符串。每个场次固定 18 座，座号必须是 A1 到 A6、B1 到 B6、C1 到 C6 之一，拒绝末尾换行及多余空白。金额单位分。格式或类型不合法返回 422。合法编号查无场次或订单返回 404。",
+    "POST /api/shows 新建场次，接收并返回 {code,base}。base 为严格 JSON 整数 1 至 1000000，拒绝浮点、布尔、字符串。A 排票价为 base 的 3 倍，B 排 2 倍，C 排 1 倍。不同场次座位独立。",
+    "POST /api/orders 锁座，接收 {ref,show,seats}。seats 是按选座顺序排列的座号数组，1 至 6 个且不重复，否则 422。任一座已被该场次占用，整单 409，detail 为“座位已占用”。返回订单 {ref,show,seats,status,tickets,charged,refunded,net}。seats 始终保留原始请求顺序。tickets 按原始顺序一一对应，每张为 {seat,price,state}，seat 和 price 表示当前座位和当前票价。初始订单 status 为 held，每票 state 为 locked，charged 累计收款、refunded 累计退款、net 净收均为 0。",
+    "POST /api/orders/{ref}/pay 将 held 转 paid，所有票改为 valid，charged 为票价之和。POST /api/orders/{ref}/cancel 将 held 转 cancelled，所有票改为 released，座位全部释放。收款与取消互斥，反向动作 409，同一动作重复调用返回 200 当前订单，不重复记账。成功都返回 200 当前订单。只有 locked、valid、used 的当前座位占用座位，used 永远占用。",
+    "POST /api/actions 接收 {ref,order,kind,seat,target}，order 是订单号。kind 只允许 move、refund、check，move 时 target 必须为不同于 seat 的合法座号，另两种操作 target 必须传空字符串，违反返回 422。仅 paid 订单中当前 seat 匹配且 state 为 valid 的票允许操作，否则 409，detail 为“票不可操作”。操作后订单保持 paid，tickets 不改顺序，返回流水 {ref,order,kind,seat,target,delta}。",
+    "move 在同场换座，若目标占用则 409，detail 为“座位已占用”，原票不变。成功释放旧座，票变为新座和新票价，保持 valid，delta 等于新价减旧价。refund 退票释放座位，票改为 refunded，保留座号与票价，delta 为当前票价的负数。check 核销入场，票改为 used，delta 为 0。已释放的座位可再卖，也允许本单其他有效票移到本单已退座位。delta 为正则 charged 增加该值，为负则 refunded 增加其绝对值。net 始终为 charged 减 refunded，等于 valid 和 used 的票价总和。",
+    "场次、订单、流水三类各自以 code、ref、ref 为唯一键，可跨类重号。首次创建 201。同类同号同请求重放返回 200 当前对象，重放流水返回原流水。即使后来座位已变或已退也不再执行业务。同号不同内容 409，比较原始 seats 顺序，失败不占编号。GET /api/desk 返回 {shows,orders,actions}，三个数组分别为上述完整对象，初始均空，按各自创建先后倒序，更新不改变顺序。",
+    "前端只生成 index.html，无外部资源，深蓝与暖白配色，390px 手机无横向溢出。使用相对 URL 和 textContent。每个输入都有 label。场次输入 #show-code #base，按钮 #create-show。锁票输入 #order-ref #show #seats（英文逗号分隔），按钮 #hold。票务操作输入 #action-ref #order #seat #target，选择框 select#kind 的值为 move、refund、check，按钮 #apply。非换座时提交 target 为空字符串。#error 持续显示中文错误到下一次操作，原样显示业务错误，不用弹窗。",
+    "首次加载和每次成功后刷新所有列表。金额均按整数分显示。#shows 列出场次编号和基价。#orders 中每单用 [data-order] 包裹，属性值为订单号，显示单号、场次、中文状态（已锁座、已收款、已取消）、收款、退款、净收及全部票的当前座号、票价和中文票状态（已锁定、可入场、已入场、已退票、已释放）。仅在 held 订单内渲染 button[data-pay] 和 button[data-cancel]，属性值均为订单号，直接点击提交，其他状态移除两按钮。#actions 列出流水号、订单号、操作中文（换座、退票、核销）、原座、目标座和带正负含义的 delta。",
+    "后端只生成 app.py、requirements.txt（fastapi、pydantic>=2、uvicorn、httpx）和 tests/test_app.py。用 TestClient 与每个测试独立的临时数据库写至少 16 个简短 pytest 业务测试，覆盖非法输入、跨场次、多座冲突整单回滚、重放、收款取消互斥、换座差价、退票、核销与座位复用。示例基价 1000，锁 A1、C1 收 4000。A1 换 B1 退 1000，C1 换 A1 补 2000，B1 退票再退 2000，A1 入场。最终收款 6000，退款 3000，净收 3000。"
+  ]
+}

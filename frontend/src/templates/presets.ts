@@ -1,7 +1,9 @@
 import fulfillment from "./fulfillment.json";
 import rental from "./rental.json";
+import ticket from "./ticket.json";
 
 export const PRESETS = [
+  { ...ticket, icon: "ticket", flow: ["锁座", "收款", "改签", "核销"], requirement: ticket.requirement.join("\n") },
   { ...rental, icon: "camera", flow: ["预订", "领用", "归还", "结清"], requirement: rental.requirement.join("\n") },
   { ...fulfillment, icon: "box", flow: ["入库", "预留", "发货", "退货"], requirement: fulfillment.requirement.join("\n") },
   {
