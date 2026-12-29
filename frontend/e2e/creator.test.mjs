@@ -2,17 +2,11 @@ import assert from "node:assert/strict";
 import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 import { browserType } from "./browser.mjs";
-import { createServer } from "vite";
+import { workbenchOrigin } from "./workbench.mjs";
 
 async function openCreator(t) {
-  const vite = await createServer({
-    root: fileURLToPath(new URL("../", import.meta.url)), envFile: false,
-    server: { host: "127.0.0.1", port: 0 },
-  });
-  t.after(() => vite.close());
-  await vite.listen();
+  const appOrigin = await workbenchOrigin(t);
   const browser = await browserType.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 1280, height: 920 } });
@@ -45,7 +39,7 @@ async function openCreator(t) {
   const evidence = process.env.MADP_E2E_EVIDENCE_DIR;
   if (evidence) await mkdir(evidence, { recursive: true });
 
-  await page.goto("http://127.0.0.1:" + vite.httpServer.address().port);
+  await page.goto(appOrigin);
   await button(/活动预约与候补/).waitFor();
   return { page, button, errors, submissions, form, requirement, fits, evidence };
 }

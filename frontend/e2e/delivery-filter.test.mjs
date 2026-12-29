@@ -1,17 +1,11 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
-import { createServer } from "vite";
+import { workbenchOrigin } from "./workbench.mjs";
 import { browserType } from "./browser.mjs";
 
 test("delivery filters keep run numbers, snapshot targets and per-version drafts stable", { timeout: 30000 }, async t => {
-  const vite = await createServer({
-    root: fileURLToPath(new URL("../", import.meta.url)), envFile: false,
-    server: { host: "127.0.0.1", port: 0 },
-  });
-  t.after(() => vite.close());
-  await vite.listen();
+  const appOrigin = await workbenchOrigin(t);
   const browser = await browserType.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 320, height: 860 }, colorScheme: "dark", reducedMotion: "reduce" });
@@ -64,7 +58,7 @@ test("delivery filters keep run numbers, snapshot targets and per-version drafts
       else send("project_failed", { delivery: { commit: "c".repeat(40), failure: "库存预留失败" } });
     }
   });
-  await page.goto("http://127.0.0.1:" + vite.httpServer.address().port + "/#/projects/demo/deliveries", { timeout: 15000 });
+  await page.goto(appOrigin + "/#/projects/demo/deliveries", { timeout: 15000 });
   const history = page.getByRole("region", { name: "交付记录" });
   const rows = history.getByRole("article");
   const search = history.getByRole("searchbox", { name: "搜索交付记录" });

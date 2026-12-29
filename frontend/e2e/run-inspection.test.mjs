@@ -2,8 +2,7 @@ import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
-import { createServer } from "vite";
+import { workbenchOrigin } from "./workbench.mjs";
 import { browserType } from "./browser.mjs";
 
 const term = "e.[5]+";
@@ -15,13 +14,8 @@ const attempt = (id, error = null, status = error ? "failed" : "success") => ({
 });
 
 test("run diagnostics stay local and reveal exact error text in the correct attempt", { timeout: 30000 }, async t => {
-  const server = await createServer({
-    root: fileURLToPath(new URL("../", import.meta.url)), envFile: false,
-    server: { host: "127.0.0.1", port: 0, hmr: false, watch: null },
-  });
-  t.after(() => server.close());
-  await server.listen();
-  const base = "http://127.0.0.1:" + server.httpServer.address().port + "/#/projects/";
+  const appOrigin = await workbenchOrigin(t);
+  const base = appOrigin + "/#/projects/";
   const browser = await browserType.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 320, height: 705 }, colorScheme: "dark" });

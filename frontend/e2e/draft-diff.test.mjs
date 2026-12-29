@@ -1,17 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 import { browserType } from "./browser.mjs";
-import { createServer } from "vite";
+import { workbenchOrigin } from "./workbench.mjs";
 
 test("draft comparison stays local, retains the editing baseline and respects read-only deliveries", { timeout: 30000 }, async t => {
-  const vite = await createServer({
-    root: fileURLToPath(new URL("../", import.meta.url)),
-    envFile: false,
-    server: { host: "127.0.0.1", port: 0 },
-  });
-  t.after(() => vite.close());
-  await vite.listen();
+  const appOrigin = await workbenchOrigin(t);
   const browser = await browserType.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 360, height: 800 }, colorScheme: "dark" });
@@ -62,7 +55,7 @@ test("draft comparison stays local, retains the editing baseline and respects re
       default: return route.fulfill({ status: 404, json: {} });
     }
   });
-  await page.goto("http://127.0.0.1:" + vite.httpServer.address().port + "/#/projects/demo/files");
+  await page.goto(appOrigin + "/#/projects/demo/files");
   const workspace = page.getByRole("region", { name: "成果文件" });
   const button = name => workspace.getByRole("button", { name, exact: true });
   const editor = workspace.getByLabel("编辑文件内容");

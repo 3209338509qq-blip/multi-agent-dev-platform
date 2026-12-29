@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
-    "test:e2e": "node --test --test-concurrency=1 e2e/*.test.mjs"
+    "test:e2e": "node scripts/test-e2e.mjs"
   },
   "dependencies": {
     "react": "^19.2.0",

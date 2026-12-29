@@ -1,17 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 import { browserType } from "./browser.mjs";
-import { createServer } from "vite";
+import { workbenchOrigin } from "./workbench.mjs";
 
 test("project drafts, skill selection and filters survive normal editing on a phone", { timeout: 30000 }, async t => {
-  const vite = await createServer({
-    root: fileURLToPath(new URL("../", import.meta.url)),
-    envFile: false,
-    server: { host: "127.0.0.1", port: 0 },
-  });
-  t.after(() => vite.close());
-  await vite.listen();
+  const base = await workbenchOrigin(t);
   const browser = await browserType.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 360, height: 800 } });
@@ -52,7 +45,6 @@ test("project drafts, skill selection and filters survive normal editing on a ph
     return route.fulfill({ status: 404, json: { detail: "未加载" } });
   });
   await page.routeWebSocket(/\/ws\/projects\//, socket => socket.onMessage(() => {}));
-  const base = "http://127.0.0.1:" + vite.httpServer.address().port;
   const click = name => page.getByRole("button", { name, exact: typeof name === "string" }).click();
   const name = page.locator("#project-name");
   const req = page.locator("#project-requirement");

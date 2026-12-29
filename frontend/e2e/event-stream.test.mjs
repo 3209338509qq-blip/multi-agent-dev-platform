@@ -1,17 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 import { browserType } from "./browser.mjs";
-import { createServer } from "vite";
+import { workbenchOrigin } from "./workbench.mjs";
 
 test("event windows stay put across updates, round filters and task navigation", { timeout: 30000 }, async t => {
-  const vite = await createServer({
-    root: fileURLToPath(new URL("../", import.meta.url)),
-    envFile: false,
-    server: { host: "127.0.0.1", port: 0 },
-  });
-  t.after(() => vite.close());
-  await vite.listen();
+  const appOrigin = await workbenchOrigin(t);
   const browser = await browserType.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" });
@@ -33,7 +26,7 @@ test("event windows stay put across updates, round filters and task navigation",
   });
   let socket;
   await page.routeWebSocket(/\/ws\/projects\//, ws => { socket = ws; });
-  await page.goto("http://127.0.0.1:" + vite.httpServer.address().port + "/#/projects/a", { timeout: 15000 });
+  await page.goto(appOrigin + "/#/projects/a", { timeout: 15000 });
   await page.getByText(/实时同步/).waitFor();
   const send = (seq, type, task_id, error) => socket.send(JSON.stringify({
     seq, type, task_id, payload: { error }, ts: "2026-06-30T12:00:00Z",

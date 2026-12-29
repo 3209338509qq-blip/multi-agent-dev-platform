@@ -1,19 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 import { browserType } from "./browser.mjs";
-import { createServer } from "vite";
+import { workbenchOrigin } from "./workbench.mjs";
 
 test("project navigation, diagnostics and draft protection", { timeout: 45000 }, async t => {
-  const vite = await createServer({
-    root: fileURLToPath(new URL("../", import.meta.url)),
-    server: { host: "127.0.0.1", port: 0, watch: null, hmr: false },
-  });
-  t.after(() => vite.close());
-  await vite.listen();
+  const appOrigin = await workbenchOrigin(t);
   const browser = await browserType.launch();
   t.after(() => browser.close());
-  const url = "http://127.0.0.1:" + vite.httpServer.address().port + "/#/projects/a";
+  const url = appOrigin + "/#/projects/a";
   const path = "src/backend/app.py";
 
   async function open(s, project, view = "", content = "original") {

@@ -150,6 +150,7 @@ make test-frontend
 
 - `make test-backend` 使用临时数据库和模拟模型。真实模型测试默认关闭，显式设置 `MADP_REAL_MODEL_SMOKE=1` 和三项 `MADP_SMOKE_*` 参数才会请求模型。真实容器验收需先构建镜像并设置 `MADP_DOCKER_TEST=1`。
 - `make test-frontend` 启动 Chromium，验证完整交付、断线恢复、迭代、历史文件预览、版本对比、单文件与 ZIP 下载、草稿恢复、技能和设置。还会用独立的临时 SQLite 数据库启动改进版订单示例，检查入库、下单、发货、退货及刷新恢复。设置 `MADP_E2E_EVIDENCE_DIR` 可保存截图及后端日志。
+- 使用模拟接口的页面测试共用[本轮新构建的静态资源](frontend/e2e/workbench.mjs)。它们只在本机随机端口提供构建结果，不读取现有 `dist`，也不向正在使用的后端转发请求。真实 API、Vite 代理和重启恢复仍在各自的隔离环境里验证。单独排查时可在 `frontend` 中运行 `node --test e2e/requirement-reader.test.mjs`。
 - 可选用 `(cd frontend && npx playwright install webkit)` 安装 WebKit，再执行 `make test-webkit` 运行同一套浏览器测试。两种浏览器分别指定截图目录可保留各自的结果。
 - `make clean` 清理依赖和构建目录，保留项目数据库与工作区。
 

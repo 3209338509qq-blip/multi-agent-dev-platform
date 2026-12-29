@@ -1,15 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
-import { createServer } from "vite";
+import { workbenchOrigin } from "./workbench.mjs";
 import { browserType } from "./browser.mjs";
 
 test("source search pages through contextual matches and preserves the exact source", { timeout: 30000 }, async t => {
-  const vite = await createServer({
-    root: fileURLToPath(new URL("../", import.meta.url)), server: { host: "127.0.0.1", port: 0 },
-  });
-  t.after(() => vite.close());
-  await vite.listen();
+  const appOrigin = await workbenchOrigin(t);
   const browser = await browserType.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 320, height: 740 }, colorScheme: "dark" });
@@ -40,7 +35,7 @@ test("source search pages through contextual matches and preserves the exact sou
       default: return route.fulfill({ status: 404, json: {} });
     }
   });
-  await page.goto("http://127.0.0.1:" + vite.httpServer.address().port + "/#/projects/a/files");
+  await page.goto(appOrigin + "/#/projects/a/files");
   const files = page.getByRole("region", { name: "成果文件" });
   const button = name => files.getByRole("button", { name, exact: true });
   const find = files.getByRole("searchbox", { name: "查找文件内容" });

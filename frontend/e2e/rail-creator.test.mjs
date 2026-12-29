@@ -2,8 +2,7 @@ import assert from "node:assert/strict";
 import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
-import { createServer } from "vite";
+import { workbenchOrigin } from "./workbench.mjs";
 import { browserType } from "./browser.mjs";
 
 const rail = JSON.parse(await readFile(new URL("../src/templates/rail.json", import.meta.url), "utf8"));
@@ -14,13 +13,7 @@ const routes = ["POST /api/trains", seats, "POST /api/orders", "POST /api/orders
 
 test("rail walkthrough, editable route index and saved project reuse preserve the complete itinerary",
   { timeout: 30000 }, async t => {
-    const vite = await createServer({
-      root: fileURLToPath(new URL("../", import.meta.url)), envFile: false,
-      server: { host: "127.0.0.1", port: 0, watch: null, hmr: false },
-    });
-    t.after(() => vite.close());
-    await vite.listen();
-    const base = "http://127.0.0.1:" + vite.httpServer.address().port;
+    const base = await workbenchOrigin(t);
     const browser = await browserType.launch();
     t.after(() => browser.close());
     const page = await browser.newPage({ viewport: { width: 320, height: 750 }, colorScheme: "dark" });

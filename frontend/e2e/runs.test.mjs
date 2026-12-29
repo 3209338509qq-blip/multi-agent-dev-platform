@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 import { browserType } from "./browser.mjs";
-import { createServer } from "vite";
+import { workbenchOrigin } from "./workbench.mjs";
 
 const tasks = ["a", "b"].map(id => ({
   id, agent_role: "pm", status: "running", dependency_ids: [],
@@ -17,12 +16,7 @@ function run(id, status, task = "a") {
 }
 
 test("run history", { timeout: 30000 }, async t => {
-  const vite = await createServer({
-    root: fileURLToPath(new URL("../", import.meta.url)),
-    server: { host: "127.0.0.1", port: 0, hmr: false },
-  });
-  t.after(() => vite.close());
-  await vite.listen();
+  const appOrigin = await workbenchOrigin(t);
   const browser = await browserType.launch();
   t.after(() => browser.close());
 
@@ -46,7 +40,7 @@ test("run history", { timeout: 30000 }, async t => {
         default: return route.fulfill({ status: 404, json: {} });
       }
     });
-    await page.goto("http://127.0.0.1:" + vite.httpServer.address().port + "/#/projects/demo");
+    await page.goto(appOrigin + "/#/projects/demo");
     await page.getByRole("button", { name: "运行历史" }).click();
     const history = page.getByRole("region", { name: "运行记录" });
     const click = name => history.getByRole("button", { name, exact: true }).click();

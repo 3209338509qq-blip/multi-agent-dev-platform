@@ -2,24 +2,18 @@ import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 import { browserType } from "./browser.mjs";
-import { createServer } from "vite";
+import { workbenchOrigin } from "./workbench.mjs";
 
 const project = (id, name = id) => ({
   id, name, updated_at: "2026-05-01T00:00:00Z", status: "planning", tasks: [], config: {},
 });
 
 test("project synchronization", { timeout: 30000 }, async t => {
-  const vite = await createServer({
-    root: fileURLToPath(new URL("../", import.meta.url)),
-    server: { host: "127.0.0.1", port: 0 },
-  });
-  t.after(() => vite.close());
-  await vite.listen();
+  const appOrigin = await workbenchOrigin(t);
   const browser = await browserType.launch();
   t.after(() => browser.close());
-  const url = "http://127.0.0.1:" + vite.httpServer.address().port + "/#/projects/a";
+  const url = appOrigin + "/#/projects/a";
 
   async function open(s) {
     const page = await browser.newPage();

@@ -2,20 +2,14 @@ import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
-import { createServer } from "vite";
+import { workbenchOrigin } from "./workbench.mjs";
 import { browserType } from "./browser.mjs";
 
 test("project draft review", { timeout: 35000 }, async t => {
-  const vite = await createServer({
-    root: fileURLToPath(new URL("../", import.meta.url)), envFile: false,
-    server: { host: "127.0.0.1", port: 0 },
-  });
-  t.after(() => vite.close());
-  await vite.listen();
+  const appOrigin = await workbenchOrigin(t);
   const browser = await browserType.launch();
   t.after(() => browser.close());
-  const url = "http://127.0.0.1:" + vite.httpServer.address().port + "/#/projects/a";
+  const url = appOrigin + "/#/projects/a";
   const stamp = n => "2026-05-01T00:00:00.00000" + n + "Z";
   const evidence = process.env.MADP_E2E_EVIDENCE_DIR;
 

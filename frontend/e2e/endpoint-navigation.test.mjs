@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
-import { createServer } from "vite";
+import { workbenchOrigin } from "./workbench.mjs";
 import { browserType } from "./browser.mjs";
 
 const repeated = "POST /api/trips/{ref}/hold";
@@ -15,13 +14,7 @@ const brief = [
 ].join("\n");
 
 async function open(t, detail = false, overrides = {}) {
-  const vite = await createServer({
-    root: fileURLToPath(new URL("../", import.meta.url)), envFile: false,
-    server: { host: "127.0.0.1", port: 0, watch: null, hmr: false },
-  });
-  t.after(() => vite.close());
-  await vite.listen();
-  const base = "http://127.0.0.1:" + vite.httpServer.address().port;
+  const base = await workbenchOrigin(t);
   const browser = await browserType.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 320, height: 760 }, colorScheme: "dark" });

@@ -1,16 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 import { browserType } from "./browser.mjs";
-import { createServer } from "vite";
+import { workbenchOrigin } from "./workbench.mjs";
 
 async function skillPage(t) {
-  const vite = await createServer({
-    root: fileURLToPath(new URL("../", import.meta.url)), envFile: false,
-    server: { host: "127.0.0.1", port: 0 },
-  });
-  t.after(() => vite.close());
-  await vite.listen();
+  const appOrigin = await workbenchOrigin(t);
   const browser = await browserType.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 1180, height: 820 }, colorScheme: "dark" });
@@ -23,7 +17,7 @@ async function skillPage(t) {
   }));
   const opener = page.getByRole("button", { name: "技能管理", exact: true });
   const open = async () => {
-    await page.goto("http://127.0.0.1:" + vite.httpServer.address().port);
+    await page.goto(appOrigin);
     await opener.click();
   };
   return { page, errors, opener, open };

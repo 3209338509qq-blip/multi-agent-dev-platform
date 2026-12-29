@@ -2,17 +2,11 @@ import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
-import { createServer } from "vite";
+import { workbenchOrigin } from "./workbench.mjs";
 import { browserType } from "./browser.mjs";
 
 test("search from an existing directory cannot submit or overwrite the current draft", { timeout: 30000 }, async t => {
-  const vite = await createServer({
-    root: fileURLToPath(new URL("../", import.meta.url)), envFile: false,
-    server: { host: "127.0.0.1", port: 0, watch: null, hmr: false },
-  });
-  t.after(() => vite.close());
-  await vite.listen();
+  const appOrigin = await workbenchOrigin(t);
   const browser = await browserType.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 320, height: 740 }, colorScheme: "dark" });
@@ -43,7 +37,7 @@ test("search from an existing directory cannot submit or overwrite the current d
   const evidence = process.env.MADP_E2E_EVIDENCE_DIR;
   if (evidence) await mkdir(evidence, { recursive: true });
 
-  await page.goto("http://127.0.0.1:" + vite.httpServer.address().port);
+  await page.goto(appOrigin);
   await page.getByText("已有项目", { exact: true }).first().waitFor();
   await button("新建项目").click();
   await button("城际联程").click();

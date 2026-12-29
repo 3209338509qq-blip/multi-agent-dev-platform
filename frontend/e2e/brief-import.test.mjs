@@ -2,8 +2,7 @@ import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
-import { createServer } from "vite";
+import { workbenchOrigin } from "./workbench.mjs";
 import { browserType } from "./browser.mjs";
 
 const source = {
@@ -15,14 +14,8 @@ const skills = ["schedule", "review"].map(name => ({ name, title: name, descript
 const draftKey = "madp:project-draft:v1";
 
 async function workbench(t, project = source) {
-  const vite = await createServer({
-    root: fileURLToPath(new URL("../", import.meta.url)), envFile: false,
-    cacheDir: "node_modules/.vite-brief-import-" + browserType.name(),
-    server: { host: "127.0.0.1", port: 0, watch: null, hmr: false },
-  });
-  t.after(() => vite.close());
-  await vite.listen();
-  const base = "http://127.0.0.1:" + vite.httpServer.address().port + "/";
+  const appOrigin = await workbenchOrigin(t);
+  const base = appOrigin + "/";
   const browser = await browserType.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 320, height: 740 }, colorScheme: "dark" });

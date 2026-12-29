@@ -2,18 +2,11 @@ import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 import { browserType } from "./browser.mjs";
-import { createServer } from "vite";
+import { workbenchOrigin } from "./workbench.mjs";
 
 async function setup(t) {
-  const vite = await createServer({
-    root: fileURLToPath(new URL("../", import.meta.url)),
-    envFile: false,
-    server: { host: "127.0.0.1", port: 0 },
-  });
-  t.after(() => vite.close());
-  await vite.listen();
+  const appOrigin = await workbenchOrigin(t);
   const browser = await browserType.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
@@ -26,7 +19,7 @@ async function setup(t) {
     llm_provider: "openai_compatible", llm_base_url: "https://example.invalid/v1", llm_model: "fixture",
     has_api_key: true, sandbox_backend: "local", project_token_budget: 12345, max_parallel_tasks: 2, debug_max_rounds: 3,
   };
-  return { origin: "http://127.0.0.1:" + vite.httpServer.address().port, page, errors, config };
+  return { origin: appOrigin, page, errors, config };
 }
 
 test("settings bind credentials to endpoints and skill changes preserve a project draft", { timeout: 30000 }, async t => {

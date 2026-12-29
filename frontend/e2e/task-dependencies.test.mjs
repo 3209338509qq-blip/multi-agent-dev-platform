@@ -2,8 +2,7 @@ import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
-import { createServer } from "vite";
+import { workbenchOrigin } from "./workbench.mjs";
 import { browserType } from "./browser.mjs";
 
 const task = (id, agent_role, title, status, dependency_ids = [], error = null) =>
@@ -11,12 +10,7 @@ const task = (id, agent_role, title, status, dependency_ids = [], error = null) 
 
 test("inspect blocked tasks, follow the shortest failed paths and return without losing filters",
   { timeout: 40000 }, async t => {
-    const vite = await createServer({
-      root: fileURLToPath(new URL("../", import.meta.url)), envFile: false,
-      server: { host: "127.0.0.1", port: 0, hmr: false, watch: null },
-    });
-    t.after(() => vite.close());
-    await vite.listen();
+    const appOrigin = await workbenchOrigin(t);
     const browser = await browserType.launch();
     t.after(() => browser.close());
     const page = await browser.newPage({ reducedMotion: "reduce" });
@@ -77,7 +71,7 @@ test("inspect blocked tasks, follow the shortest failed paths and return without
           node.clientWidth, node.scrollHeight, node.clientHeight]));
       assert.deepEqual(overflow, [], "Task details overflow " + width);
     }
-    const base = "http://127.0.0.1:" + vite.httpServer.address().port + "/#/projects/";
+    const base = appOrigin + "/#/projects/";
     await page.goto(base + "first");
     await page.getByText(/实时同步/).waitFor();
     send("project_started");
