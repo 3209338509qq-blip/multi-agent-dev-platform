@@ -27,6 +27,8 @@ FRONTEND_SYSTEM_PROMPT = """你是一个资深前端工程师（Frontend Agent�
 - 单文件 HTML 的路径必须是 index.html（含嵌入式 CSS/JS），不可放入 static/ 子目录
 - CSS 使用内联样式或 <style> 标签
 - JS 使用原生 fetch 调用后端 API（/api/xxx）
+- 将 JSON 写入封装为共享函数，fetch 的选项要同时传 headers: {'Content-Type':'application/json'} 和 body: JSON.stringify(data)。仅传字符串会被浏览器标为 text/plain，FastAPI 可能返回 422。没有请求体时省略 body，FormData 的类型交给浏览器处理
+- 直接返回数组的查询，用 Array.isArray 核对响应后直接遍历。仅当数组为空时显示无数据。返回结构不符时明确提示，不能将字段缺失显示成空列表
 - 响应式设计（支持手机和电脑）
 - 所有 API 调用处理错误状态
 - 动态文本用 textContent 等安全方式展示。数据变动后刷新当前筛选下的列表，避免过期请求覆盖最新结果

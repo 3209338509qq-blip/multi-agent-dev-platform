@@ -95,6 +95,19 @@ async def test_review_uses_only_actual_test_summary(tmp_path):
     assert "irrelevant raw log" not in message
 
 
+async def test_generation_and_review_cover_browser_json_requests(tmp_path):
+    frontend = FakeProvider({"text": '{"files":[{"path":"index.html","content":"<main>验收</main>"}]}'})
+    review = FakeProvider({"text": '{"verdict":"APPROVE","summary":"完成"}'})
+    for agent, provider in [(FrontendAgent(frontend), frontend), (ReviewAgent(review), review)]:
+        result = await agent.run(AgentContext(
+            "t", "p", agent.role, "JSON 接口", "", workspace_path=str(tmp_path),
+        ))
+        assert result.status == TaskStatus.SUCCESS
+        prompt = provider.last_messages[0].content
+        for term in ("JSON.stringify", "Content-Type", "application/json", "text/plain", "数组", "包装字段"):
+            assert term in prompt
+
+
 @pytest.mark.parametrize("entries", [
     [], [{"content": "缺路径"}],
     [{"path": "../outside.txt", "content": "越界"}],

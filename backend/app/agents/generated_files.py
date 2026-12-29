@@ -7,6 +7,9 @@ from app.agents import AgentContext
 
 
 WORKSPACE_GUIDE = """
+接口约定：
+- 原始需求优先于任务摘要和架构推断。逐项核对响应的最外层类型。要求返回数组时直接返回和读取数组，架构用 string[] 等表示，不要新增包装字段。要求返回对象时保留原字段与层级。测试要同时覆盖空集合和有数据的响应。
+
 平台目录约定（优先于示例目录）：
 - 前后端分开交付。单页前端入口为 src/frontend/index.html，由工作台提供静态服务并将 /api 请求转发到后端。
 - 后端仅在 src/backend 内生成 API、依赖和 tests/。ASGI 入口为 app.py、main.py 或 app/main.py 的 app 实例。

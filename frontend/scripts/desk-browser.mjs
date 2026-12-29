@@ -31,19 +31,27 @@ export async function deskBrowser(browser, origin) {
   });
   await page.context().route("**/*", async route => {
     const request = route.request(), url = new URL(request.url());
+    const attempt = allowed;
     try {
       assert.equal(url.origin, origin, "External resource requested");
       if (!["HEAD", "GET"].includes(request.method())) {
-        assert.ok(request.method() === "POST" && allowed?.path === url.pathname, "Unexpected or duplicate write");
-        if (allowed.body) assert.deepEqual(request.postDataJSON(), allowed.body);
-        allowed.request = request;
+        assert.ok(request.method() === "POST" && attempt?.path === url.pathname, "Unexpected or duplicate write");
         allowed = undefined;
+        if (attempt.body) {
+          // postDataJSON also parses text/plain, which FastAPI will reject.
+          const type = request.headers()["content-type"]?.split(";")[0].trim() ?? "";
+          assert.ok(/^application\/(?:[\w.+-]+\+)?json$/i.test(type),
+            "POST " + url.pathname + " requires Content-Type: application/json with JSON.stringify");
+          assert.deepEqual(request.postDataJSON(), attempt.body);
+        }
+        attempt.request = request;
       }
       const response = await route.fetch({ maxRedirects: 0 });
       assert.ok(response.status() < 300 || response.status() >= 400, "Unexpected redirect");
       await route.fulfill({ response });
     } catch (error) {
       errors.push(error.message);
+      attempt?.fail(error);
       await route.abort();
     }
   });
@@ -63,19 +71,22 @@ export async function deskBrowser(browser, origin) {
   }
   async function submit(selector, path, body, reason) {
     const attempt = { path: "/api/" + path, body };
+    // A blocked request produces neither a response nor a business error on the page.
+    const blocked = new Promise((_, reject) => { attempt.fail = reject; });
     allowed = attempt;
     const button = page.locator(selector);
-    if (reason) {
+    try {
       // Client-side rejection is also valid when it uses the current snapshot.
-      await button.click();
-      await page.locator("#error").filter({ hasText: reason }).waitFor();
-    } else {
-      await Promise.all([
-        page.waitForResponse(r => new URL(r.url()).pathname === attempt.path && r.request().method() === "POST"),
-        button.click(),
-      ]);
+      const expected = reason
+        ? button.click().then(() => page.locator("#error").filter({ hasText: reason }).waitFor())
+        : Promise.all([
+          page.waitForResponse(r => new URL(r.url()).pathname === attempt.path && r.request().method() === "POST"),
+          button.click(),
+        ]);
+      await Promise.race([blocked, expected]);
+    } finally {
+      allowed = undefined;
     }
-    allowed = undefined;
     assert.deepEqual(errors, []);
     if (attempt.request) {
       const response = await attempt.request.response();
