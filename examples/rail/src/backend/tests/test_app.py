@@ -1,6 +1,8 @@
-"""Exercise the rail desk through its HTTP interface with a fresh ledger per test."""
+"""Exercise the rail desk and its storage constraints with a fresh ledger per test."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
+import sqlite3
 import sys
 from threading import Barrier
 
@@ -8,7 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from app import app
+from app import SCHEMA, app, connection
 
 
 @pytest.fixture(autouse=True)
@@ -96,6 +98,51 @@ def paid(held):
 
 def test_new_ledger(client):
     assert desk(client) == dict(trains=[], orders=[], actions=[])
+
+
+@pytest.mark.parametrize("bad", [0, 1.5, 4, 16])
+def test_invalid_leg_cannot_be_written_directly(paid, bad):
+    post(paid, "actions", CHANGE)
+    before = desk(paid)
+    with closing(connection()) as db, db:
+        for query in (
+            "INSERT INTO actions(ref,sale,version,kind,leg,train,seat,delta) VALUES ('X','O',2,'board',?,'','',0)",
+            "INSERT INTO occupied(train,seat,station,sale,leg) VALUES ('G2','B3',1,'O',?)",
+            "UPDATE actions SET leg=? WHERE ref='C'",
+            "UPDATE occupied SET leg=? WHERE sale='O'",
+        ):
+            with pytest.raises(sqlite3.IntegrityError, match="invalid order leg"):
+                db.execute(query, (bad,))
+    assert desk(paid) == before
+    assert "B3" in seats(paid, "G2")
+
+
+def test_opening_an_existing_ledger_adds_guards_and_preserves_sales():
+    # The original tables predate the triggers. Do not run the startup hook yet.
+    with closing(connection()) as db:
+        db.executescript(SCHEMA)
+    old = TestClient(app)
+    try:
+        post(old, "trains", G1)
+        post(old, "trains", G2)
+        post(old, "orders", ORDER)
+        post(old, "orders/O/pay", status=200)
+        post(old, "actions", CHANGE)
+        post(old, "orders", dict(ref="S", legs=[leg("G1", "A3", 1, 3)]))
+        before = desk(old)
+    finally:
+        old.close()
+    for _ in range(2):
+        with TestClient(app) as client:
+            assert desk(client) == before
+            assert post(client, "actions", CHANGE, status=200) == dict(CHANGE, delta=-600)
+            with closing(connection()) as db, db:
+                # Leg 2 exists on O but does not exist on S.
+                with pytest.raises(sqlite3.IntegrityError, match="invalid order leg"):
+                    db.execute("UPDATE actions SET sale='S' WHERE ref='C'")
+                with pytest.raises(sqlite3.IntegrityError, match="invalid order leg"):
+                    db.execute("UPDATE occupied SET leg=2 WHERE sale='S'")
+            assert desk(client) == before
 
 
 @pytest.mark.parametrize("bad", ["", "g1", "A B", "Z\n", "Ａ", "A" * 17, 1, None])

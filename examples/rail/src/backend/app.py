@@ -31,6 +31,18 @@ CREATE TABLE IF NOT EXISTS actions (
     train TEXT NOT NULL, seat TEXT NOT NULL, delta INTEGER NOT NULL, UNIQUE(sale,version)
 );
 """
+# Triggers also protect pre-existing ledgers without copying or renumbering
+# orders. A ticket can change train or seat, but its original leg must exist.
+LEG_GUARDS = "".join(f"""
+CREATE TRIGGER IF NOT EXISTS {table}_{operation}_leg
+BEFORE {operation} ON {table}
+WHEN typeof(NEW.leg) != 'integer' OR NEW.leg NOT BETWEEN 1 AND 3
+  OR NOT EXISTS (SELECT 1 FROM orders WHERE ref=NEW.sale AND json_array_length(legs)>=NEW.leg)
+BEGIN
+    SELECT RAISE(ABORT, 'invalid order leg');
+END;
+""" for table in ("actions", "occupied") for operation in ("INSERT", "UPDATE"))
+
 ID = Annotated[str, Field(pattern=r"^[A-Z0-9]{1,16}$")]
 Seat = Literal["A1", "A2", "A3", "B1", "B2", "B3"]
 Station = Annotated[int, Field(strict=True, ge=1, le=5)]
@@ -99,7 +111,7 @@ def connection():
 @asynccontextmanager
 async def lifespan(_):
     with closing(connection()) as db:
-        db.executescript(SCHEMA)
+        db.executescript(SCHEMA + LEG_GUARDS)
     yield
 
 
