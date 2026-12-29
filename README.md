@@ -207,6 +207,8 @@ MADP_SMOKE_REPAIR_SECONDS=0 MADP_SMOKE_TIMEOUT_SECONDS=1800 make test-rail-live
 2. 此场景在隔离环境开启后端分阶段生成。启动前核对设置，结束后要求同一次成功的后端执行依次记录实现和测试两个阶段。检查七个角色的执行、至少 18 项后端测试、审查结论、Git 提交和两次交付下载的一致性。通过工作台的接口对照定位查座需求，保存 `workbench-contract.png`。将本次 ZIP 部署到独立容器，分别核对页面、接口和流水。[账本校验](scripts/rail_ledger.py)还检查订单与流水能否按各自创建顺序组成没有重复占座的历史。
 3. [独立验收](scripts/verify_rail.py)包括桌面与手机宽度共 56 个页面快照、96 组每组 8 个并发请求（含 32 次快照读取）以及两次 API 容器重建。用浏览器打开输出目录中的 `rail-replay-chromium.html`，可离线逐步回看。
 
+[独立部署配置](docker/delivery.compose.yml)只读挂载交付源码。每次验收创建单独的 Docker 数据卷保存 SQLite 账本，避免在主机共享目录里争用文件锁。重建 API 时保留数据，结束验收时移除临时卷。手动运行可移植示例使用自己的持久卷，验收不会修改该卷。
+
 原始交付 `delivery.zip`、`report.md` 和 `evidence.json` 保存在命令打印的 `dist/live/compose-rail-*/`。全部通过后生成可独立启动的 `rail-compose.zip`。与增强示例同时试用时，请使用不同的端口和项目名，例如 `RAIL_PORT=18092 docker compose -p rail-delivery up --build -d --wait`。
 
 复验无需再次调用模型。把可信的 `delivery.zip` 和 `evidence.json` 复制到 `dist/live` 下的新目录，安装 WebKit 后执行 `MADP_E2E_BROWSER=webkit make verify-rail RUN_DIR=dist/live/实际目录名`。脚本核对原始摘要，重新部署、验收并更新该目录下的证据和 Compose 包。

@@ -72,6 +72,9 @@ def _runtime(digest: str, scenario: str, example: bool):
     """Share isolation, health checks and worker count with the independent deployment."""
     demo = DEMOS[scenario]
     compose = yaml.safe_load((ROOT / "docker/delivery.compose.yml").read_text(encoding="utf-8"))
+    # Portable releases keep their existing project and persistent volume names.
+    # The disposable verifier's ledger belongs only to its temporary project.
+    del compose["volumes"]
     compose["name"] = f"madp-{scenario}-{digest[:12]}"
     compose["volumes"] = {"stock": {}}
     services = compose["services"]
@@ -85,6 +88,7 @@ def _runtime(digest: str, scenario: str, example: bool):
         probe = service["healthcheck"]["test"]
         probe[-1] = probe[-1].replace("${HEALTH_PATH:?}", HEALTH[scenario])
     api["volumes"] = ["stock:/state"]
+    api["environment"]["DB_PATH"] = "/state/app.db"
     variable = scenario.upper() + "_PORT"
     web["ports"] = [f"127.0.0.1:${{{variable}:-{demo.port}}}:8080"]
     config = yaml.safe_dump(compose, sort_keys=False, width=120)

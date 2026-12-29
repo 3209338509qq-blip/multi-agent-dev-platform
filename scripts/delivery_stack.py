@@ -115,7 +115,6 @@ def deployment(root, scenario, data):
         index = (work / "src/frontend/index.html").read_bytes()
         if not index or not (work / "src/backend/app.py").is_file():
             raise ValueError("The delivered frontend or backend is missing")
-        (work / "state").mkdir()
         # Colima may share dist/live but not the repository's docker directory.
         (work / "nginx.conf").write_bytes((ROOT / "docker/delivery.nginx.conf").read_bytes())
         empty = work / "empty.env"

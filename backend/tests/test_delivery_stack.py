@@ -8,6 +8,7 @@ from zipfile import ZipFile
 
 import httpx
 import pytest
+import yaml
 
 
 @pytest.fixture
@@ -55,6 +56,17 @@ def test_replay_bounds_evidence_before_parsing(stack, tmp_path, monkeypatch):
         stack.read_delivery(tmp_path, "booking")
 
 
+def test_disposable_sqlite_files_are_not_written_to_the_shared_host_tree(stack):
+    spec = yaml.safe_load((stack.ROOT / "docker/delivery.compose.yml").read_text())
+    api, web = spec["services"]["api"], spec["services"]["web"]
+    assert spec["volumes"] == {"ledger": {}}
+    assert "name" not in spec
+    assert api["volumes"] == ["${DELIVERY_ROOT:?}/src/backend:/work:ro", "ledger:/var/tmp"]
+    assert api["environment"]["DB_PATH"] == "/var/tmp/app.db"
+    assert all(v.endswith(":ro") for v in web["volumes"])
+    assert api["read_only"] and not api.get("ports") and api["networks"] == ["private"]
+
+
 @pytest.mark.parametrize("timeout", [False, True], ids=["failed-check", "startup-timeout"])
 def test_deploys_checked_bytes_and_cleans_up_on_error(stack, tmp_path, monkeypatch, timeout):
     _, data = stack.read_delivery(tmp_path, "booking")
@@ -65,6 +77,7 @@ def test_deploys_checked_bytes_and_cleans_up_on_error(stack, tmp_path, monkeypat
     def run(command, *, env, **options):
         commands.append(command)
         work = Path(env["DELIVERY_ROOT"])
+        assert not (work / "state").exists()
         workspaces.append(work)
         assert (work / "src/backend/app.py").read_text() == "# checked backend"
         assert (work / "src/frontend/index.html").read_text() == "checked page"

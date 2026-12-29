@@ -14,12 +14,14 @@ services:
       - /tmp:rw,nosuid,nodev,size=64m
     working_dir: /work
     environment:
-      DB_PATH: /state/app.db
+      # The Python image provides /var/tmp for non-root writers. Keep SQLite
+      # locks and journals inside Docker, off the host's shared filesystem.
+      DB_PATH: /var/tmp/app.db
       HOME: /tmp
       PYTHONDONTWRITEBYTECODE: "1"
     volumes:
       - "${DELIVERY_ROOT:?}/src/backend:/work:ro"
-      - "${DELIVERY_ROOT:?}/state:/state"
+      - "ledger:/var/tmp"
     command: ["python", "-m", "uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8080", "--workers", "2"]
     networks: [private]
     healthcheck:
@@ -55,3 +57,6 @@ services:
 networks:
   private:
     internal: true
+
+volumes:
+  ledger: {}
