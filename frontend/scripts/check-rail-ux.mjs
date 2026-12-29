@@ -12,7 +12,7 @@ if (!directory || !/^http:\/\/127\.0\.0\.1:\d{1,5}\/?$/.test(address) || extra.l
 const root = await realpath(directory);
 const origin = new URL(address).origin;
 const desk = origin + "/api/desk", actions = origin + "/api/actions";
-const widths = [320, 360, 375, 390, 430, 540, 640, 768, 820, 960, 1024, 1280, 1440];
+const widths = [320, 360, 365, 366, 375, 390, 430, 480, 481, 540, 640, 660, 661, 768, 820, 960, 961, 1024, 1280, 1440];
 const engine = browserType.name(), browser = await browserType.launch();
 try {
   const { page, errors, settle, submit, fill } = await deskBrowser(browser, origin);
@@ -202,16 +202,28 @@ try {
     const layout = await page.evaluate(() => {
       const buttons = [...document.querySelectorAll("#seat-map button[data-pick]")];
       const rects = buttons.map(n => n.getBoundingClientRect());
+      const intersects = (r, s) => r.left < s.right && r.right > s.left && r.top < s.bottom && r.bottom > s.top;
+      const banner = document.querySelector(".mast").getBoundingClientRect();
+      const scene = document.querySelector(".mast svg.scene");
+      const box = scene.getBoundingClientRect();
+      const { x, y, width, height } = scene.viewBox.baseVal;
+      const corners = [new DOMPoint(x, y), new DOMPoint(x + width, y + height)]
+        .map(p => p.matrixTransform(scene.getScreenCTM()));
+      // A clipped train or text on top of the illustration doesn't cause page overflow.
+      const clipped = [box, banner].some(r => corners[0].x < r.left - 1 || corners[0].y < r.top - 1 ||
+        corners[1].x > r.right + 1 || corners[1].y > r.bottom + 1);
       return {
         overflow: [document.documentElement, ...document.querySelectorAll("#seat-map, #quote, form, [data-order]")]
           .filter(n => n.scrollWidth > n.clientWidth + 1).map(n => n.id || n.tagName),
         clipped: rects.some(r => !r.width || !r.height || r.left < -1 || r.right > innerWidth + 1),
-        overlap: rects.some((r, i) => rects.slice(i + 1).some(s =>
-          r.left < s.right && r.right > s.left && r.top < s.bottom && r.bottom > s.top)),
+        overlap: rects.some((r, i) => rects.slice(i + 1).some(s => intersects(r, s))),
+        trainVisible: box.width > 100 && box.height > 0 && !clipped &&
+          [".mast h1", ".mast p", ".mast .route"].every(s => !intersects(box, document.querySelector(s).getBoundingClientRect())),
         seats: new Set(buttons.map(n => n.dataset.pick)).size,
       };
     });
-    assert.deepEqual(layout, { overflow: [], clipped: false, overlap: false, seats: 6 }, "Seat map at " + width);
+    assert.deepEqual(layout, { overflow: [], clipped: false, overlap: false, trainVisible: true, seats: 6 },
+      "Rail illustration and seat map at " + width);
     if (width === 390) {
       await field("#seat-map").evaluate(el => el.scrollIntoView({ behavior: "instant", block: "center" }));
       await capture("mobile");

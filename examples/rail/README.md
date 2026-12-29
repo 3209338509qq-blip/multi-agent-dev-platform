@@ -49,4 +49,6 @@ make test-rail-example
 MADP_E2E_BROWSER=webkit make test-rail-example
 ```
 
-容器内运行示例的 pytest。随后通过 Nginx 访问实际 API，执行[独立验收](../../scripts/verify_rail.py)、[浏览器操作](../../frontend/scripts/check-rail.mjs)和[交互异常测试](../../frontend/scripts/check-rail-ux.mjs)。结果保存在 `dist/rail-example/checks/<包摘要前十二位>/<浏览器>/`。打开其中的 `rail-replay-*.html` 可离线查看各步座位、订单和金额变化。
+容器内运行示例的 pytest。随后通过 Nginx 访问实际 API，执行[独立验收](../../scripts/verify_rail.py)、[浏览器操作](../../frontend/scripts/check-rail.mjs)和[交互异常测试](../../frontend/scripts/check-rail-ux.mjs)。布局测试覆盖 320 至 1440 像素的 20 种宽度，包括样式切换前后的相邻宽度，检查列车图是否裁切、是否遮挡标题或站点，以及座位按钮是否重叠。
+
+结果保存在 `dist/rail-example/checks/<包摘要前十二位>/<浏览器>/`。打开其中的 `rail-replay-*.html` 可离线查看各步座位、订单和金额变化。

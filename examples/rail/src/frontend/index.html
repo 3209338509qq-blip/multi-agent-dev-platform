@@ -57,9 +57,11 @@
     main { display: grid; gap: 18px }
     .mast { background: var(--rail); color: white; display: grid; position: relative; isolation: isolate;
       overflow: hidden; border-radius: 20px; padding: 25px 30px 20px; gap: 12px }
+    .mast > div, .route { width: min(525px, 51%) }
     .mast p { font-size: 13px; color: #bfdfd5; margin-top: 5px }
-    .scene { position: absolute; right: 0; top: 0; width: min(58%,620px); height: 100%; z-index: -1 }
-    .route { list-style: none; padding: 0; width: min(525px, 55%); display: flex; justify-content: space-between; position: relative }
+    .mast p span::before { content: " · " }
+    .scene { position: absolute; right: 0; top: 0; width: 48%; height: 100%; z-index: -1 }
+    .route { list-style: none; padding: 0; display: flex; justify-content: space-between; position: relative }
     .route:before { content:""; position: absolute; left: 4%; right: 4%; top: 13px; height: 2px; background: #87b7a6; z-index: -1 }
     .route li { display: grid; gap: 4px; justify-items: center; font-size: 13px; min-width: 34px; color: #d0e1de }
     .route b { width: 28px; height: 28px; border: 2px solid #85b8a7; border-radius: 50%;
@@ -126,8 +128,6 @@
       #trains { grid-column: 1 / -1 }
       .columns { grid-template-columns: 1fr }
       .mast { padding: 21px }
-      .scene { width: 52%; right: -4% }
-      .route { width: 54% }
     }
     @media (max-width: 660px) {
       main, .columns { gap: 12px }
@@ -135,10 +135,10 @@
       nav { order: 2; width: 100%; justify-content: space-around; gap: 8px }
       header .row small { display: none }
       header strong { font-size: 18px }
-      .mast { padding: 16px; gap: 10px; border-radius: 14px }
-      .mast p { width: 63% }
-      .scene { width: 49%; height: 72%; top: -4%; right: -5% }
-      .route { width: 100% }
+      .mast { padding: 16px; grid-template-columns: 1fr 46%; align-items: center; gap: 12px 6px; border-radius: 14px }
+      .mast > div { width: 100% }
+      .scene { grid-area: 1 / 2; position: static; width: calc(100% + 16px); height: auto }
+      .route { grid-column: 1 / -1; width: 100% }
       .surface { padding: 15px; border-radius: 14px }
       .form { grid-template-columns: 1fr 1fr }
       .form label:first-child, .form button, #fleet form label:first-child { grid-column: 1 / -1 }
@@ -159,9 +159,12 @@
       .surface { padding: 11px }
       button, input, select { padding-inline: 7px }
       h1 { font-size: 20px }
-      .scene { width: 44% }
       .seat-line { grid-template-columns: 22px repeat(4,1fr) 62px }
       .seat-line button { font-size: 11px }
+    }
+    @media (max-width: 480px) {
+      .mast p span { display: block }
+      .mast p span::before { content: none }
     }
   </style>
 </head>
@@ -180,11 +183,11 @@
 </header>
 <main>
   <section class="mast" aria-labelledby="title">
-    <div><h1 id="title">城际售票台</h1><p>单向五站 · 每单最多三段 · 同站换乘</p></div>
+    <div><h1 id="title">城际售票台</h1><p>单向五站 · 同站换乘<span>每单最多三段</span></p></div>
     <ol class="route" aria-label="车站顺序">
       <li><b>1</b>湖西</li><li><b>2</b>云桥</li><li><b>3</b>南浦</li><li><b>4</b>青野</li><li><b>5</b>东港</li>
     </ol>
-    <svg class="scene" aria-hidden="true" viewBox="0 0 590 190" preserveAspectRatio="xMaxYMid slice">
+    <svg class="scene" aria-hidden="true" viewBox="0 0 590 190" preserveAspectRatio="xMaxYMid meet">
       <circle cx="423" cy="58" r="40" fill="#ffca72"/>
       <path fill="#33786e" d="M0 170 128 69l24 8 57-48 48 42 31-10 64 31L476 36l24 14 62-32 50 8v160H0Z"/>
       <path fill="#225e59" d="M10 180 203 86l82 35 45-40 51 15 47-29 54 22 108-38v139H10Z"/>
