@@ -1,0 +1,19 @@
+{
+  "name": "经纬 · 城际联程",
+  "label": "城际联程",
+  "summary": "跨车次联程锁座、区间复用、逐段验票与退程",
+  "requirement": [
+    "开发中文单页应用「经纬 · 城际联程」，为城际列车窗口办理联程订单。各车次均单向经过 1、2、3、4、5 号站，各有 A1、A2、A3、B1、B2、B3 六座。一个订单为一名乘客预订连续的 1 至 3 段。金额单位分，只模拟记账，无登录、时间、外部服务。",
+    "Python 3.12，FastAPI + Pydantic v2，app.py 的 app。sqlite3 读取 DB_PATH 环境变量，默认 rail.db。自动建表，重启保留，每请求独立连接。所有写请求在 BEGIN IMMEDIATE 事务内先查重放，再核对状态和占座，写入并读取响应，失败全部回滚。参数化 SQL，多进程并发不得超售或重复记账。每个读接口用同一事务的一致快照。",
+    "所有编号 code、ref、order、train（含路径参数）完整匹配 1 至 16 位大写英文字母或数字，座号严格为上述六座之一，拒绝空白和末尾换行。所有请求字段必填。JSON 数值必须为严格整数，拒绝布尔、浮点与数字字符串。格式、类型、范围错误 422。合法编号查无车次或订单 404。",
+    "POST /api/trains 新建车次，接收并返回 {code,rate}，每区间基价 rate 为 1 至 1000000。行程段 {train,seat,start,end} 满足 1≤start<end≤5，占用该车该座的 [start,end) 区间。只有相同车次相同座位的区间相交才冲突，相邻可复用。票价为 (end-start)×rate，A 排再乘 2，B 排不变。GET /api/trains/{code}/seats 用查询参数 start、end（各 1 位数字，范围同上）查全段可用座位，返回按 A1 到 B3 排序的空闲座号字符串数组。",
+    "POST /api/orders 锁座，接收 {ref,legs}。legs 为按乘车顺序的行程段数组，长度 1 至 3，相邻两段前段 end 必须等于后段 start，否则 422。允许同车同座相邻段。任一段冲突整单 409，detail 为“区间已占用”。返回订单 {ref,legs,tickets,status,version,charged,refunded,net}。legs 永久保留原始输入，tickets 等长同序，每项为当前 {train,seat,start,end,price,state}。初始 status 为 held，票 state 为 locked，版本 version、累计收款 charged、累计退款 refunded、净收 net 均为 0。",
+    "POST /api/orders/{ref}/pay 将 held 转 paid，所有票改为 valid，charged 和 net 为总票价。POST /api/orders/{ref}/cancel 将 held 转 cancelled，所有票改为 released。两者均无请求体，首次成功版本改为 1，同一动作重放不改变版本和金额，均返回 200 当前订单，反向操作 409。只有 locked、valid、used 占座。已乘车的 used 仍占原区间。",
+    "POST /api/actions 接收 {ref,order,version,kind,leg,train,seat}。version 为非负整数，leg 是从 1 开始的段序号，限 1 至 3。kind 只允许 change、board、refund。change 的 train、seat 为目标车次与座号；另两种必须都传空字符串。先核对订单当前版本，不同返回 409，detail 为“版本已变化”。仅 paid 订单中存在且状态为 valid 的段可以操作，否则 409，detail 为“行程不可操作”。成功后订单仍为 paid，版本只加 1，返回原请求七个字段外加整数 delta 的流水，流水 version 保留请求值。",
+    "change 保留起止站，原子地改车次或座号，目标两项均与当前相同返回 409“行程不可操作”，目标冲突返回 409“区间已占用”。成功释放原占用，票更新车次、座号、票价，delta 为新价减旧价。board 只能验最靠前的 valid 段，越序 409“请按顺序验票”，成功改为 used，delta 为 0。refund 从指定段起一次退掉该段和后面所有仍为 valid 的段，这些票改为 refunded、保留票价并释放占用，delta 为本次所退票价之和的负数。所有上述 409 中文提示放在 detail 字段。",
+    "正差价累加 charged，负差价绝对值累加 refunded。net 始终等于 charged 减 refunded，也等于 valid 和 used 的总票价。车次、订单、流水三类分别以 code、ref、ref 为唯一键，可跨类重号。首次创建 201。同类同号同请求重放返回 200 当前对象，流水重放返回原流水，优先于版本检查。按原始请求比较，同号不同内容 409，失败不占编号。GET /api/desk 返回 {trains,orders,actions}，三个数组分别为上述完整对象，初始均为空，各按创建先后倒序，更新不改变顺序。",
+    "前端仅生成独立 index.html，无外部资源，用相对 URL、textContent、中文标签和深青与暖白配色。各输入均有关联 label，390px 手机页面无横向溢出。车次输入 #train-code #rate，按钮 #create-train。查座输入 #query-train #start #end，按钮 #search，#available 列出空闲座号，无空座显示“无余座”。锁座输入 #order-ref 和 #legs（文本格式如 G1,B1,1,3;G2,A2,3,4，英文分号分段），按钮 #hold。",
+    "操作输入 #action-ref #order #version #leg #train #seat，select#kind 的值为 change、board、refund，按钮 #apply。提交用户输入的版本，非改签时 train、seat 均传空串。#error 持续显示后端中文业务错误原文到下次操作，不用弹窗。首次加载及每次写成功后刷新列表。#trains 展示车次、基价。#orders 内每单用 [data-order] 包裹，属性值为订单号，显示单号、中文状态（已锁座、已收款、已取消）、版本、收款、退款、净收及每张票当前的车次、座号、起止站、票价和中文状态（已锁定、待乘车、已乘车、已退款、已释放）。仅在 held 订单内创建 button[data-pay] 和 button[data-cancel]，属性值均为单号，直接点击执行。#actions 展示流水号、订单号、中文操作（改签、验票、退程）、段序号与带正负含义的差价。金额按整数分显示。",
+    "后端只生成 app.py、requirements.txt（fastapi、pydantic>=2、uvicorn、httpx）、tests/test_app.py。用 TestClient 和各自独立的临时数据库写至少 18 个简短 pytest 业务用例，覆盖输入校验、查座、相邻复用、多段冲突回滚、重放、互斥收款取消、过期版本、改签、越序验票与退程。示例 G1 基价 500、G2 基价 800，锁 G1,B1,1,3;G2,A2,3,4;G1,B1,4,5 并收 3100。版本 1 改第 2 段到 G1 A1 退 600，版本 2 改第 1 段到 G2 B3 补 600，版本 3 验第 1 段，版本 4 从第 2 段退程退 1500。最终版本 5、收款 3700、退款 2100、净收 1600。"
+  ]
+}

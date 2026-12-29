@@ -134,6 +134,15 @@ test("reusing a project previews the full saved brief while preserving the recei
     assert(!await page.evaluate(() => JSON.stringify([localStorage, sessionStorage, history.state]).includes("SOURCE_ONLY")));
     assert(!sent.some(line => line.includes("SOURCE_ONLY")));
     await shot("brief-reuse-mobile");
+    page.once("dialog", dialog => dialog.accept());
+    await button("城际联程").click();
+    assert.equal(await preview.count(), 0);
+    await button("撤销套用").click();
+    await preview.waitFor();
+    assert.deepEqual(await stored(), draft);
+    assert(await button("创建项目").isDisabled());
+    assert(!await page.evaluate(() => JSON.stringify([localStorage, sessionStorage, history.state]).includes("SOURCE_ONLY")));
+    assert(!sent.some(line => line.includes("SOURCE_ONLY")));
     await button("追加到末尾").click();
     await page.waitForFunction(() => document.activeElement.id === "project-requirement");
     assert.equal(await req.inputValue(), draft.requirement + source.requirement);

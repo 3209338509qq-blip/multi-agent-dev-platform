@@ -87,6 +87,9 @@ test("v1.5.0 workbench: edit project, export report, inline edit artifact, comma
     server: {
       host: "127.0.0.1",
       port: vitePort,
+      // Hot updates reset unsaved edits while the second tab is open.
+      watch: null,
+      hmr: false,
       strictPort: true,
       proxy: { "/api": { target: backendURL }, "/ws": { target: backendURL } },
     },
@@ -178,9 +181,11 @@ test("v1.5.0 workbench: edit project, export report, inline edit artifact, comma
   await second.getByText("已保存修改").waitFor();
   await second.close();
 
-  const conflict = page.waitForResponse(r => r.request().method() === "PUT" && r.url().endsWith("/artifacts/file"));
-  await save.click();
-  assert.equal((await conflict).status(), 409);
+  const [conflict] = await Promise.all([
+    page.waitForResponse(r => r.request().method() === "PUT" && r.url().endsWith("/artifacts/file")),
+    save.click(),
+  ]);
+  assert.equal(conflict.status(), 409);
   await workspace.getByText("窗口二的新内容", { exact: true }).waitFor();
   assert.equal(await readFile(target, "utf8"), "窗口二的新内容");
   assert.equal(await editor.inputValue(), "窗口一的草稿");

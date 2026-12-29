@@ -15,6 +15,55 @@
   overflow-wrap: anywhere;
 }
 .task-retry-link:is(:hover, :focus-visible) { border-color: var(--accent); }
+.task-inspector .inspect-body > .task-error {
+  margin: 0;
+  max-height: 10em;
+  overflow: auto;
+}
+.dependency-issues {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 6px;
+  padding-inline-start: 12px;
+  border-inline-start: 3px solid var(--crit-border);
+}
+.dependency-issues > strong { color: var(--crit); }
+.dependency-issues button,
+.dependency-return {
+  text-align: start;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+  font-weight: 600;
+  padding: 7px 10px;
+  overflow-wrap: anywhere;
+}
+.dependency-issues button {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  color: var(--fg);
+  border-color: var(--line);
+  background: var(--glass-recessed);
+}
+.dependency-issues button > * { display: block; }
+.dependency-issues button span { color: var(--crit); font-size: 12px; }
+.dependency-issues button small { font-size: 12px; font-weight: 400; color: var(--fg-secondary); }
+:is(.dependency-issues button, .dependency-return):is(:hover,:focus-visible) { border-color: var(--accent); }
+.dependency-warning { color: var(--warn); }
+.direct-dependencies {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 6px;
+  align-items: baseline;
+  color: var(--fg-secondary);
+}
+.direct-dependencies :is(button,span) { min-width: 0; max-width: 100%; }
+.direct-dependencies button { min-height: 32px; }
+.direct-dependencies button:hover { text-decoration: underline; text-underline-offset: 3px; }
 .metrics-mini .metric-duration { font-variant-numeric: tabular-nums; }
 .event-stream .section-head, .event-pager { flex-wrap: wrap; }
 .event-stream .event-filter:has(select) input { flex-basis: 100%; }
@@ -49,6 +98,7 @@
 .event-stream .event-follow { color: var(--accent); margin-inline-start: auto; }
 @media (max-width: 680px) {
   .task-retry-link, .event-stream :is(.button.compact, select, input) { min-height: 44px; }
+  .task-inspector .inspect-body button { min-height: 44px; }
   .event-stream .event-log { max-height: min(440px, 52vh); }
 }
 @media (max-width: 440px) {

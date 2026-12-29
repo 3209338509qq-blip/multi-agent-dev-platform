@@ -1,7 +1,8 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type Ref, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { listRuns, type AgentRun, type Event, type Task } from "../api";
 import { projectStatus } from "../status";
 import { runTimeline } from "./runTimeline";
+import { literalOffsets } from "./textSearch";
 import "./RunHistory.css";
 
 const PAGE_SIZE = 10;
@@ -96,14 +97,37 @@ function useRuns(projectId: string, initialTask: string, revision: number, start
   };
 }
 
-function RunError({ message }: { message: string }) {
+type ErrorHit = { id: string; start: number; end: number };
+type ErrorFind = { query: Query; text: string; selected?: ErrorHit; reveal?: boolean };
+
+function ErrorExcerpt({ message, hit: { start, end } }: { message: string; hit: ErrorHit }) {
+  // Keep context on the matching line. A neighbouring stack frame can be unrelated.
+  const left = message.slice(Math.max(0, start - 32), start).replace(/^[\uDC00-\uDFFF]/, "").replace(/^[\s\S]*[\r\n]/, "");
+  const right = message.slice(end, end + 48).split(/[\r\n]/, 1)[0].replace(/[\uD800-\uDBFF]$/, "");
+  return <>
+    {start > left.length && "…"}{left}<mark>{message.slice(start, end)}</mark>
+    {right}{end + right.length < message.length && "…"}
+  </>;
+}
+
+function RunError({ message, hit, marker, onBack }: {
+  message: string; hit?: ErrorHit; marker: Ref<HTMLElement>; onBack: () => void;
+}) {
+  const content = hit ? <>
+    {message.slice(0, hit.start)}
+    <mark ref={marker} tabIndex={-1} onKeyDown={event => {
+      if (event.key === "Escape") onBack();
+    }}>{message.slice(hit.start, hit.end)}</mark>
+    {message.slice(hit.end)}
+  </> : message;
+  const back = hit && <button type="button" className="button compact" onClick={onBack}>返回查找</button>;
   if (message.length <= 180 && message.split("\n").length <= 3) {
-    return <p className="task-error">{message}</p>;
+    return <div className="task-error"><p>{content}</p>{back}</div>;
   }
   return (
     <details className="task-error">
       <summary>错误详情<span>{message.trim().split("\n", 1)[0]}</span></summary>
-      <p>{message}</p>
+      <p tabIndex={0}>{content}</p>{back}
     </details>
   );
 }
@@ -179,6 +203,37 @@ export default function RunHistory({ projectId, tasks, initialTask, events, star
   const slowest = max > 0 && finished.find(row => row.ms === max);
   const reported = finished.reduce((sum, row) => sum + row.tokens, 0);
   const unreported = finished.filter(row => row.run.model && !row.tokens).length;
+  const search = useRef<HTMLInputElement>(null);
+  const marker = useRef<HTMLElement>(null);
+  const [find, setFind] = useState<ErrorFind>();
+  // Query identity covers the page, sort, run and task/status filters. Search
+  // only the already-loaded diagnostics and keep the term out of URLs and logs.
+  if (find && find.query !== query) setFind(undefined);
+  const term = find?.text.trim() ?? "";
+  const diagnostics = useMemo(() => (page?.items ?? []).flatMap(({ id, error }) => error ? [{ id, error }] : []), [page]);
+  const hits = useMemo(() => diagnostics.flatMap(({ id, error }) =>
+    literalOffsets(error, term).map(start => ({ id, start, end: start + term.length }))
+  ), [diagnostics, term]);
+  const selected = find?.selected;
+  const current = selected ? hits.findIndex(hit => hit.id === selected.id && hit.start === selected.start) : -1;
+  const position = Math.max(0, current);
+  const hit = hits[position];
+  const revealed = find?.reveal && current >= 0 ? hit : undefined;
+  const rowIndex = hit ? rows.findIndex(row => row.run.id === hit.id) : -1;
+  const message = rows[rowIndex]?.run.error;
+  function navigateHit(delta: number) {
+    if (!hit || !find) return;
+    const next = hits[(position + delta + hits.length) % hits.length];
+    setFind({ ...find, selected: next, reveal: delta === 0 });
+  }
+  useLayoutEffect(() => {
+    // Only an explicit jump should take focus, never typing or a live refresh.
+    if (!find?.reveal || !marker.current) return;
+    const details = marker.current.closest("details");
+    if (details) details.open = true;
+    marker.current.focus({ preventScroll: true });
+    marker.current.scrollIntoView({ block: "center" });
+  }, [find]);
 
   // A live update can move the original attempt to a different page. Never
   // focus another row by position, or steal focus after a new interaction.
@@ -269,6 +324,33 @@ export default function RunHistory({ projectId, tasks, initialTask, events, star
         {reported > 0 && <span>已上报 <strong>{reported.toLocaleString("zh-CN")}</strong> Token</span>}
         {unreported > 0 && <span>{unreported} 次用量未上报</span>}
       </div>}
+      {(find || diagnostics.length > 0) && <div className="run-find" role="search" aria-label="本页错误查找">
+        <input type="search" ref={search} aria-label="查找本页错误" placeholder="查找本页错误…"
+          title="↑ ↓ 切换匹配，Enter 定位原文，Esc 清空" maxLength={256}
+          autoComplete="off" autoCapitalize="none" spellCheck={false} enterKeyHint="search" value={find?.text ?? ""}
+          onChange={e => setFind(e.target.value ? { query, text: e.target.value } : undefined)}
+          onKeyDown={e => {
+            if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229 || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+            if (e.key === "Escape") setFind(undefined);
+            else if (hit && ["Enter", "ArrowUp", "ArrowDown"].includes(e.key)) {
+              e.preventDefault();
+              navigateHit(e.key === "Enter" ? 0 : e.key === "ArrowUp" ? -1 : 1);
+            }
+          }} />
+        <span role="status" aria-atomic="true">{!term ? `${diagnostics.length} 条错误 · 含折叠详情` :
+          hit ? `${position + 1} / ${hits.length}` : "本页无匹配"}</span>
+        {hit && <>
+          <button className="button compact" type="button" aria-label="上一处错误匹配"
+            disabled={hits.length < 2} onClick={() => navigateHit(-1)}>↑</button>
+          <button className="button compact" type="button" aria-label="下一处错误匹配"
+            disabled={hits.length < 2} onClick={() => navigateHit(1)}>↓</button>
+          <button className="button compact" type="button" onClick={() => navigateHit(0)}>定位原文</button>
+        </>}
+        {message && <div className="run-excerpt">
+          <strong>第 {offset + rowIndex + 1} 条 · {rows[rowIndex].title}</strong>
+          <ErrorExcerpt message={message} hit={hit} />
+        </div>}
+      </div>}
       {rows.map(row => {
         const { run, title, ms, detail } = row;
         const started = Date.parse(run.started_at);
@@ -301,7 +383,12 @@ export default function RunHistory({ projectId, tasks, initialTask, events, star
           <span className="status-pill" data-status={run.status === "timeout" ? "failed" : run.status}>
             {labels[run.status] ?? run.status}
           </span>
-          {run.error && <RunError message={run.error} />}
+          {run.error && <RunError message={run.error} marker={marker}
+            hit={revealed?.id === run.id ? revealed : undefined}
+            onBack={() => {
+              search.current?.focus({ preventScroll: true });
+              search.current?.scrollIntoView({ block: "center" });
+            }} />}
         </article>;
       })}
       {page && page.total > PAGE_SIZE && <nav className="run-pager" aria-label="执行记录分页">
