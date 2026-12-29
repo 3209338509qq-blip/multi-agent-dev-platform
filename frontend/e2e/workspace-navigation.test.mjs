@@ -131,7 +131,7 @@ test("project navigation, diagnostics and draft protection", { timeout: 45000 },
     await locate(/查看源码 · backend/);
     await page.getByText(/已保留编辑中的草稿/).waitFor();
     assert.equal(await editor.inputValue(), "不可丢失的草稿");
-    // StrictMode replays mount effects in development. Only indexed paths may be requested.
+    // Revisiting a source may re-fetch it. Only indexed paths may be requested.
     assert.ok(reads.length > before && reads.every(value => value === path));
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   });
