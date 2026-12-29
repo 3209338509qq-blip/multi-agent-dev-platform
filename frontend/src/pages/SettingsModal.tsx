@@ -310,12 +310,15 @@ export default function SettingsModal({ onClose, onSaved }: {
                   <label htmlFor={"cfg-" + field}>{label}</label>
                   <input id={"cfg-" + field} disabled={busy} required type="number" min={min} max={max} inputMode="numeric"
                     value={draft[field]} onChange={e => setDraft({ ...draft, [field]: e.target.value })}
-                    {...hints(field)} />
+                    {...hints(field, field === "budget" ? "cfg-budget-note" : undefined)} />
                   {feedback(field)}
                 </div>
               ))}
             </div>
 
+            <small className="subtle" id="cfg-budget-note">{draft.budget === "0"
+              ? "当前不限制单次运行用量。并行请求和自动重试都可能增加费用。"
+              : "Token 预算是单次运行的软上限。达到后停止新请求，已发出的请求仍可能让总量超出预算。服务商未上报时使用估算值。"}</small>
             <div className="cfg-footer">
               {error && <p role="alert" className="error-note">{error}</p>}
               {savedMsg && <p role="status" className="success-note">{savedMsg}</p>}

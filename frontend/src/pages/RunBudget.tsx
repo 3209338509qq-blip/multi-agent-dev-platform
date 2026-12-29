@@ -1,13 +1,16 @@
+import { ROLES } from "../components/taskGraph";
+import type { Usage } from "./runTimeline";
 import "./RunBudget.css";
-
-export type Usage = { used: number; limit: number; estimated?: number };
 
 const format = (value: number) => value.toLocaleString("zh-CN");
 
-export default function RunBudget({ used, limit, estimated }: Usage) {
+export default function RunBudget({ used, limit, estimated, roles, startSeq, onInspect, onSettings }: Usage & {
+  onInspect: (seq: number) => void; onSettings?: () => void;
+}) {
   const reached = limit > 0 && used >= limit;
   const reported = estimated === undefined ? undefined : used - estimated;
-  const remaining = !limit ? "未设上限" : reached ? "已达到预算" : "剩余 " + format(limit - used);
+  const remaining = !limit ? "未设上限" : used > limit ? "超出预算 " + format(used - limit)
+    : reached ? "已达到预算" : "剩余 " + format(limit - used);
   return (
     <details className="run-budget" data-reached={reached}>
       <summary>
@@ -27,8 +30,29 @@ export default function RunBudget({ used, limit, estimated }: Usage) {
           <div><dt>平台估算</dt><dd>{format(estimated)}</dd></div>
           {used > limit && limit > 0 && <div><dt>超出预算</dt><dd>{format(used - limit)}</dd></div>}
         </dl>}
-      <p>按本次运行汇总。服务商未返回用量时按文本估算，实际计费以服务商记录为准。</p>
-      {limit > 0 && <p>达到预算会停止新的模型请求，已经发出的请求仍可能产生用量。</p>}
+      {roles && <ul className="budget-roles" aria-label="本次运行各角色用量">
+        {roles.map(row => (
+          <li key={row.role}>
+            <span>{ROLES[row.role]?.name ?? row.role}{row.attempts > 1 && ` · ${row.attempts} 次`}</span>
+            <span className="budget-meter" aria-hidden="true">
+              <span style={{ width: 100 * row.reported / used + "%" }} />
+              <span style={{ width: 100 * row.estimated / used + "%" }} />
+            </span>
+            <span className="budget-counts">
+              {!!row.reported && <span>上报 {format(row.reported)}</span>}
+              {!!row.estimated && <span>估算 {format(row.estimated)}</span>}
+            </span>
+          </li>
+        ))}
+      </ul>}
+      <p>本次运行包含失败和重试的用量。服务商未返回用量时按文本估算，实际计费以服务商记录为准。</p>
+      {limit > 0 && <p>预算是软上限。达到预算会停止新的模型请求，已经发出的请求仍可能产生用量。</p>}
+      {(startSeq || (reached && onSettings)) && <div className="actions">
+        {startSeq && <button type="button" className="button compact"
+          onClick={() => onInspect(startSeq)}>查看本次执行记录</button>}
+        {reached && onSettings && <button type="button" className="button compact"
+          onClick={onSettings}>查看运行设置</button>}
+      </div>}
     </details>
   );
 }

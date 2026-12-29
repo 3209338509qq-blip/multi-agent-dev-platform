@@ -116,6 +116,12 @@ try {
   if (scenario === "double") {
     await receipt.getByText("测试通过 1 / 1", { exact: true }).waitFor();
     await receipt.getByText("审查通过", { exact: true }).waitFor();
+    const budget = page.locator(".run-budget");
+    await budget.locator("summary").click();
+    const breakdown = budget.getByRole("list", { name: "本次运行各角色用量" });
+    await breakdown.getByText("后端开发").waitFor();
+    assert.equal(await breakdown.getByText("上报 36").count(), 5);
+    await budget.locator("summary").click();
     // Exercise the production UI, PostgreSQL filters and the fixture's actual files.
     await page.getByRole("button", { name: "运行历史", exact: true }).click();
     const history = page.getByRole("region", { name: "运行记录" });

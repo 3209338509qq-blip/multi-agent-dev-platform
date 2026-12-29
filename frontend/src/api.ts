@@ -15,7 +15,7 @@ export interface Task {
 }
 
 export interface Event {
-  seq: number; type: string; task_id: string | null; payload: Record<string, unknown> | null; ts: string;
+  seq: number; type: string; task_id: string | null; run_id?: string | null; payload: Record<string, unknown> | null; ts: string;
 }
 
 export function errorMessage(error: unknown) {
@@ -185,6 +185,7 @@ export interface AgentRun {
   prompt_tokens: number;
   completion_tokens: number;
   total_tokens?: number;
+  estimated_tokens?: number | null;
   duration_ms: number;
   error: string | null;
   started_at: string;

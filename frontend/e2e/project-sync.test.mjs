@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { browserType } from "./browser.mjs";
@@ -67,8 +69,10 @@ test("project synchronization", { timeout: 30000 }, async t => {
     await budget.locator("summary").press("Enter");
     const amounts = budget.locator("dd");
     assert.deepEqual(await amounts.allTextContents(), ["1,000", "500"]);
-    usage(1500, 1000, 1500);
+    usage(1500, 1500, 1500);
     await budget.getByText("已达到预算").waitFor();
+    usage(1500, 1000, 1500);
+    await budget.getByText("超出预算 500").waitFor();
     assert.deepEqual(await amounts.allTextContents(), ["未提供", "1,500", "500"]);
     assert.equal(await budget.locator(".budget-track > span").evaluate(el => el.style.width), "100%");
     usage(12500000, 0, 13000000);
@@ -76,6 +80,64 @@ test("project synchronization", { timeout: 30000 }, async t => {
     await budget.getByText(/没有区分上报/).waitFor();
     assert.equal(await budget.locator(".budget-track").count(), 0);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+  });
+
+  await t.test("role budgets reconcile independent retries, hide partial history and open only the current run", async s => {
+    const page = await open(s);
+    let socket, seq = 0;
+    await page.routeWebSocket(/\/ws\/projects\//, ws => { socket = ws; });
+    await page.route("**/api/projects/a/runs**", route => route.fulfill({ json: { items: [], total: 0 } }));
+    await page.setViewportSize({ width: 320, height: 700 });
+    await page.goto(url);
+    await page.getByText(/实时同步/).waitFor();
+    const send = (type, payload, run_id = null) => socket.send(JSON.stringify({
+      type, seq: ++seq, task_id: null, run_id, ts: new Date().toISOString(), payload,
+    }));
+    const usage = (run_tokens, estimated_tokens) => ({ run_tokens, token_budget: 100000, estimated_tokens });
+    const record = (role, total_tokens, attempt_estimated_tokens) => ({ role, total_tokens, attempt_estimated_tokens });
+    send("project_started", usage(0, 0));
+    send("agent_failed", { ...usage(45000, 45000), ...record("pm", 0, 45000) }, "earlier");
+    send("project_failed", usage(45000, 45000));
+    send("project_started", usage(0, 0));
+    send("agent_failed", { ...usage(65000, 60000), ...record("backend", 5000, 10000) }, "retry");
+    const budget = page.locator(".run-budget");
+    await budget.getByText("剩余 35,000").waitFor();
+    await budget.locator("summary").click();
+    const roles = budget.getByRole("list", { name: "本次运行各角色用量" });
+    assert.equal(await roles.count(), 0);
+    send("agent_completed", { ...usage(65000, 60000), ...record("frontend", 0, 50000) }, "ui");
+    await roles.getByText("前端开发").waitFor();
+    send("agent_completed", { ...usage(120000, 115000), ...record("backend", 0, 55000) }, "api");
+    send("project_completed", usage(120000, 115000));
+    await budget.getByText("超出预算 20,000").waitFor();
+    const items = roles.getByRole("listitem");
+    assert.equal(await items.count(), 2);
+    await items.first().getByText("后端开发 · 2 次").waitFor();
+    await items.first().getByText("上报 5,000").waitFor();
+    await items.first().getByText("估算 65,000").waitFor();
+    await items.last().getByText("估算 50,000").waitFor();
+    await budget.getByText(/软上限/).waitFor();
+    const evidence = process.env.MADP_E2E_EVIDENCE_DIR;
+    for (const width of [320, 768, 1280]) {
+      await page.setViewportSize({ width, height: 760 });
+      await page.emulateMedia({ colorScheme: width === 320 ? "dark" : "light" });
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      assert(await budget.evaluate(node =>
+        node.scrollWidth <= node.clientWidth && [...node.querySelectorAll("li")].every(el => el.scrollWidth <= el.clientWidth)));
+      if (evidence && width !== 768) {
+        await mkdir(evidence, { recursive: true });
+        await budget.screenshot({ path: join(evidence, "role-budget-" + width + ".png"), animations: "disabled" });
+      }
+    }
+    await budget.getByRole("button", { name: "查看本次执行记录" }).click();
+    await page.waitForURL(/runs\?start=4$/);
+    await page.locator(".run-scope select").waitFor();
+    assert.equal(await page.locator(".run-scope select").inputValue(), "4");
+    send("project_started", usage(0, 0));
+    send("agent_completed", { ...usage(200, 200), role: "pm", total_tokens: 0 }, "old-format");
+    await budget.getByText("剩余 99,800").waitFor();
+    assert.equal(await roles.count(), 0);
+    assert.equal(await budget.evaluate(node => node.open), false);
   });
 
   await t.test("slow metrics never block project reads and an action supersedes stale responses", async s => {

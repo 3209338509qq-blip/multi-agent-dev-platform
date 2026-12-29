@@ -125,6 +125,7 @@ class AgentRunOut(BaseModel):
     prompt_tokens: int
     completion_tokens: int
     total_tokens: int = 0
+    estimated_tokens: int | None = None
     duration_ms: int
     error: str | None
     started_at: Timestamp
@@ -141,6 +142,7 @@ class EventOut(BaseModel):
     seq: int
     type: str
     task_id: str | None = None
+    run_id: str | None = None
     payload: dict[str, Any] | None = None
     ts: Timestamp
 

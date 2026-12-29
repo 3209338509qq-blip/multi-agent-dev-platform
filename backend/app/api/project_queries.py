@@ -163,11 +163,18 @@ async def _with_usage(db: AsyncSession, project_id: str, runs, *, page=False) ->
     )
     if page:
         query = query.where(Event.run_id.in_([run.id for run in runs]))
-    totals = {run_id: _token_count(payload, "total_tokens") for run_id, payload in await db.execute(query)}
+    totals = {}
+    for run_id, payload in await db.execute(query):
+        # Older rows only carry the whole run's cumulative estimate. Never
+        # treat it as the usage of the attempt that emitted the event.
+        estimate = payload.get("attempt_estimated_tokens") if isinstance(payload, dict) else None
+        totals[run_id] = (_token_count(payload, "total_tokens"),
+                          estimate if type(estimate) is int and estimate >= 0 else None)
     result = []
     for run in runs:
         item = AgentRunOut.model_validate(run)
-        item.total_tokens = max(item.prompt_tokens + item.completion_tokens, totals.get(run.id, 0))
+        reported, item.estimated_tokens = totals.get(run.id, (0, None))
+        item.total_tokens = max(item.prompt_tokens + item.completion_tokens, reported)
         result.append(item)
     return result
 

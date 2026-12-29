@@ -47,6 +47,7 @@ class AgentResult:
     model: str | None = None
     retryable: bool = True
     total_tokens: int = 0
+    estimated_tokens: int = 0
 
 
 class BaseAgent(abc.ABC):

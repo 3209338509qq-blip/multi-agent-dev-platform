@@ -228,11 +228,14 @@ test("settings protect unsaved values, validate before spending and keep only re
     assert.equal(attempts.length, 2);
     assert.deepEqual(attempts[0], attempts[1]);
     assert.equal(attempts[0].llm_api_key, fixture);
+    await dialog.getByText(/预算是单次运行的软上限/).waitFor();
+    assert.equal(await field("budget").getAttribute("aria-describedby"), "cfg-budget-note");
     for (const [id, bad, good] of [["budget", "", "0"], ["parallel", "9", "1"], ["debug", "2.5", "8"]]) {
       await field(id).fill(bad);
       await save();
       await expectInvalid(id);
       await field(id).fill(good);
+      if (id === "budget") await dialog.getByText(/当前不限制单次运行用量/).waitFor();
       assert(await success.isVisible());
     }
     assert.deepEqual(saves, []);

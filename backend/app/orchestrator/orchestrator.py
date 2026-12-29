@@ -348,6 +348,7 @@ class Orchestrator:
             logger.exception("Agent %s crashed on task %s", ctx.agent_role.value, ctx.task_id)
             result = AgentResult(status=TaskStatus.FAILED, error=str(exc))
 
+        result.estimated_tokens = usage.estimated_tokens
         if usage.calls:
             result.prompt_tokens = usage.prompt_tokens
             result.completion_tokens = usage.completion_tokens

@@ -144,17 +144,18 @@ function count(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
-// A provider can report just a total. Estimated usage belongs to the whole
-// project run and cannot be attributed to an individual attempt.
+// Attempt estimates are separate from the amount reported by the provider.
+// Never substitute the cumulative project estimate for a missing value.
 function usage(run: AgentRun) {
-  if (run.status === "running") return { tokens: 0, detail: "结束后更新用量" };
+  if (run.status === "running") return { tokens: 0, estimated: 0, detail: "结束后更新用量" };
   const { prompt_tokens: input, completion_tokens: output, total_tokens: total } = run;
+  const estimated = count(run.estimated_tokens) ? run.estimated_tokens : 0;
   const parts = count(input) && count(output) ? input + output : 0;
   const tokens = Math.max(parts, count(total) ? total : 0);
-  const detail = !tokens ? (run.model ? "服务商未上报 Token 用量" : "未记录用量")
+  const detail = !tokens ? (run.model || estimated ? "服务商未上报 Token 用量" : "未记录用量")
     : tokens > parts ? `共 ${tokens.toLocaleString("zh-CN")} Token · 服务商未提供完整明细`
     : `输入 ${input.toLocaleString("zh-CN")} · 输出 ${output.toLocaleString("zh-CN")} Token`;
-  return { tokens, detail };
+  return { tokens, estimated, detail };
 }
 
 function RunScope({ events, startSeq, onScope }: Pick<Props, "events" | "startSeq" | "onScope">) {
@@ -202,7 +203,8 @@ export default function RunHistory({ projectId, tasks, initialTask, events, star
   const max = Math.max(0, ...finished.map(row => row.ms ?? 0));
   const slowest = max > 0 && finished.find(row => row.ms === max);
   const reported = finished.reduce((sum, row) => sum + row.tokens, 0);
-  const unreported = finished.filter(row => row.run.model && !row.tokens).length;
+  const estimated = finished.reduce((sum, row) => sum + row.estimated, 0);
+  const unreported = finished.filter(row => (row.run.model || row.estimated) && !row.tokens).length;
   const search = useRef<HTMLInputElement>(null);
   const marker = useRef<HTMLElement>(null);
   const [find, setFind] = useState<ErrorFind>();
@@ -322,6 +324,7 @@ export default function RunHistory({ projectId, tasks, initialTask, events, star
             longest.current?.scrollIntoView({ block: "center" });
           }}>耗时最长 {duration(max)} <span aria-hidden="true">↓</span></button>}
         {reported > 0 && <span>已上报 <strong>{reported.toLocaleString("zh-CN")}</strong> Token</span>}
+        {estimated > 0 && <span>平台估算 <strong>{estimated.toLocaleString("zh-CN")}</strong> Token</span>}
         {unreported > 0 && <span>{unreported} 次用量未上报</span>}
       </div>}
       {(find || diagnostics.length > 0) && <div className="run-find" role="search" aria-label="本页错误查找">
@@ -372,6 +375,7 @@ export default function RunHistory({ projectId, tasks, initialTask, events, star
           </div>
           <div>{run.model || (run.status === "running" ? "正在执行" : "未记录模型")}
             <small>{detail}</small>
+            {row.estimated > 0 && <small>平台估算 {row.estimated.toLocaleString("zh-CN")} Token</small>}
           </div>
           <span className="mono run-duration">
             {ms === undefined ? "—" : duration(ms)}

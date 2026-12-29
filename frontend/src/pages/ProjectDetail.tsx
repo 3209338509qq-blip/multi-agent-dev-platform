@@ -3,8 +3,8 @@ import ProjectEditor, { changedFields, startDraft, type ProjectDraft } from "./P
 import DeliveryHistory from "./DeliveryHistory";
 import DeliveryReceipt from "./DeliveryReceipt";
 import RunHistory from "./RunHistory";
-import { backendStage, type BackendProgress } from "./runTimeline";
-import RunBudget, { type Usage } from "./RunBudget";
+import { backendStage, runUsage, type BackendProgress } from "./runTimeline";
+import RunBudget from "./RunBudget";
 import QualityPanel from "./QualityPanel";
 import ProjectArtifacts from "./ProjectArtifacts";
 import ProjectNavigation from "./ProjectNavigation";
@@ -23,15 +23,11 @@ const ACTIVE_STATUSES = new Set(["architecting", "coding", "testing", "reviewing
 
 type ProjectAction = "run" | "cancel" | "delete" | "iterate" | "publish" | "edit";
 
-function tokenCount(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-}
-
 function summarizeRun(events: Event[]) {
   const activeSkills = new Map<string, string[]>();
   const stages = new Map<string, BackendProgress | undefined>();
   const failed = new Set<string>();
-  let usage: Usage | undefined;
+  let first = 0;
   // Only the latest run contributes to the live counters and task badges.
   for (let i = events.length - 1; i >= 0; i--) {
     const event = events[i];
@@ -45,20 +41,15 @@ function summarizeRun(events: Event[]) {
         stages.set(event.task_id, label ? { label, failed: failed.has(event.task_id) } : undefined);
       }
     }
-    const { run_tokens, token_budget, estimated_tokens } = event.payload ?? {};
-    if (!usage && tokenCount(run_tokens) && tokenCount(token_budget)) {
-      const estimated = tokenCount(estimated_tokens) && estimated_tokens <= run_tokens ? estimated_tokens : undefined;
-      usage = { used: run_tokens, limit: token_budget, estimated };
-    }
     const ids = event.payload?.skill_ids;
     if (event.type === "agent_started" && event.task_id && !activeSkills.has(event.task_id) && Array.isArray(ids)) {
       activeSkills.set(event.task_id, ids.filter((id): id is string => typeof id === "string"));
     }
-    if (event.type === "project_started") break;
+    if (event.type === "project_started") { first = i; break; }
   }
   const terminal = events[events.length - 1];
   const failure = terminal?.type === "project_failed" ? terminal.payload?.reason : undefined;
-  return { activeSkills, usage, failure, stages };
+  return { activeSkills, usage: runUsage(events, first), failure, stages };
 }
 
 function suggestRepoName(name: string, id: string): string {
@@ -284,7 +275,8 @@ export default function ProjectDetail({ projectId, find, view, viewRequest, star
               </a>
             </p>
           )}
-          {usage && <RunBudget {...usage} />}
+          {usage && <RunBudget key={usage.startSeq} {...usage} onInspect={seq => onView("runs", seq)}
+            onSettings={onSettings} />}
         </div>
         <div className="actions">
           <span className="status-pill" data-status={project.status}>{projectStatus(project.status)}</span>

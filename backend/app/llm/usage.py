@@ -30,6 +30,9 @@ class UsageMeter:
 
     # Providers may report a total without a breakdown. Never guess the split.
     unsplit_tokens: int = 0
+    # Other attempts may share this budget. A before/after delta would include
+    # their calls, so retain each estimate on the originating meter as well.
+    estimated_tokens: int = 0
 
     @property
     def total_tokens(self) -> int:
@@ -69,6 +72,7 @@ def charge_estimate(tokens: int) -> None:
     """Apply a local estimate only to the budget, never to billed usage."""
     meter = _current.get()
     if meter is not None:
+        meter.estimated_tokens += tokens
         meter.budget.used += tokens
         meter.budget.estimated += tokens
 

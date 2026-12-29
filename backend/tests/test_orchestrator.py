@@ -353,6 +353,47 @@ async def test_retry_delay_does_not_hold_up_independent_branch(setup_db):
     assert order == [AgentRole.BACKEND, AgentRole.FRONTEND, AgentRole.REVIEW, AgentRole.BACKEND]
 
 
+async def test_parallel_attempts_track_estimates_without_charging_siblings_or_retries(setup_db):
+    from app.agents import AgentResult
+    from app.llm import LLMResponse
+    from app.llm.usage import charge_estimate, record_usage
+
+    ctx = setup_db
+    pid = await _create_project_with_tasks(ctx["tmp_path"], [
+        {"id": "api", "role": "backend", "title": "API"},
+        {"id": "ui", "role": "frontend", "title": "UI"},
+    ], ctx["ws_root"])
+    barrier = asyncio.Barrier(2)
+
+    class MeteredAgent(ScriptedAgent):
+        async def run(self, task):
+            if task.retry_count:
+                charge_estimate(17)
+                return AgentResult(TaskStatus.SUCCESS)
+            charge_estimate(11 if task.task_id == "api" else 41)
+            await barrier.wait()
+            record_usage(LLMResponse("response", "test", total_tokens=7))
+            if task.task_id == "api":
+                charge_estimate(2)
+                raise RuntimeError("retry once")
+            return AgentResult(TaskStatus.SUCCESS)
+
+    registry = AgentRegistry()
+    for role in (AgentRole.BACKEND, AgentRole.FRONTEND):
+        registry.register(MeteredAgent(role))
+    orch = Orchestrator(pid, registry, ctx["event_bus"], ctx["memory"], ctx["settings"])
+    assert await asyncio.wait_for(orch.run(), 5) == ProjectStatus.COMPLETED
+    events = ctx["event_bus"].get_project_events(pid)
+    by_attempt = {(e.task_id, e.type): (e.payload["total_tokens"], e.payload["attempt_estimated_tokens"])
+                  for e in events if e.type in ("agent_completed", "agent_failed")}
+    assert by_attempt == {
+        ("api", "agent_failed"): (7, 13), ("ui", "agent_completed"): (7, 41),
+        ("api", "agent_completed"): (0, 17),
+    }
+    assert events[-1].payload["estimated_tokens"] == 71
+    assert events[-1].payload["run_tokens"] == 85
+
+
 async def test_budget_blocks_next_model_request_without_task_retries(setup_db):
     from sqlalchemy import select
     from app.llm.fake import FakeProvider

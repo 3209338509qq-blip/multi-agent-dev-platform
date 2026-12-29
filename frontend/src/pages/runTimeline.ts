@@ -2,6 +2,53 @@ import type { Event } from "../api";
 
 export type BackendProgress = { label: string; failed: boolean };
 
+type RoleUsage = { role: string; reported: number; estimated: number; attempts: number };
+export type Usage = {
+  used: number; limit: number; estimated?: number; startSeq?: number; roles?: RoleUsage[];
+};
+
+function tokenCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+// A run snapshot includes concurrent work. Only add explicit attempt totals,
+// never differences between snapshots, and hide an incomplete breakdown.
+export function runUsage(events: Event[], first: number): Usage | undefined {
+  const start = events[first];
+  const startSeq = start?.type === "project_started" && tokenCount(start.seq) && start.seq > 0 ? start.seq : undefined;
+  let usage: Usage | undefined;
+  const roles = new Map<string, RoleUsage>();
+  const ids = new Set<string>();
+  let complete = !!startSeq, local = 0, reported = 0;
+  for (let i = first; i < events.length; i++) {
+    const event = events[i];
+    const { run_tokens, token_budget, estimated_tokens, role, total_tokens, attempt_estimated_tokens } = event.payload ?? {};
+    if (tokenCount(run_tokens) && tokenCount(token_budget)) {
+      const estimated = tokenCount(estimated_tokens) && estimated_tokens <= run_tokens ? estimated_tokens : undefined;
+      usage = { used: run_tokens, limit: token_budget, estimated, startSeq };
+    }
+    if (!complete || (event.type !== "agent_completed" && event.type !== "agent_failed")) continue;
+    if (!event.run_id || ids.has(event.run_id) || typeof role !== "string" || !role ||
+        !tokenCount(total_tokens) || !tokenCount(attempt_estimated_tokens)) {
+      complete = false;
+      continue;
+    }
+    ids.add(event.run_id);
+    if (!total_tokens && !attempt_estimated_tokens) continue;
+    const row = roles.get(role) ?? { role, reported: 0, estimated: 0, attempts: 0 };
+    row.reported += total_tokens;
+    row.estimated += attempt_estimated_tokens;
+    row.attempts++;
+    roles.set(role, row);
+    reported += total_tokens;
+    local += attempt_estimated_tokens;
+  }
+  if (usage && complete && roles.size && usage.estimated === local && usage.used === reported + local) {
+    usage.roles = Array.from(roles.values()).sort((a, b) => b.reported + b.estimated - a.reported - a.estimated);
+  }
+  return usage;
+}
+
 export function backendStage(event: Event) {
   if (event.type !== "agent_stage" || event.payload?.role !== "backend") return;
   if (event.payload.stage === "implementation") return "1/2 生成实现";

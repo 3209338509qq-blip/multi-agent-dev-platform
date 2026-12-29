@@ -329,4 +329,5 @@ async def test_usage_counts_truncated_response_and_accepts_null_usage():
             assert await provider.generate_json([], {}) == {}
     assert usage.calls == 2 and usage.total_tokens == 16
     assert usage.budget.estimated > 0
+    assert usage.estimated_tokens == usage.budget.estimated
     assert usage.budget.used == 16 + usage.budget.estimated

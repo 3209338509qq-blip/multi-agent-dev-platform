@@ -83,14 +83,22 @@ def verify_delivery(client, path, event, *, split=False):
     assert {run["agent_role"] for run in runs if run["status"] == "success"} == {
         "pm", "architect", "backend", "frontend", "test", "review", "git",
     }
-    assert client.get(path + "/metrics").raise_for_status().json()["total_tokens"] == (6 if split else 5) * 36
+    metrics = client.get(path + "/metrics").raise_for_status().json()
+    assert metrics["total_tokens"] == sum(run["total_tokens"] for run in runs) == 5 * 36
+    local = sum(run["estimated_tokens"] for run in runs)
+    assert metrics["estimated_tokens"] == event["payload"]["estimated_tokens"] == local
+    assert event["payload"]["run_tokens"] == metrics["total_tokens"] + local
     events = client.get(path + "/events").raise_for_status().json()
+    attempts = {e["run_id"]: e["payload"] for e in events if e["type"] == "agent_completed"}
+    assert all(attempts[r["id"]]["attempt_estimated_tokens"] == r["estimated_tokens"] for r in runs)
     stages = [e for e in events if e["type"] == "agent_stage"]
     assert [e["payload"]["stage"] for e in stages] == (["implementation", "tests"] if split else [])
     if split:
         backend, = [run for run in runs if run["agent_role"] == "backend"]
         assert all(e["task_id"] == backend["task_id"] for e in stages)
-        assert backend["total_tokens"] == 72
+        assert backend["total_tokens"] == 36 and backend["estimated_tokens"] == local > 0
+    else:
+        assert local == 0
     report = client.get(path + "/report").raise_for_status()
     assert "text/markdown" in report.headers["content-type"] and delivery["commit"] in report.text
     # Stable Python sort keeps the API's start-time and ID tie-break order.
