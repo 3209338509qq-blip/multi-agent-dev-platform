@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useLayoutEffect, useMemo, useState } from "react";
 import { designRoute, type Endpoint } from "./EndpointIndex";
 import "./EndpointComparison.css";
 
@@ -48,23 +48,29 @@ function excerpt(text: string, original: Endpoint) {
   return line.length > 320 ? line.slice(0, 320) + "…" : line;
 }
 
-export default function EndpointComparison({ text, endpoints, design, onLocate }: {
+export default function EndpointComparison({ text, endpoints, design, onLocate, onFollow, onToggleFollow }: {
   text: string; endpoints: Endpoint[]; design: unknown; onLocate: (item: Endpoint) => void;
+  onFollow?: (item?: Endpoint) => void; onToggleFollow: () => void;
 }) {
   const comparison = useMemo(() => compare(endpoints, design), [endpoints, design]);
   const [onlyDifferences, setOnlyDifferences] = useState(false);
   const [selected, setSelected] = useState("");
-  if (!comparison) return null;
-  const { all, differences, skipped } = comparison;
+  const { all, differences, skipped } = comparison ?? { all: [], differences: [], skipped: 0 };
   const filtered = onlyDifferences && differences.length > 0;
   const rows = filtered ? differences : all;
   const index = Math.max(0, rows.findIndex(row => row.key === selected));
   const row = rows[index];
-  const original = row.original;
+  const original = row?.original;
+  // Keep focus on the picker when browsing. Only an explicit jump should
+  // select the search input. Design-only rows must clear the previous mark.
+  useLayoutEffect(() => { onFollow?.(original); }, [onFollow, original]);
+  if (!row) return null;
   const move = (by: number) => setSelected(rows[(index + by + rows.length) % rows.length].key);
   return <section className="route-compare" aria-label="需求与架构接口对照">
     <div className="compare-bar">
       <strong>共 {all.length} 个接口</strong>
+      <button className="button compact compare-sync" type="button" aria-pressed={!!onFollow}
+        title="切换接口时跟随原文。手动查找会暂停联动。" onClick={onToggleFollow}>联动原文</button>
       {differences.length > 0 && <label>
         <input type="checkbox" checked={filtered} onChange={event => {
           setOnlyDifferences(event.target.checked);
@@ -91,7 +97,9 @@ export default function EndpointComparison({ text, endpoints, design, onLocate }
     </div>
     {original ? <div className="compare-brief">
       {excerpt(text, original)}{" "}
-      <button type="button" className="brief-toggle" onClick={() => onLocate(original)}>定位需求原文 ↑</button>
+      <button type="button" className="brief-toggle" onClick={() => onLocate(original)}>
+        定位需求原文 <span className="compare-direction">↑</span>
+      </button>
     </div> : <p>需求中没有找到相同的方法和路径。</p>}
     {row.designs.map((item, i) => <div className="compare-design" key={i}>
       {row.designs.length > 1 && <strong>设计 {i + 1}</strong>}

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Icon from "../components/Icon";
 import { literalOffsets } from "./textSearch";
 import { EndpointIndex, useEndpoints, type Endpoint } from "./EndpointIndex";
@@ -15,7 +15,9 @@ export default function Requirement({ text, find = "", onReuse, design }: {
   const [copy, setCopy] = useState("");
   const endpoints = useEndpoints(text);
   const [panel, setPanel] = useState<"index" | "compare">();
+  const [following, setFollowing] = useState(false);
   const canCompare = Array.isArray(design) && endpoints.length > 0;
+  const linked = following && panel === "compare" && canCompare;
   const input = useRef<HTMLInputElement>(null);
   const open = useRef<HTMLButtonElement>(null);
   const pane = useRef<HTMLParagraphElement>(null);
@@ -25,7 +27,10 @@ export default function Requirement({ text, find = "", onReuse, design }: {
   const selected = index < offsets.length ? index : 0;
   const at = offsets[selected];
   const step = (direction: number) => {
-    if (offsets.length) setIndex((selected + direction + offsets.length) % offsets.length);
+    if (offsets.length > 1) {
+      setFollowing(false);
+      setIndex((selected + direction + offsets.length) % offsets.length);
+    }
   };
 
   useLayoutEffect(() => {
@@ -60,16 +65,27 @@ export default function Requirement({ text, find = "", onReuse, design }: {
   }
 
   function close() {
+    setFollowing(false);
     setSearching(false);
     requestAnimationFrame(() => open.current?.focus({ preventScroll: true }));
   }
 
+  const follow = useCallback((item?: Endpoint) => {
+    setQuery(item?.source ?? "");
+    setIndex(item ? Math.max(0, literalOffsets(text, item.source).indexOf(item.start)) : 0);
+  }, [text]);
+
   function locate(item: Endpoint) {
     if (panel === "index") setPanel(undefined);
+    setFollowing(panel === "compare");
     setSearching(true);
-    setQuery(item.source);
-    setIndex(Math.max(0, literalOffsets(text, item.source).indexOf(item.start)));
+    follow(item);
     requestAnimationFrame(() => { input.current?.focus(); input.current?.select(); });
+  }
+
+  function toggle(next: "index" | "compare") {
+    setFollowing(false);
+    setPanel(panel === next ? undefined : next);
   }
 
   return <div className="brief-reader" data-search={searching} onKeyDown={event => {
@@ -85,9 +101,13 @@ export default function Requirement({ text, find = "", onReuse, design }: {
     {searching && <div className="brief-tools" role="search" aria-label="需求查找">
       <input type="search" ref={input} aria-label="查找需求内容" placeholder="输入关键词"
         autoComplete="off" autoCapitalize="none" spellCheck={false} enterKeyHint="search"
-        maxLength={255} value={query} onChange={event => { setQuery(event.target.value); setIndex(0); }} />
+        maxLength={255} value={query} onChange={event => {
+          setFollowing(false);
+          setQuery(event.target.value);
+          setIndex(0);
+        }} />
       <span role="status" aria-live="polite">
-        {!query ? "输入关键词" : offsets.length ? (selected + 1) + " / " + offsets.length : "无匹配"}
+        {!query ? (linked ? "仅见于设计" : "输入关键词") : offsets.length ? (selected + 1) + " / " + offsets.length : "无匹配"}
       </span>
       <button className="button compact" type="button" aria-label="上一处需求匹配" title="上一处 (Shift+Enter)"
         disabled={offsets.length < 2} onClick={() => step(-1)}>↑</button>
@@ -113,15 +133,19 @@ export default function Requirement({ text, find = "", onReuse, design }: {
       }}><Icon name="search" size={14} />查找需求</button>}
       <button className="brief-toggle" type="button" onClick={copyAll}>复制需求</button>
       {!!endpoints.length && <button className="brief-toggle" type="button" aria-expanded={panel === "index"}
-        onClick={() => setPanel(panel === "index" ? undefined : "index")}>接口定位 · {endpoints.length}</button>}
+        onClick={() => toggle("index")}>接口定位 · {endpoints.length}</button>}
       {canCompare && <button className="brief-toggle" type="button" aria-expanded={panel === "compare"}
-        onClick={() => setPanel(panel === "compare" ? undefined : "compare")}>接口对照</button>}
+        onClick={() => toggle("compare")}>接口对照</button>}
       {onReuse && <button className="brief-toggle" type="button" onClick={onReuse}
         title="在新建表单中预览完整需求，保留原项目和草稿"><Icon name="plus" size={14} />复用需求</button>}
       {copy && <span role="status">{copy}</span>}
     </div>
     {panel === "index" && endpoints.length > 0 && <EndpointIndex endpoints={endpoints} onLocate={locate} />}
     {panel === "compare" && canCompare &&
-      <EndpointComparison text={text} endpoints={endpoints} design={design} onLocate={locate} />}
+      <EndpointComparison text={text} endpoints={endpoints} design={design} onLocate={locate}
+        onFollow={linked ? follow : undefined} onToggleFollow={() => {
+          setSearching(true);
+          setFollowing(!linked);
+        }} />}
   </div>;
 }

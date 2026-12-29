@@ -195,23 +195,39 @@ test("compare the latest architecture to the literal requirement without calling
     await page.locator(".project-heading").screenshot({ path: process.env.MADP_E2E_EVIDENCE_DIR + "/api-comparison.png" });
   }
   await button("定位需求原文 ↑").click();
-  assert.equal(await page.locator("#project-brief mark").textContent(), "GET " + route);
+  const mark = page.locator("#project-brief mark");
+  const follow = button("联动原文");
+  const search = page.getByRole("searchbox", { name: "查找需求内容" });
+  assert.equal(await mark.textContent(), "GET " + route);
+  assert.equal(await follow.getAttribute("aria-pressed"), "true");
   assert.equal(await page.locator("#project-brief").textContent(), requirement);
   assert(await panel.isVisible());
+  if (process.env.MADP_E2E_EVIDENCE_DIR) {
+    await page.locator(".brief-reader").screenshot({ path: process.env.MADP_E2E_EVIDENCE_DIR + "/api-linked.png" });
+  }
   await filter.check();
   assert.equal(await select.locator("option").count(), 3);
   assert.equal(await select.inputValue(), "POST /api/trains");
+  assert.equal(await mark.textContent(), "POST /api/trains");
   assert.match(await current.innerText(), /设计重复/);
   assert.deepEqual(await panel.locator("dd").allTextContents(), ['{"code":"string"}', "201", "code, rate", "201 或 200"]);
   await button("下一个对照接口").press("Enter");
+  assert(await button("下一个对照接口").evaluate(node => node === document.activeElement));
+  assert.equal(await mark.textContent(), "GET /api/Desk");
   assert.equal(await select.inputValue(), "GET /api/Desk");
   assert.match(await current.innerText(), /仅见于需求/);
   await button("下一个对照接口").click();
   assert.equal(await select.inputValue(), "DELETE " + extra);
   assert.match(await current.innerText(), /仅见于设计/);
+  assert.equal(await mark.count(), 0);
+  assert.equal(await search.inputValue(), "");
   assert.equal(await button("定位需求原文 ↑").count(), 0);
-  for (const width of [320, 390, 700, 1060, 1440]) {
+  for (const width of [320, 390, 700, 1059, 1060, 1440]) {
     await page.setViewportSize({ width, height: 800 });
+    const original = await page.locator("#project-brief").boundingBox();
+    const comparison = await panel.boundingBox();
+    if (width >= 1060) assert(original.x + original.width < comparison.x, "Two columns at " + width);
+    else assert(original.y + original.height < comparison.y, "Stacked comparison at " + width);
     assert.deepEqual(await panel.evaluate(el => [document.documentElement, el,
       ...el.querySelectorAll("div, dl, dd, button, code, select")].filter(n => n.scrollWidth > n.clientWidth + 1 ||
         n.getBoundingClientRect().right > innerWidth + 1)
@@ -223,6 +239,7 @@ test("compare the latest architecture to the literal requirement without calling
   await filter.uncheck();
   assert.equal(await select.inputValue(), "DELETE " + extra);
   await select.selectOption("GET /api/desk");
+  assert.equal(await mark.textContent(), "GET /api/desk");
   assert.deepEqual(await panel.locator("dd").allTextContents(), ["无", "<img src='/api/injected'>"]);
   assert.equal(await panel.locator("img").count(), 0);
   // A fresh project read can replace/reorder every object in the response.
@@ -231,6 +248,19 @@ test("compare the latest architecture to the literal requirement without calling
   await page.evaluate(() => window.dispatchEvent(new Event("online")));
   await panel.getByText("updated ledger", { exact: true }).waitFor();
   assert.equal(await select.inputValue(), "GET /api/desk");
+  await search.fill("空闲座号");
+  assert.equal(await follow.getAttribute("aria-pressed"), "false");
+  await select.selectOption("POST /api/trains");
+  assert.equal(await mark.textContent(), "空闲座号");
+  await follow.click();
+  assert.equal(await mark.textContent(), "POST /api/trains");
+  await search.press("Enter");
+  assert.equal(await follow.getAttribute("aria-pressed"), "false");
+  assert((await mark.evaluate(node => node.nextSibling.textContent)).startsWith(" 再次出现"));
+  await follow.click();
+  await follow.click();
+  await select.selectOption("GET /api/desk");
+  assert.equal(await mark.textContent(), "POST /api/trains");
   await button("接口定位 · 4").click();
   assert.equal(await panel.count(), 0);
   assert.equal(await page.getByRole("group", { name: "需求中的接口" }).locator(".endpoint-jump").count(), 4);
