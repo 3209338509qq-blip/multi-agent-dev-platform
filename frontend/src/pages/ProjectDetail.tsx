@@ -17,6 +17,7 @@ import {
   deleteProject, iterateProject, publishToGitHub, updateProject,
 } from "../api";
 import { projectStatus } from "../status";
+import "./ProjectDetail.css";
 
 const ACTIVE_STATUSES = new Set(["architecting", "coding", "testing", "reviewing"]);
 
@@ -231,7 +232,7 @@ export default function ProjectDetail({ projectId, find, view, viewRequest, star
   const githubUrl = typeof project.config?.github_url === "string" ? project.config.github_url : "";
 
   return (
-    <div className="page-stack">
+    <div className="page-stack project-detail">
       <div className="detail-topbar">
         <button onClick={onBack} className="back-link">← 返回列表</button>
         {!isActive && (

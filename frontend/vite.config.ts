@@ -11,6 +11,8 @@ export default defineConfig({
   // or those of a running local development server.
   cacheDir: process.env.NODE_TEST_CONTEXT ? "node_modules/.vite-e2e-" + testEngine : undefined,
   plugins: [react(), tailwindcss()],
+  // Pre-bundle the lazy detail page's dependencies to avoid a first-visit reload.
+  optimizeDeps: { include: ["motion", "motion/mini", "@number-flow/react"] },
   server: {
     proxy: {
       "/api": { target: backend, changeOrigin: false },

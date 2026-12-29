@@ -617,7 +617,8 @@ h2 {
 .progress-fill {
   height: 100%;
   background: linear-gradient(90deg, var(--accent), var(--good));
-  transition: width 0.35s ease;
+  transform-origin: left center;
+  transition: transform 320ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .task-list { list-style: none; margin: 0; padding: 0; }
 .task-row {

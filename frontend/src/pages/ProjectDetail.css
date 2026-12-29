@@ -1,0 +1,29 @@
+.project-detail :is(.work-views button, .pipeline-step, .brief-toggle, .button) {
+  -webkit-tap-highlight-color: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+/* Only user-opened panels and discrete feedback animate. Live log rows stay still. */
+@media (prefers-reduced-motion: no-preference) {
+  .project-detail {
+    --detail-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .project-detail > .form-panel,
+  .project-detail .task-detail-box,
+  .project-detail .task-inspector > section:not(.event-stream),
+  .project-detail .brief-actions [role="status"] {
+    animation: detail-reveal 180ms var(--detail-ease);
+  }
+
+  .project-detail :is(.pipeline-step, .brief-toggle, .button) {
+    transition: scale 160ms var(--detail-ease), transform 140ms var(--detail-ease),
+      border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+  }
+  .project-detail :is(.pipeline-step, .brief-toggle, .button):enabled:active {
+    scale: 0.975;
+    transition-duration: 70ms;
+  }
+}
+@keyframes detail-reveal {
+  from { opacity: 0.55; transform: translateY(4px); }
+}

@@ -1,4 +1,5 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import NumberFlow from "@number-flow/react";
 import TaskDag from "../components/TaskDag";
 import type { AgentRun, Connection, Event, ProjectMetrics, Task } from "../api";
 import { buildTaskGraph, ROLES, TASK_STATUS } from "../components/taskGraph";
@@ -6,6 +7,9 @@ import { projectStatus } from "../status";
 import { runTimeline } from "./runTimeline";
 import { escapeSearch } from "./textSearch";
 import "./ProjectTasks.css";
+
+const progressTiming = { duration: 320, easing: "cubic-bezier(0.22, 1, 0.36, 1)" };
+const digitFade = { duration: 140, easing: "ease-out" };
 
 const eventNames: Record<string, string> = {
   project_created: "创建项目", project_started: "开始运行", project_completed: "交付完成",
@@ -290,10 +294,15 @@ export default memo(function ProjectTasks({
       <section className="panel task-progress">
         <div className="section-head">
           <h2>任务进度</h2>
-          <span className="mono subtle">{doneCount}/{tasks.length} 已完成</span>
+          <div className="task-completion mono">
+            <span className="subtle">{doneCount}/{tasks.length} 已完成</span>
+            {tasks.length > 0 && <strong className="task-percent" aria-hidden="true">
+              <NumberFlow value={percent} locales="zh-CN" transformTiming={progressTiming} opacityTiming={digitFade} />%
+            </strong>}
+          </div>
         </div>
         <div className="progress-track" role="progressbar" aria-label="任务完成度" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
-          <div className="progress-fill" style={{ width: `${percent}%` }} />
+          <div className="progress-fill" style={{ transform: `scaleX(${percent / 100})` }} />
         </div>
         {tasks.length > 1 && <TaskDag graph={graph} selectedId={selectedId} onSelect={setSelectedId} />}
       </section>

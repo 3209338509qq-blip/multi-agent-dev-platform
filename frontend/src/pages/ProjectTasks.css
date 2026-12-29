@@ -1,3 +1,22 @@
+.task-progress .section-head { flex-wrap: wrap; }
+.task-completion {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px 10px;
+  font-size: 13px;
+}
+.task-percent {
+  display: inline-flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  min-width: 4ch;
+  line-height: 1.2;
+  font-size: 17px;
+  color: var(--good);
+}
 .task-retry-link {
   display: block;
   margin-top: 3px;
