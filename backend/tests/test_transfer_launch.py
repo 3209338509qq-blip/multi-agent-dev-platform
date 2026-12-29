@@ -287,9 +287,63 @@ def browser_evidence(passed):
 
 def scenario_evidence(scenario):
     evidence = browser_evidence(scenario.minimum_tests)
+    if scenario.template == "城际联程":
+        evidence["backend_stages"] = ["implementation", "tests"]
+        evidence["model_calls"].append(200)
     if scenario.template:
         evidence.update(template=scenario.template, requirement_sha256=sha256(scenario.requirement.encode()).hexdigest())
     return evidence
+
+
+def backend_events(*stages):
+    events = [("agent_started", None), *(("agent_stage", stage) for stage in stages), ("agent_completed", None)]
+    return [dict(type=kind, task_id="impl", payload=dict(role="backend", stage=stage))
+            for kind, stage in events]
+
+
+def test_successful_backend_attempt_owns_both_stages(live):
+    from live_delivery import completed_backend_stages
+
+    failed = backend_events("implementation", "tests")
+    failed[-1]["type"] = "agent_failed"
+    valid = backend_events("implementation", "tests")
+    assert completed_backend_stages(failed + valid, "impl") == ["implementation", "tests"]
+    for events in (failed, valid[1:], valid[:-1], backend_events("tests", "implementation"),
+                   failed + backend_events("tests"), backend_events("implementation", "tests", "tests"),
+                   [valid[0], dict(valid[1], task_id="other"), *valid[2:]]):
+        with pytest.raises(RuntimeError, match="successful backend attempt"):
+            completed_backend_stages(events, "impl")
+
+
+def test_rail_replay_requires_two_stages_and_an_extra_successful_request(live):
+    from delivery_stack import check_browser_origin
+
+    evidence = scenario_evidence(live.RAIL)
+    check_browser_origin(evidence, live.RAIL)
+    with pytest.raises(SystemExit, match="two-stage"):
+        check_browser_origin(dict(evidence, model_calls=[200] * 5 + [502]), live.RAIL)
+    for stages in (None, ["tests", "implementation"], ["implementation"], True):
+        with pytest.raises(SystemExit, match="two-stage"):
+            check_browser_origin(dict(evidence, backend_stages=stages), live.RAIL)
+
+
+@pytest.mark.parametrize("value", [False, 1, "true", None])
+async def test_rail_requires_split_generation_before_spending(live, tmp_path, monkeypatch, value):
+    def respond(request):
+        if request.url.path == "/api/projects":
+            return httpx.Response(200, json=[])
+        assert request.url.path == "/api/system/config"
+        config = dict(CONFIG)
+        if value is not None:
+            config["backend_split_tests"] = value
+        return httpx.Response(200, json=config)
+
+    mock_stack_http(live, monkeypatch, respond)
+    run = AsyncMock()
+    monkeypatch.setattr(live, "run_project", run)
+    with pytest.raises(RuntimeError, match="two-stage"):
+        await live.develop(tmp_path, (lambda *_: "127.0.0.1:8000", [], {}), None, live.RAIL)
+    run.assert_not_awaited()
 
 
 async def test_rail_launch_receipt_replays_the_same_snapshot_after_export_is_edited(live, monkeypatch, tmp_path):
@@ -314,25 +368,28 @@ async def test_rail_launch_receipt_replays_the_same_snapshot_after_export_is_edi
         endpoint = request.url.path.removeprefix(path)
         if endpoint == "/api/system/config":
             assert request.method == "PUT" and json.loads(request.content) == RELAY
-            return httpx.Response(200, json=CONFIG)
+            return httpx.Response(200, json=dict(CONFIG, backend_split_tests=True))
         assert request.method == "GET"
-        if endpoint == "/deliveries/2/download":
+        if endpoint == "/deliveries/6/download":
             actions.append("download")
             return httpx.Response(200, content=data, headers={
                 "x-delivery-commit": head, "content-digest": f"sha-256=:{b64encode(digest.digest()).decode()}:",
             })
         if endpoint == "/report":
             return httpx.Response(200, text=f"{head} APPROVE **执行环境**：本地隔离虚拟环境\n| 项目启动次数 | 1 |")
-        runs = [dict(row, duration_ms=10) for row in expected["runs"]] if "run" in actions else []
+        runs = [dict(row, task_id="impl" if row["agent_role"] == "backend" else row["agent_role"],
+                     duration_ms=10) for row in expected["runs"]] if "run" in actions else []
         return httpx.Response(200, json={
             "/api/projects": [], "/artifacts": {"files": []}, "/runs": {"items": runs, "total": len(runs)},
             "/events": [{"seq": 1, "type": "project_started", "payload": {}},
-                        {"seq": 2, "type": "project_completed", "payload": payload}],
+                        *[dict(e, seq=i) for i, e in enumerate(backend_events("implementation", "tests"), start=2)],
+                        {"seq": 6, "type": "project_completed", "payload": payload}],
             "/metrics": {"estimated_tokens": 80, "total_tokens": 40},
         }[endpoint])
 
     def browser(args, **kwargs):
         if args[1] == "frontend/scripts/check-compose.mjs":
+            assert args[-2:] == ["rail", str(tmp_path)]
             actions.append("workbench")
             return
         assert args[1] == "frontend/scripts/start-delivery.mjs" and args[-1] == "城际联程"
@@ -343,7 +400,7 @@ async def test_rail_launch_receipt_replays_the_same_snapshot_after_export_is_edi
             spec.update(id=project_id, status="planning", workspace_path="/workspace/projects/" + project_id)
         return SimpleNamespace(stdout=json.dumps(spec))
 
-    mock_stack_http(live, monkeypatch, respond, model_calls=[200] * 5)
+    mock_stack_http(live, monkeypatch, respond, model_calls=expected["model_calls"])
     monkeypatch.setattr(live, "subprocess", SimpleNamespace(run=browser, PIPE=live.subprocess.PIPE))
     stack = (lambda command, *args, **kwargs: "127.0.0.1:8000" if command == "port" else head, [], {})
     await live.develop(tmp_path, stack, None, live.RAIL)
@@ -352,6 +409,7 @@ async def test_rail_launch_receipt_replays_the_same_snapshot_after_export_is_edi
     (tmp_path / "exported" / app).write_bytes(b"later edit")
     receipt, verified = read_delivery(tmp_path, "rail")
     check_browser_origin(receipt, live.RAIL)
+    assert receipt["backend_stages"] == expected["backend_stages"]
     assert receipt["delivery_sha256"] == digest.hexdigest() and verified == data
     assert receipt["requirement_sha256"] == expected["requirement_sha256"]
     assert (receipt["reported_tokens"], receipt["estimated"], receipt["budget_used"]) == (40, 80, 120)
@@ -451,7 +509,7 @@ def test_replay_is_bound_to_the_production_template(live, field, invalid, key, l
     assert scenario.requirement == requirement
     assert scenario.template == template["label"] == label
     assert scenario.minimum_tests == minimum
-    evidence = browser_evidence(minimum)
+    evidence = scenario_evidence(scenario)
     evidence.update(template=template["label"], requirement_sha256=sha256(requirement.encode()).hexdigest())
     check_browser_origin(evidence, scenario)
     if invalid is None:

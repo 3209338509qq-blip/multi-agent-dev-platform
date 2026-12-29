@@ -230,6 +230,7 @@ export default function ProjectDetail({ projectId, find, view, viewRequest, star
   }
 
   const tasks = project.tasks || [];
+  const architect = tasks.slice().reverse().find(t => t.agent_role === "architect");
   const selected = tasks.find(t => t.id === selectedId);
   const isActive = ACTIVE_STATUSES.has(project.status);
   const message = typeof notice === "string" ? notice : isActive ? `已启动第 ${notice.iteration} 轮增量迭代` : "";
@@ -263,6 +264,7 @@ export default function ProjectDetail({ projectId, find, view, viewRequest, star
           <p className="eyebrow">研发工作台 / 项目详情</p>
           <h1 id="project-title" tabIndex={-1}>{project.name}</h1>
           {project.requirement && <Requirement text={project.requirement} find={find}
+            design={architect?.status === "success" ? architect.output_data?.api_design : undefined}
             onReuse={!pendingAction && !dirty ? () => onReuse({ name: project.name, requirement: project.requirement }) : undefined} />}
           {typeof origin?.project_id === "string" && typeof origin.commit === "string" && <p className="repo-link-row">
             <a className="repo-link-pill" href={"#/projects/" + encodeURIComponent(origin.project_id)}>

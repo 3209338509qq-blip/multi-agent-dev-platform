@@ -2,9 +2,10 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { chromium } from "playwright";
 
-const [origin, id, name, scenario] = process.argv.slice(2);
+const [origin, id, name, scenario, root] = process.argv.slice(2);
 const browser = await chromium.launch();
 try {
   const page = await browser.newPage();
@@ -98,6 +99,20 @@ try {
   assert.equal(headers["content-digest"], "sha-256=:" + hash.toString("base64") + ":");
   assert.equal(await receipt.locator(".zip-result code").textContent(), hash.toString("hex"));
   console.log("Delivery receipt and ZIP match WebSocket replay", short, passed, total);
+  if (scenario === "rail") {
+    const compare = page.getByRole("button", { name: "接口对照", exact: true });
+    await compare.click();
+    const panel = page.getByRole("region", { name: "需求与架构接口对照" });
+    const select = panel.getByRole("combobox", { name: "选择对照接口" });
+    const seats = "GET /api/trains/{code}/seats";
+    await select.selectOption(seats);
+    await panel.getByRole("button", { name: "定位需求原文 ↑" }).click();
+    assert.equal(await page.locator("#project-brief mark").textContent(), seats);
+    assert.equal(await select.inputValue(), seats);
+    await page.locator(".project-heading").screenshot({ path: join(root, "workbench-contract.png") });
+    await compare.click();
+    console.log("Architecture comparison and requirement jump passed");
+  }
   if (scenario === "double") {
     await receipt.getByText("测试通过 1 / 1", { exact: true }).waitFor();
     await receipt.getByText("审查通过", { exact: true }).waitFor();
@@ -132,6 +147,9 @@ try {
   await page.getByText(/指向容器自身/).waitFor();
   assert.equal(await page.locator("#cfg-sandbox option[value=docker]").isDisabled(), true);
   assert.equal(await page.locator("#cfg-api-key").inputValue(), "");
+  if (scenario === "rail") {
+    assert.equal(await page.getByRole("combobox", { name: "后端生成方式" }).inputValue(), "split");
+  }
   if (scenario === "double") {
     const mode = page.getByRole("combobox", { name: "后端生成方式" });
     assert.equal(await mode.inputValue(), "single");

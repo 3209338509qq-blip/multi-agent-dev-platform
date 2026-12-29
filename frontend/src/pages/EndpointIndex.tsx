@@ -7,6 +7,12 @@ type Entry = Endpoint & { locations?: Location[] };
 
 const PAGE = 24;
 const methods = new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]);
+const apiPath = /^\/api\/[A-Za-z0-9{}_.:/~-]+$/i;
+export function designRoute(method: unknown, path: unknown) {
+  if (typeof method !== "string" || typeof path !== "string") return;
+  const verb = method.trim().toUpperCase(), route = path.trim().split(/[?#]/, 1)[0];
+  if (methods.has(verb) && route.length <= 255 && apiPath.test(route)) return verb + " " + route;
+}
 const syntax = /(?<![/?=&#])\b([a-z]{3,7})(`|\*\*)?(?:[ \t]*\|[ \t]*|[ \t]+)(`|\*\*)?(\/api\/[A-Za-z0-9{}_.:/~-]+)/gi;
 
 // Accept bare pairs, separate Markdown code spans and adjacent table cells.

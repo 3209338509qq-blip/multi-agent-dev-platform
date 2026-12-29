@@ -46,8 +46,10 @@ def test_slow_provider_never_extends_the_project_deadline(live, seconds, expecte
     assert live.development_timeout(seconds, False) == 1800
 
 
-@pytest.mark.parametrize(("seconds", "agent_seconds"), [(185, 1800), (1200, 2460), (1800, 3660)])
-def test_live_settings_allow_one_full_retry_within_existing_limits(live, seconds, agent_seconds):
+@pytest.mark.parametrize(("seconds", "agent_seconds", "split_seconds"), [
+    (185, 1800, 1800), (600, 1800, 2490), (1200, 2460, 4890), (1800, 3660, 7200),
+])
+def test_live_settings_allow_one_full_retry_within_existing_limits(live, seconds, agent_seconds, split_seconds):
     from app.config import Settings
 
     env = dict(line.split("=", 1) for line in live.live_settings(seconds).splitlines())
@@ -58,7 +60,7 @@ def test_live_settings_allow_one_full_retry_within_existing_limits(live, seconds
     assert settings.project_token_budget == 100000
     assert not settings.backend_split_tests
     split = dict(line.split("=", 1) for line in live.live_settings(seconds, split_tests=True).splitlines())
-    assert split == {**env, "BACKEND_SPLIT_TESTS": "1"}
+    assert split == {**env, "BACKEND_SPLIT_TESTS": "1", "AGENT_TIMEOUT_SECONDS": str(split_seconds)}
     assert Settings(_env_file=None, **{k.lower(): v for k, v in split.items()}).backend_split_tests
     assert live.MAX_CALLS == 12
 

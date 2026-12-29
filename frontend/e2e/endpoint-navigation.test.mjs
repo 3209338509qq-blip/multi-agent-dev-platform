@@ -14,7 +14,7 @@ const brief = [
   "POST\t/api/trips/{ref}/hold#fragment",
 ].join("\n");
 
-async function open(t, detail = false) {
+async function open(t, detail = false, overrides = {}) {
   const vite = await createServer({
     root: fileURLToPath(new URL("../", import.meta.url)), envFile: false,
     server: { host: "127.0.0.1", port: 0, watch: null, hmr: false },
@@ -41,7 +41,8 @@ async function open(t, detail = false) {
         if (pathname === "/api/system/status") return send({ llm: { configured: true } });
         if (pathname === "/api/skills") return send([]);
         if (pathname === "/api/projects/trips") return send({ id: "trips", name: "车次", status: "completed",
-          requirement: brief, config: {}, tasks: [], task_count: 0, completed_tasks: 0, updated_at: "2026-12-28T12:00:00Z" });
+          requirement: brief, config: {}, tasks: [], task_count: 0, completed_tasks: 0, updated_at: "2026-12-28T12:00:00Z",
+          ...overrides });
         if (pathname === "/api/projects/trips/metrics") return send({ total_runs: 0 });
         if (pathname === "/api/projects/trips/artifacts") return send({ files: [] });
         if (pathname === "/api/projects/trips/preview/status") return send({ running: false });
@@ -140,6 +141,7 @@ test("repeated routes locate original Markdown and exact UTF-16 offsets, includi
 
 test("endpoint filtering stays independent of the saved requirement search", async t => {
   const { page, button, positions, filter } = await open(t, true);
+  assert.equal(await button("接口对照").count(), 0);
   await button("查找需求").click();
   const query = page.getByRole("searchbox", { name: "查找需求内容" });
   await query.fill("选座");
@@ -153,6 +155,100 @@ test("endpoint filtering stays independent of the saved requirement search", asy
   assert.equal(await mark.evaluate(m => m.previousSibling.textContent.length), brief.lastIndexOf("POST\t"));
   assert.equal(await page.locator("#project-brief").textContent(), brief);
   assert.equal(await filter.count(), 0);
+});
+
+function architect(id, design, status = "success") {
+  return { id, agent_role: "architect", title: "接口设计", status, priority: 1, retry_count: 0,
+    dependency_ids: [], created_at: "2026-12-28T12:00:00Z", output_data: { api_design: design } };
+}
+
+test("compare the latest architecture to the literal requirement without calling generated endpoints", async t => {
+  const route = "/api/trains/{code}/seats";
+  const requirement = ["GET " + route + "?start=1&debug=hidden 返回空闲座号字符串数组。",
+    "POST /api/trains 新建车次", "GET /api/desk 查询账本", "GET /api/Desk 导出账本", "POST /api/trains 再次出现"].join("\n");
+  const extra = "/api/archive/" + "a".repeat(140);
+  const design = [
+    { method: " get ", path: route + "#ignored", description: "查询区间余座",
+      request: "start, end", response: "200: seats: string[]" },
+    { method: "POST", path: "/api/trains?key=hidden", request: { code: "string" }, response: "201" },
+    { method: "POST", path: "/api/trains", request: "code, rate", response: "201 或 200" },
+    { method: "GET", path: "/api/desk", request: null, response: "<img src='/api/injected'>" },
+    { method: "DELETE", path: extra, response: "x".repeat(1024) },
+    false, null, { method: "GET", path: "https://offsite.invalid/api/external" },
+  ];
+  const { page, button } = await open(t, true, {
+    tasks: [architect("old", []), architect("latest", design)], requirement, task_count: 2, completed_tasks: 2,
+  });
+  await button("接口对照").press("Enter");
+  const panel = page.getByRole("region", { name: "需求与架构接口对照" });
+  const current = panel.getByRole("status");
+  const select = panel.getByRole("combobox", { name: "选择对照接口" });
+  const filter = panel.getByRole("checkbox");
+  assert.equal(await select.locator("option").count(), 5);
+  assert.equal(await select.inputValue(), "GET " + route);
+  assert.match(await panel.innerText(), /返回空闲座号字符串数组/);
+  assert.match(await panel.innerText(), /200: seats: string\[\]/);
+  assert.match(await panel.innerText(), /3 条设计未识别/);
+  assert.doesNotMatch(await panel.textContent(), /hidden|ignored|offsite/);
+  if (process.env.MADP_E2E_EVIDENCE_DIR) {
+    await page.setViewportSize({ width: 1366, height: 950 });
+    await page.locator(".project-heading").screenshot({ path: process.env.MADP_E2E_EVIDENCE_DIR + "/api-comparison.png" });
+  }
+  await button("定位需求原文 ↑").click();
+  assert.equal(await page.locator("#project-brief mark").textContent(), "GET " + route);
+  assert.equal(await page.locator("#project-brief").textContent(), requirement);
+  assert(await panel.isVisible());
+  await filter.check();
+  assert.equal(await select.locator("option").count(), 3);
+  assert.equal(await select.inputValue(), "POST /api/trains");
+  assert.match(await current.innerText(), /设计重复/);
+  assert.deepEqual(await panel.locator("dd").allTextContents(), ['{"code":"string"}', "201", "code, rate", "201 或 200"]);
+  await button("下一个对照接口").press("Enter");
+  assert.equal(await select.inputValue(), "GET /api/Desk");
+  assert.match(await current.innerText(), /仅见于需求/);
+  await button("下一个对照接口").click();
+  assert.equal(await select.inputValue(), "DELETE " + extra);
+  assert.match(await current.innerText(), /仅见于设计/);
+  assert.equal(await button("定位需求原文 ↑").count(), 0);
+  for (const width of [320, 390, 700, 1060, 1440]) {
+    await page.setViewportSize({ width, height: 800 });
+    assert.deepEqual(await panel.evaluate(el => [document.documentElement, el,
+      ...el.querySelectorAll("div, dl, dd, button, code, select")].filter(n => n.scrollWidth > n.clientWidth + 1 ||
+        n.getBoundingClientRect().right > innerWidth + 1)
+      .map(n => [n.tagName, n.className, n.scrollWidth, n.clientWidth, n.getBoundingClientRect().right])), [], "Overflow at " + width);
+  }
+  await button("下一个对照接口").click();
+  assert.equal(await select.inputValue(), "POST /api/trains");
+  await button("上一个对照接口").click();
+  await filter.uncheck();
+  assert.equal(await select.inputValue(), "DELETE " + extra);
+  await select.selectOption("GET /api/desk");
+  assert.deepEqual(await panel.locator("dd").allTextContents(), ["无", "<img src='/api/injected'>"]);
+  assert.equal(await panel.locator("img").count(), 0);
+  // A fresh project read can replace/reorder every object in the response.
+  design[3].response = "updated ledger";
+  design.reverse();
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await panel.getByText("updated ledger", { exact: true }).waitFor();
+  assert.equal(await select.inputValue(), "GET /api/desk");
+  await button("接口定位 · 4").click();
+  assert.equal(await panel.count(), 0);
+  assert.equal(await page.getByRole("group", { name: "需求中的接口" }).locator(".endpoint-jump").count(), 4);
+});
+
+test("a later architectural attempt hides the older comparison until it succeeds", async t => {
+  const tasks = [architect("a", []), architect("b", [], "failed")];
+  const { button, page } = await open(t, true, { tasks, task_count: 2, completed_tasks: 1 });
+  await button("接口定位 · 54").waitFor();
+  assert.equal(await button("接口对照").count(), 0);
+  tasks[1].status = "success";
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await button("接口对照").click();
+  assert.equal(await page.getByRole("combobox", { name: "选择对照接口" }).locator("option").count(), 54);
+  tasks.push(architect("c", [], "running"));
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await button("接口对照").waitFor({ state: "detached" });
+  assert.equal(await page.getByRole("region", { name: "需求与架构接口对照" }).count(), 0);
 });
 
 test("complete path casing wins when two resources differ only by letter case", async t => {

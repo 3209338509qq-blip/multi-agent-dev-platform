@@ -76,6 +76,9 @@ def check_browser_origin(evidence, scenario):
             raise SystemExit("Missing or changed template requirement")
         if delivery["tests"].get("sandbox") != "local":
             raise SystemExit("Expected the complete test suite inside the Compose backend")
+    if scenario is RAIL and (evidence.get("backend_stages") != ["implementation", "tests"]
+                             or sum(200 <= code < 300 for code in calls) < len(roles) + 1):
+        raise SystemExit("Missing two-stage backend generation evidence")
 
 
 def read_delivery(root, scenario):

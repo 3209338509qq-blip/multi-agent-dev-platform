@@ -52,10 +52,11 @@ def development_timeout(seconds, single_run):
 
 def live_settings(seconds, *, split_tests=False):
     # A slow provider can spend the entire read timeout before a retry starts.
-    # Keep the agent alive long enough to collect the retried response and usage.
-    # The overall development deadline and the call and token caps still apply.
+    # Split generation makes two sequential requests in one agent attempt.
+    # Allow each its own transport retry, within the existing project deadline.
     response = seconds + 15
-    agent = max(1800, (1 + MODEL_RETRIES) * response + 30)
+    requests = (2 if split_tests else 1) * (1 + MODEL_RETRIES)
+    agent = min(development_timeout(seconds, True), max(1800, requests * response + 30))
     return (SETTINGS + f"LLM_TIMEOUT_SECONDS={response}\nAGENT_TIMEOUT_SECONDS={agent}\n"
             f"BACKEND_SPLIT_TESTS={int(split_tests)}\n")
 
@@ -308,6 +309,8 @@ async def develop(root, stack, upstream, scenario, repair_seconds=0, starting_sh
                         or any(not settings.get(key) or applied.get(key) != settings[key]
                                for key in ("llm_model", "llm_base_url"))):
                     raise RuntimeError("Expected the selected authenticated model inside Compose")
+                if scenario is RAIL and applied.get("backend_split_tests") is not True:
+                    raise RuntimeError("Expected two-stage backend generation inside Compose")
                 prepare = (lambda project: copy_backend(compose, root, project)) if starting_sha else None
                 project, path, seq, payload = await run_project(
                     client, scenario, repair_seconds=repair_seconds, prepare_workspace=prepare,
@@ -316,8 +319,8 @@ async def develop(root, stack, upstream, scenario, repair_seconds=0, starting_sh
                            "rev-parse", "HEAD", capture=True).strip()
             evidence = await verify(client, root, path, seq, payload, head, sandbox="local", scenario=scenario)
             metrics = (await client.get(path + "/metrics")).raise_for_status().json()
-            if sum(200 <= code < 300 for code in calls) < 5:
-                raise RuntimeError("Expected successful model calls for all five model-driven stages")
+            if sum(200 <= code < 300 for code in calls) < (6 if scenario is RAIL else 5):
+                raise RuntimeError("Expected successful model calls for all model-driven stages")
             if (metrics["estimated_tokens"] != evidence["estimated"]
                     or metrics["total_tokens"] + evidence["estimated"] != evidence["budget_used"]
                     or evidence["budget_used"] <= 0):
@@ -332,7 +335,8 @@ async def develop(root, stack, upstream, scenario, repair_seconds=0, starting_sh
             if starting_sha:
                 evidence["starting_archive_sha256"] = starting_sha
             export_sources(root)
-            subprocess.run(["node", "frontend/scripts/check-compose.mjs", web, project["id"], project["name"]],
+            subprocess.run(["node", "frontend/scripts/check-compose.mjs", web, project["id"], project["name"],
+                            evidence["scenario"], str(root)],
                            cwd=ROOT, check=True, timeout=60)
             evidence["workbench_verified"] = True
             (root / "evidence.json").write_text(json.dumps(evidence, ensure_ascii=False, indent=2), encoding="utf-8")
