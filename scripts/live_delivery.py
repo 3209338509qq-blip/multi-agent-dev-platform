@@ -78,6 +78,7 @@ def template_scenario(name, minimum_tests):
 FULFILLMENT = template_scenario("fulfillment", 12)
 RENTAL = template_scenario("rental", 14)
 TICKET = template_scenario("ticket", 16)
+RAIL = template_scenario("rail", 18)
 
 
 DISCOUNT = Scenario("折扣计算器", GOAL, 4)

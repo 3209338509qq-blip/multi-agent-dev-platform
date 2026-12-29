@@ -1,0 +1,808 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>经纬 · 城际联程</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --paper: #f6f5ef; --card: #fffefa; --ink: #142f30; --quiet: #536965; --line: #d8e0d9;
+      --brand: #006358; --pale: #e3f2ea; --gold: #ffc66c; --soft: #f4f5f0; --rail: #0c4a47;
+      --busy: #925019; --locked: #ffebcc; --bad: #a73521; --alert: #fff1e8; --ring: #158bba;
+      font: 15px/1.55 system-ui, "PingFang SC", sans-serif;
+      color: var(--ink); background: var(--paper); font-variant-numeric: tabular-nums;
+    }
+    @media (prefers-color-scheme:dark) {
+      :root {
+        color-scheme: dark;
+        --paper: #0d1e1e; --card: #142b2b; --ink: #edfaf3; --quiet: #aac4bd; --line: #34504d;
+        --brand: #82e4c1; --pale: #20483f; --soft: #1d3736; --rail: #123c3a;
+        --busy: #ffd193; --locked: #553b23; --bad: #ffac9c; --alert: #452821; --ring: #8adeff;
+      }
+    }
+    * { box-sizing: border-box; min-width: 0 }
+    body, h1, h2, h3, p, ol, ul { margin: 0 }
+    body { overflow-wrap: anywhere }
+    header, main, footer { width: min(1176px, 94%); margin-inline: auto }
+    header, .row, .between, nav, .legend { display: flex; align-items: center; gap: 10px; flex-wrap: wrap }
+    header, .between { justify-content: space-between }
+    header { padding: 18px 0 }
+    header strong { font-size: 22px; letter-spacing: 1px }
+    header .row small { border-left: 1px solid var(--line); padding-left: 12px }
+    nav { gap: 18px }
+    nav a { text-decoration: none; font-weight: 600; color: var(--quiet); font-size: 14px; padding: 9px 0 }
+    nav a:hover { text-decoration: underline; color: var(--brand) }
+    button, input, select, textarea { font: inherit; color: inherit; border-radius: 9px; min-height: 43px }
+    button { cursor: pointer; font-weight: 650; padding: 8px 15px; color: var(--brand); background: var(--pale);
+      border: 1px solid transparent; line-height: 1.4; overflow-wrap: anywhere }
+    button:hover:enabled { border-color: currentColor }
+    button:active:enabled { transform: translateY(1px) }
+    button:disabled { cursor: default; opacity: .58 }
+    :focus-visible { outline: 3px solid var(--ring); outline-offset: 2px }
+    input, select, textarea { width: 100%; border: 1px solid var(--line); padding: 8px 11px; background: var(--card);
+      font-size: 16px; color: var(--ink); font-weight: 480 }
+    input::placeholder, textarea::placeholder { color: var(--quiet); opacity: .86 }
+    input:disabled { background: var(--soft); color: var(--quiet) }
+    textarea { display: block; resize: vertical; min-height: 66px; font: 15px/1.6 ui-monospace, monospace }
+    label { display: grid; gap: 5px; font-size: 13px; font-weight: 600; color: var(--quiet) }
+    button.primary { color: var(--card); background: var(--brand) }
+    .quiet { color: var(--quiet); background: transparent; border-color: var(--line) }
+    .text { color: var(--brand); padding-inline: 5px; background: none; font-size: 14px }
+    small, .hint, footer, .empty { color: var(--quiet); font-size: 13px }
+    h1 { font-size: clamp(23px, 3vw, 33px); line-height: 1.3; font-weight: 660; letter-spacing: .02em }
+    h2 { font-size: 19px; line-height: 1.4 }
+    h3 { font-size: 16px }
+    main { display: grid; gap: 18px }
+    .mast { background: var(--rail); color: white; display: grid; position: relative; isolation: isolate;
+      overflow: hidden; border-radius: 20px; padding: 25px 30px 20px; gap: 12px }
+    .mast p { font-size: 13px; color: #bfdfd5; margin-top: 5px }
+    .scene { position: absolute; right: 0; top: 0; width: min(58%,620px); height: 100%; z-index: -1 }
+    .route { list-style: none; padding: 0; width: min(525px, 55%); display: flex; justify-content: space-between; position: relative }
+    .route:before { content:""; position: absolute; left: 4%; right: 4%; top: 13px; height: 2px; background: #87b7a6; z-index: -1 }
+    .route li { display: grid; gap: 4px; justify-items: center; font-size: 13px; min-width: 34px; color: #d0e1de }
+    .route b { width: 28px; height: 28px; border: 2px solid #85b8a7; border-radius: 50%;
+      display: grid; place-content: center; background: var(--rail); color: white }
+    .route .on { color: var(--gold) }
+    .route .on b { border-color: var(--gold); background: var(--gold); color: #183e3d }
+    .surface { background: var(--card); border: 1px solid var(--line); border-radius: 17px; padding: 21px;
+      box-shadow: 0 3px 6px #17362e04; scroll-margin-top: 85px }
+    .grid { display: grid; gap: 16px; align-content: start }
+    .columns { display: grid; grid-template-columns: 1.5fr 1fr; gap: 18px; align-items: start }
+    .number { color: var(--brand); font: 650 14px ui-monospace, monospace; margin-right: 8px }
+    .form { display: grid; grid-template-columns: 1.5fr 1fr 1fr auto; gap: 10px; align-items: end }
+    #fleet { display: grid; grid-template-columns: auto minmax(305px,.9fr) 1fr; align-items: center; gap: 20px }
+    #fleet form { display: grid; grid-template-columns: 1fr 1fr auto; gap: 9px; align-items: end }
+    #trains { display: flex; gap: 8px; overflow-x: auto; padding: 5px; scrollbar-width: thin }
+    #trains button { white-space: nowrap; flex-shrink: 0; display: grid; gap: 2px; text-align: left; padding: 7px 13px }
+    #trains [aria-pressed=true] { background: var(--pale); border-color: var(--brand); color: var(--brand) }
+    .legend { font-size: 12px; color: var(--quiet) }
+    .legend span:before { content: ""; display: inline-block; height: 10px; width: 10px;
+      margin-right: 5px; border-radius: 3px; background: var(--shade); vertical-align: 0 }
+    #seat-map { display: grid; gap: 6px }
+    .seat-line { display: grid; grid-template-columns: 38px repeat(4, 1fr) 100px; gap: 5px; align-items: center }
+    .seat-line > * { text-align: center; font-size: 13px }
+    .seat-line strong { font-size: 15px }
+    .seat-line span { border-radius: 6px; background: var(--pale); color: var(--brand); padding: 8px 1px; font-size: 12px }
+    .seat-line span[data-state=locked], .locked { background: var(--locked); color: var(--busy) }
+    .seat-line span[data-state=valid], .valid { color: white; background: #147368 }
+    .seat-line span[data-state=used], .used { color: white; background: #506667 }
+    .seat-line span:not(.active) { background: var(--soft); color: var(--quiet) }
+    .seat-line button { background: transparent; border-color: var(--line); padding: 3px; min-height: 40px }
+    .seat-line button:not(:disabled) { border-color: var(--brand) }
+    #available { font-weight: 650; color: var(--brand) }
+    .draft { padding: 14px; border-radius: 12px; background: var(--soft) }
+    #itinerary { list-style: none; padding: 0; display: grid; gap: 10px; margin-bottom: 12px }
+    #itinerary li { display: flex; align-items: center; flex-wrap: wrap; gap: 6px }
+    #itinerary li b { margin-left: auto }
+    #quote { font-weight: 700; font-size: 18px }
+    .info { display: grid; gap: 6px }
+    #notice { background: var(--card); position: sticky; top: 4px; z-index: 2; border-radius: 10px; font-size: 14px }
+    #notice:not(:has(:not(:empty))) { display: none }
+    #error:not(:empty), #message:not(:empty) { padding: 11px 16px; border-radius: 10px }
+    #error:not(:empty) { color: var(--bad); background: var(--alert); border: 1px solid currentColor }
+    #message:not(:empty) { color: var(--brand); background: var(--pale) }
+    #order-search { width: min(240px,100%) }
+    #orders, #actions { display: grid; gap: 13px }
+    article { border-radius: 13px; border: 1px solid var(--line); padding: 15px; display: grid; gap: 12px }
+    .badge { font-weight: 600; font-size: 12px; padding: 4px 9px; border-radius: 20px; display: inline-block }
+    .paid { background: var(--pale); color: var(--brand) }
+    .muted { background: var(--soft); color: var(--quiet) }
+    .ticket { display: grid; align-items: center; grid-template-columns: 1.6fr 1.2fr 1fr 1fr auto;
+      gap: 6px 10px; font-size: 14px; border-top: 1px dashed var(--line); padding-top: 10px }
+    .money { font-size: 13px; color: var(--quiet); gap: 5px 16px }
+    .money b { color: var(--ink) }
+    .actions-form { display: grid; align-items: end; gap: 11px; grid-template-columns: 1fr 1fr }
+    .actions-form .full { grid-column: 1 / -1 }
+    #actions .entry { border-top: 1px solid var(--line); padding-top: 11px; font-size: 14px }
+    #actions .entry b { color: var(--brand) }
+    #actions .entry .minus { color: var(--busy) }
+    #actions .entry span { font-weight: 600 }
+    #no-match { align-self: start }
+    footer { padding-block: 22px 38px }
+    @media (max-width: 960px) {
+      #fleet { grid-template-columns: 1fr 2.4fr; gap: 10px }
+      #trains { grid-column: 1 / -1 }
+      .columns { grid-template-columns: 1fr }
+      .mast { padding: 21px }
+      .scene { width: 52%; right: -4% }
+      .route { width: 54% }
+    }
+    @media (max-width: 660px) {
+      main, .columns { gap: 12px }
+      header { gap: 8px; padding: 12px 0 }
+      nav { order: 2; width: 100%; justify-content: space-around; gap: 8px }
+      header .row small { display: none }
+      header strong { font-size: 18px }
+      .mast { padding: 16px; gap: 10px; border-radius: 14px }
+      .mast p { width: 63% }
+      .scene { width: 49%; height: 72%; top: -4%; right: -5% }
+      .route { width: 100% }
+      .surface { padding: 15px; border-radius: 14px }
+      .form { grid-template-columns: 1fr 1fr }
+      .form label:first-child, .form button, #fleet form label:first-child { grid-column: 1 / -1 }
+      #fleet { grid-template-columns: 1fr }
+      #fleet form { grid-template-columns: 1fr auto; gap: 7px }
+      .actions-form label:has(#order, #action-ref, #train) { grid-column: 1 / -1 }
+      #fleet button { padding-inline: 9px }
+      .seat-line { grid-template-columns: 25px repeat(4,1fr) 72px; gap: 3px }
+      .seat-line button { font-size: 12px; min-height: 44px }
+      .seat-line > small, .seat-line span { font-size: 11px }
+      .ticket { grid-template-columns: 1fr 1fr auto }
+      .ticket > .badge { grid-area: 1 / 3 }
+      .ticket > b { grid-column: span 2 }
+      #order-search { width: 100% }
+      article { padding: 12px }
+    }
+    @media (max-width: 365px) {
+      .surface { padding: 11px }
+      button, input, select { padding-inline: 7px }
+      h1 { font-size: 20px }
+      .scene { width: 44% }
+      .seat-line { grid-template-columns: 22px repeat(4,1fr) 62px }
+      .seat-line button { font-size: 11px }
+    }
+  </style>
+</head>
+<body>
+<header>
+  <div class="row">
+    <svg width="34" height="34" viewBox="0 0 36 36" aria-hidden="true">
+      <rect width="36" height="36" rx="10" fill="#05675d"/>
+      <path d="M7 23h22M10 17h15M15 11h11M12 28l4-5m5 0 4 5" stroke="#ffefca" stroke-width="2.6" stroke-linecap="round"/>
+      <circle cx="10" cy="11" r="2.3" fill="#ffc66c"/>
+    </svg>
+    <strong>经纬</strong><small>城际联程</small>
+  </div>
+  <nav aria-label="窗口导航"><a href="#fleet">车次</a><a href="#booking">选座</a><a href="#sales">订单</a><a href="#handling">办理</a><a href="#journal">流水</a></nav>
+  <button id="refresh" class="quiet">重新读取</button>
+</header>
+<main>
+  <section class="mast" aria-labelledby="title">
+    <div><h1 id="title">城际售票台</h1><p>单向五站 · 每单最多三段 · 同站换乘</p></div>
+    <ol class="route" aria-label="车站顺序">
+      <li><b>1</b>湖西</li><li><b>2</b>云桥</li><li><b>3</b>南浦</li><li><b>4</b>青野</li><li><b>5</b>东港</li>
+    </ol>
+    <svg class="scene" aria-hidden="true" viewBox="0 0 590 190" preserveAspectRatio="xMaxYMid slice">
+      <circle cx="423" cy="58" r="40" fill="#ffca72"/>
+      <path fill="#33786e" d="M0 170 128 69l24 8 57-48 48 42 31-10 64 31L476 36l24 14 62-32 50 8v160H0Z"/>
+      <path fill="#225e59" d="M10 180 203 86l82 35 45-40 51 15 47-29 54 22 108-38v139H10Z"/>
+      <path d="M0 189h590v-45H90Z" fill="#103f40"/>
+      <path d="M89 158h501M163 160v30m95-30v30m95-30v30m95-30v30m95-30v30" stroke="#84ac9d" stroke-width="3"/>
+      <path d="M124 148c52-13 67-46 125-46h341v50H127q-10 0-3-4" fill="#faf3df"/>
+      <path d="m161 137 51-6 19-22q-25 0-70 28m91-26h338v19H244z" fill="#133e40"/>
+      <path d="M169 142h421m-292-29v15m47-15v15m47-15v15m47-15v15m47-15v15m47-15v15m47-15v15" stroke="#e58c50" stroke-width="5"/>
+      <g stroke="#88b9a7" stroke-width="2" stroke-linecap="round"><path d="M75 126h53m-21-9h42m-11-9h25M312 36h27m-7-8h25"/></g>
+    </svg>
+  </section>
+  <div id="notice"><div role="alert" id="error"></div><div role="status" id="message"></div></div>
+  <section id="fleet" class="surface">
+    <h2>车次与基价</h2>
+    <form id="new-train">
+      <label>车次编号<input id="train-code" placeholder="G1" required pattern="[A-Z0-9]{1,16}"></label>
+      <label>每站基价 · 分<input id="rate" type="number" min="1" max="1000000" placeholder="500" required></label>
+      <button id="create-train" data-write>添加</button>
+    </form>
+    <div id="trains" aria-label="已登记车次"></div>
+  </section>
+  <div class="columns">
+    <section class="surface grid" id="booking">
+      <div class="between">
+        <h2><span class="number">01</span>区间选座</h2>
+        <div class="legend"><span style="--shade:#addec8">可选</span><span style="--shade:#e6b374">锁定</span><span style="--shade:#147368">待乘</span><span style="--shade:#506667">已乘</span></div>
+      </div>
+      <form class="form" id="lookup">
+        <label>查询车次<input id="query-train" placeholder="G1" list="train-list" required pattern="[A-Z0-9]{1,16}"></label>
+        <label>出发站<input id="start" type="number" value="1" min="1" max="4" required></label>
+        <label>到达站<input id="end" type="number" value="3" min="2" max="5" required></label>
+        <button id="search" class="primary">查余座</button>
+      </form>
+      <datalist id="train-list"></datalist>
+      <div class="info"><p id="available" role="status"></p><p class="hint" id="seat-guide">A 排按双倍计价，B 排按基价计价。选择右侧票价加入行程。</p></div>
+      <div id="seat-map" aria-label="区间座位图"></div>
+    </section>
+    <section id="booking-draft" class="surface grid">
+      <div class="between"><h2><span class="number">02</span>联程锁座</h2><button id="undo-leg" class="text">撤回上一段</button></div>
+      <form id="reservation" class="grid">
+        <label>订单号<input id="order-ref" pattern="[A-Z0-9]{1,16}" required></label>
+        <div class="draft">
+          <ol id="itinerary"></ol>
+          <p id="quote" aria-live="polite"></p>
+        </div>
+        <label>行程段<textarea id="legs" required placeholder="G1,B1,1,3;G2,A2,3,4" rows="2"></textarea></label>
+        <p class="hint">可直接按「车次,座号,出发站,到达站」输入。多段用英文分号分隔，锁座后在订单里确认收款。</p>
+        <button id="hold" data-write class="primary">确认锁座</button>
+      </form>
+    </section>
+  </div>
+  <div class="columns">
+    <section id="sales" class="surface grid">
+      <div class="between">
+        <h2><span class="number">03</span>联程订单</h2>
+        <input type="search" id="order-search" aria-label="按订单号查找" placeholder="查找订单号">
+      </div>
+      <div class="between"><p class="hint" id="count" role="status"></p><button id="clear-search" class="text" hidden>显示全部</button></div>
+      <div id="orders"></div>
+    </section>
+    <div class="grid">
+      <section class="surface grid" id="handling">
+        <h2><span class="number">04</span>改签与验退</h2>
+        <form id="action" class="actions-form">
+          <label>订单号<input id="order" placeholder="选择或输入订单" required pattern="[A-Z0-9]{1,16}"></label>
+          <label>流水号<input id="action-ref" required pattern="[A-Z0-9]{1,16}"></label>
+          <label>办理类型<select id="kind"><option value="change">改签</option><option value="board">验票</option><option value="refund">退程</option></select></label>
+          <label>第几段<input id="leg" type="number" value="1" min="1" max="3" required></label>
+          <label>目标车次<input id="train" list="train-list" required pattern="[A-Z0-9]{1,16}"></label>
+          <label>目标座号<input id="seat" list="seat-list" placeholder="A1" required pattern="[AB][1-3]"></label>
+          <datalist id="seat-list"></datalist>
+          <label>订单版本<input id="version" type="number" min="0" required></label>
+          <button type="button" id="use-version">使用当前版本</button>
+          <p id="estimate" class="hint full" aria-live="polite"></p>
+          <button id="apply" class="primary full" data-write>确认办理</button>
+        </form>
+      </section>
+      <section class="surface grid" id="journal"><h2>办理流水</h2><div id="actions"></div></section>
+    </div>
+  </div>
+</main>
+<footer>经纬 · 本地演示　所有价格单位为分，收退款仅模拟记账。多窗口同时办理时，请先重新读取。</footer>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const seats = ["A1", "A2", "A3", "B1", "B2", "B3"];
+const names = { paid:"已收款", held:"已锁座", cancelled:"已取消", valid:"待乘车", locked:"已锁定",
+  released:"已释放", used:"已乘车", refunded:"已退款", board:"验票", change:"改签", refund:"退程" };
+const stops = ["", "湖西", "云桥", "南浦", "青野", "东港"];
+const number = id => $(id).valueAsNumber;
+const value = id => $(id).value;
+const ref = prefix => prefix + crypto.randomUUID().replaceAll("-", "").slice(0, 9).toUpperCase();
+const idOK = id => typeof id === "string" && /^[A-Z0-9]{1,16}$/.test(id);
+const integer = (n, min = 0, max = Number.MAX_SAFE_INTEGER) => Number.isSafeInteger(n) && n >= min && n <= max;
+const interval = (a, b) => integer(a,1,4) && integer(b,a+1,5);
+const legText = leg => [leg.train,leg.seat,leg.start,leg.end].join(",");
+const price = (t, rate) => rate * (t.end - t.start) * (t.seat[0] === "A" ? 2 : 1);
+const occupied = t => ["valid","locked","used"].includes(t.state);
+const label = (n, text) => text + " " + n + " 分";
+let desk = { trains:[], orders:[], actions:[] };
+let busy = false, uncertain = true, confirmed = null;
+let querySeq = 0;
+function node(tag, text, cls) {
+  const el = document.createElement(tag);
+  if (text !== undefined) el.textContent = text;
+  if (cls) el.className = cls;
+  return el;
+}
+function button(text, click, cls) {
+  const b = node("button", text, cls);
+  b.type = "button";
+  b.addEventListener("click", click);
+  return b;
+}
+function announce(text = "", error = false) {
+  $("error").textContent = error ? text : "";
+  $("message").textContent = error ? "" : text;
+}
+function lock(value) {
+  busy = value;
+  for (const control of document.querySelectorAll("[data-write]")) control.disabled = busy || uncertain;
+  for (const control of document.querySelectorAll("form input, form select, form textarea, #trains button, [data-handle], #undo-leg, #use-version, #search")) {
+    control.disabled = busy || uncertain;
+  }
+  if (!busy && !uncertain) {
+    estimate();
+    $("undo-leg").disabled = !$("legs").value.trim();
+  }
+  $("refresh").disabled = busy;
+  $("refresh").textContent = busy ? "同步中…" : "重新读取";
+}
+
+// Validate before replacing the last confirmed snapshot or reopening writes.
+function validate(data) {
+  function require(test) { if (!test) throw new Error("账本数据不完整"); }
+  function index(list, key) {
+    require(Array.isArray(list));
+    const map = new Map();
+    for (const row of list) {
+      require(idOK(row[key]) && !map.has(row[key]));
+      map.set(row[key], row);
+    }
+    return map;
+  }
+  const trains = index(data.trains, "code");
+  const orders = index(data.orders, "ref");
+  index(data.actions, "ref");
+  // Rows can only be inserted at the front. A stale read must not restore
+  // an already sold ticket or make a committed receipt disappear.
+  for (const key of ["trains","orders","actions"]) {
+    const offset = data[key].length - desk[key].length;
+    require(offset >= 0);
+    for (const [i,old] of desk[key].entries()) {
+      const row = data[key][offset+i];
+      if (key !== "orders") require(Object.keys(old).every(k => old[k] === row[k]));
+      else require(old.ref === row.ref && old.legs.map(legText).join(";") === row.legs.map(legText).join(";") &&
+        (old.status === "held" || old.status === row.status) && old.version <= row.version);
+    }
+  }
+  const bills = new Map(), allocation = new Set();
+  for (const train of data.trains) require(integer(train.rate, 1, 1000000));
+  function validLeg(t) {
+    return trains.has(t.train) && seats.includes(t.seat) && interval(t.start,t.end);
+  }
+  for (const o of data.orders) {
+    require(["held","paid","cancelled"].includes(o.status) && Array.isArray(o.legs) && Array.isArray(o.tickets));
+    require(integer(o.legs.length,1,3) && o.tickets.length === o.legs.length);
+    require(integer(o.charged) && integer(o.refunded) && integer(o.version) && o.net === o.charged-o.refunded);
+    let base = 0, net = 0;
+    o.legs.forEach((t,i) => {
+      const current = o.tickets[i];
+      require(validLeg(t) && (!i || t.start === o.legs[i-1].end));
+      require(validLeg(current) && t.start === current.start && t.end === current.end);
+      require(current.price === price(current, trains.get(current.train).rate));
+      const state = current.state;
+      require(o.status === "paid" ? ["valid","used","refunded"].includes(state)
+        : state === (o.status === "held" ? "locked" : "released") && legText(t) === legText(current));
+      if (state === "valid" || state === "used") net += current.price;
+      if (occupied(current)) for (let k = t.start; k < t.end; k++) {
+        const key = [current.train,current.seat,k].join("/");
+        require(!allocation.has(key));
+        allocation.add(key);
+      }
+      base += price(t, trains.get(t.train).rate);
+    });
+    require(net === o.net);
+    bills.set(o.ref,{ version:o.status === "held" ? 0 : 1, charged:o.status === "paid" ? base : 0, refunded:0,
+      tickets:o.legs.map(t => ({ ...t, price:price(t,trains.get(t.train).rate),
+        state:({held:"locked",paid:"valid",cancelled:"released"})[o.status] })) });
+  }
+  for (const a of [...data.actions].reverse()) {
+    const o = orders.get(a.order), bill = bills.get(a.order);
+    require(o?.status === "paid" && a.version === bill.version && integer(a.leg,1,o.tickets.length));
+    require(["board","refund","change"].includes(a.kind) && Number.isSafeInteger(a.delta));
+    require(a.kind === "change" ? trains.has(a.train) && seats.includes(a.seat) : a.train === "" && a.seat === "");
+    const t = bill.tickets[a.leg-1];
+    require(t.state === "valid");
+    let delta = 0;
+    if (a.kind === "change") {
+      require(t.train !== a.train || t.seat !== a.seat);
+      t.train = a.train;
+      t.seat = a.seat;
+      const amount = price(t,trains.get(t.train).rate);
+      delta = amount - t.price;
+      t.price = amount;
+    } else if (a.kind === "board") {
+      require(bill.tickets.find(item => item.state === "valid") === t);
+      t.state = "used";
+    } else {
+      for (const part of bill.tickets.slice(a.leg-1)) if (part.state === "valid") {
+        part.state = "refunded";
+        delta -= part.price;
+      }
+    }
+    require(a.delta === delta);
+    bill.version++;
+    bill.charged += Math.max(0,a.delta);
+    bill.refunded += Math.max(0,-a.delta);
+  }
+  for (const [id,bill] of bills) {
+    const sale = orders.get(id);
+    require(["version","charged","refunded"].every(k => bill[k] === sale[k]));
+    bill.tickets.forEach((t,i) => require(Object.keys(t).every(k => sale.tickets[i][k] === t[k])));
+  }
+  return data;
+}
+const train = code => desk.trains.find(t => t.code === code);
+const order = code => desk.orders.find(o => o.ref === code);
+async function request(path, body) {
+  const options = { cache:"no-store", redirect:"error", signal:AbortSignal.timeout(15000) };
+  if (body !== undefined) {
+    options.method = "POST";
+    if (body !== null) {
+      options.headers = { "Content-Type":"application/json" };
+      options.body = JSON.stringify(body);
+    }
+  }
+  const response = await fetch("/api/" + path, options);
+  const result = await response.json();
+  if ([404,409,422].includes(response.status) && result.detail) {
+    const reason = typeof result.detail === "string" ? result.detail : "请检查订单、区间和所填编号的格式";
+    throw Object.assign(new Error(reason), { rejected:true });
+  }
+  if (!response.ok) throw new Error("服务暂不可用");
+  return result;
+}
+function confirmation(path, body, receipt) {
+  const [type, ref, verb] = path.split("/");
+  const matches = row => {
+    if (!row) return false;
+    if (verb) return row.ref === ref && row.status === (verb === "pay" ? "paid" : "cancelled");
+    if (type === "orders") return row.ref === body.ref && Array.isArray(row.legs) &&
+      row.legs.map(legText).join(";") === body.legs.map(legText).join(";");
+    return Object.keys(body).every(k => row[k] === body[k]) &&
+      (type !== "actions" || Number.isSafeInteger(row.delta) && row.delta === receipt.delta);
+  };
+  if (!matches(receipt) || (type === "orders" && !integer(receipt.version))) throw new Error("回执不匹配");
+  return data => data[type].some(row => matches(row) && (type !== "orders" || row.version >= receipt.version));
+}
+async function read() {
+  const next = validate(await request("desk"));
+  if (confirmed && !confirmed(next)) throw new Error("未读到已确认的记录");
+  desk = next;
+  confirmed = null;
+  uncertain = false;
+  render();
+}
+async function refresh() {
+  if (busy) return;
+  querySeq++;
+  lock(true);
+  announce();
+  try {
+    await read();
+    announce("已读取最新账本，请核对待办理的版本。");
+  } catch {
+    uncertain = true;
+    announce("读取失败，已暂停提交。请重新读取后再办理。",true);
+  } finally { lock(false); }
+}
+async function post(path, data, success, after) {
+  if (busy || uncertain) return;
+  querySeq++;
+  announce();
+  lock(true);
+  let sent = false;
+  try {
+    const result = await request(path, data);
+    confirmed = confirmation(path, data, result);
+    sent = true;
+    await read();
+    after?.(result);
+    announce(success);
+  } catch (e) {
+    if (!sent && e.rejected) announce(e.message,true);
+    else {
+      uncertain = true;
+      announce(sent ? "已提交，但账本未能更新。请重新读取后核对，勿重复提交。" :
+        "提交结果尚未确认，已暂停办理。请重新读取后核对，勿重复提交。", true);
+    }
+  } finally { lock(false); }
+}
+
+function drawTrains() {
+  $("train-list").replaceChildren();
+  $("trains").replaceChildren();
+  if (!desk.trains.length) $("trains").append(node("p","先添加车次，例如 G1 基价 500、G2 基价 800。","empty"));
+  for (const t of desk.trains) {
+    $("train-list").append(new Option(t.code,t.code));
+    const b = button("", () => {
+      $("query-train").value = t.code;
+      drawSeats();
+      $("start").focus();
+    },"quiet");
+    b.dataset.code = t.code;
+    b.append(node("b",t.code), node("small",t.rate + " 分 / 站"));
+    $("trains").append(b);
+  }
+}
+function draft() {
+  const raw = value("legs").trim();
+  if (!raw) return [];
+  const items = raw.split(";").map(text => {
+    const parts = text.split(",").map(part => part.trim());
+    const [train,seat,a,b] = parts;
+    if (parts.length !== 4 || !idOK(train) || !seats.includes(seat) || !/^[1-5]$/.test(a) || !/^[1-5]$/.test(b) || a >= b) {
+      throw new Error("请按车次,座号,出发站,到达站填写，每段从小站号到大站号。");
+    }
+    return { train,seat,start:Number(a),end:Number(b) };
+  });
+  if (items.length > 3 || items.some((t,i) => i && items[i-1].end !== t.start)) {
+    throw new Error("最多三段行程，每段从上一段的到达站出发。");
+  }
+  return items;
+}
+function drawDraft() {
+  const list = $("itinerary");
+  list.replaceChildren();
+  $("undo-leg").disabled = !value("legs").trim();
+  try {
+    const items = draft();
+    let total = 0;
+    if (!items.length) list.append(node("li","从座位图选座，或在下方输入行程。","empty"));
+    for (const [i,t] of items.entries()) {
+      const car = train(t.train);
+      if (!car) throw new Error("车次 " + t.train + " 尚未登记");
+      const amount = price(t,car.rate);
+      total += amount;
+      const row = node("li");
+      row.append(node("small", "0" + (i+1)),node("span", t.train + " · " + t.seat),
+        node("span",stops[t.start] + " → " + stops[t.end]),node("b", amount + " 分"));
+      list.append(row);
+    }
+    $("quote").textContent = label(total,"预计收款");
+  } catch (e) { $("quote").textContent = e.message; }
+}
+function pick(t) {
+  if (busy || uncertain) return;
+  try {
+    const items = draft();
+    if (items.length >= 3) throw new Error("当前已选三段，请先撤回或锁座。");
+    const end = items.at(-1)?.end;
+    if (end && end !== t.start) throw new Error(end === 5 ? "已到终点，请先锁座。" : "下一段请从第 " + end + " 站出发。");
+    $("legs").value = [...items, t].map(legText).join(";");
+    drawDraft();
+    const complete = t.end === 5 || items.length === 2;
+    if (!complete) {
+      $("start").value = t.end;
+      $("end").value = t.end + 1;
+      drawSeats();
+    }
+    announce("已选 " + t.train + " " + t.seat + (complete ? "，请核对行程并锁座。" : "，可继续选座或锁座。"));
+    $(complete ? "order-ref" : "query-train").focus({preventScroll:true});
+  } catch (e) { announce(e.message,true); }
+}
+function drawSeats(result) {
+  querySeq++;
+  const code = value("query-train"), car = train(code);
+  const start = number("start"), end = number("end");
+  const valid = interval(start,end);
+  const map = $("seat-map"), info = $("available");
+  map.replaceChildren();
+  for (const b of $("trains").querySelectorAll("button")) b.setAttribute("aria-pressed", String(code === b.dataset.code));
+  document.querySelectorAll(".route li").forEach((li,i) => li.classList.toggle("on", valid && start <= i+1 && i+1 <= end));
+  if (!car || !valid) {
+    info.textContent = !car ? "请选择已登记的车次" : "到达站需晚于出发站";
+    return;
+  }
+  const taken = new Map();
+  for (const sale of desk.orders) for (const t of sale.tickets) {
+    if (t.train !== code || !occupied(t)) continue;
+    for (let station=t.start; station<t.end; station++) taken.set(t.seat+station, t.state);
+  }
+  const head = node("div",undefined,"seat-line");
+  for (const title of ["座号","1→2","2→3","3→4","4→5","加入行程"]) head.append(node("small",title));
+  map.append(head);
+  const available = [];
+  for (const seat of seats) {
+    const row = node("div",undefined,"seat-line");
+    row.append(node("strong",seat));
+    let free = true;
+    for (let k=1; k<5; k++) {
+      const state = taken.get(seat+k), active = k >= start && k < end;
+      if (active && state) free = false;
+      const cell = node("span",state ? {locked:"锁定",valid:"待乘",used:"已乘"}[state] : "空", active ? "active" : "");
+      cell.dataset.state = state || "free";
+      row.append(cell);
+    }
+    const t = { train:code,seat,start,end };
+    const canPick = result ? result.includes(seat) : free;
+    const b = button(canPick ? "+ " + price(t,car.rate) : "已占用", () => pick(t));
+    if (canPick) available.push(seat);
+    b.dataset.pick = seat;
+    b.disabled = !canPick;
+    b.setAttribute("aria-label",seat + " " + (canPick ? "加入行程 " + price(t,car.rate) + " 分" : "区间已占用"));
+    row.append(b);
+    map.append(row);
+  }
+  info.textContent = (result ? "查询余座　" : "账本余座　") + (available.join(" · ") || "无余座");
+}
+
+function handle(o) {
+  if (busy || uncertain) return;
+  $("order").value = o.ref;
+  $("version").value = o.version;
+  $("leg").value = o.tickets.findIndex(t => t.state === "valid") + 1 || 1;
+  $("action-ref").value = ref("A");
+  $("train").value = $("seat").value = "";
+  estimate();
+  $("handling").scrollIntoView({block:"center"});
+  $("kind").focus({preventScroll:true});
+}
+function renderOrders() {
+  const filter = value("order-search").trim().toUpperCase();
+  const list = desk.orders.filter(o => o.ref.includes(filter));
+  $("count").textContent = "显示 " + list.length + " / " + desk.orders.length + " 单";
+  $("clear-search").hidden = !filter;
+  const orders = $("orders");
+  orders.replaceChildren();
+  if (!list.length) orders.append(node("p", filter ? "没有匹配的订单，试试缩短订单号。" : "锁座后可在这里收款或取消。","empty"));
+  for (const o of list) {
+    const article = node("article"), title = node("div",undefined,"row");
+    article.dataset.order = o.ref;
+    title.append(node("h3",o.ref),node("span",names[o.status],"badge " + (o.status === "held" ? "locked" :
+      o.status === "paid" ? "paid" : "muted")), node("small","版本 " + o.version));
+    article.append(title);
+    for (const [i,t] of o.tickets.entries()) {
+      const line = node("div", undefined, "ticket");
+      line.append(node("b", t.train), node("span",t.start + " → " + t.end + " 站"),
+        node("span", t.seat),node("span", t.price + " 分"),
+        node("span",names[t.state],"badge "+(occupied(t) ? t.state : "muted")));
+      line.setAttribute("aria-label","第 " + (i+1) + " 段");
+      article.append(line);
+    }
+    const money = node("div",undefined,"row money");
+    money.append(node("span",label(o.charged,"收款")),node("span",label(o.refunded,"退款")),node("b",label(o.net,"净收")));
+    article.append(money);
+    if (o.status === "held") {
+      const total = o.tickets.reduce((sum,t) => sum + t.price,0);
+      const buttons = node("div",undefined,"row");
+      for (const [verb,title] of [["pay","收款 " + total + " 分"],["cancel","取消锁座"]]) {
+        const b = button(title, () => post("orders/" + o.ref + "/" + verb,null,
+          o.ref + (verb === "pay" ? " 已收款，核对票款后可办理改签、验票或退程。" : " 已取消并释放座位。")),
+          verb === "pay" ? "primary" : "quiet");
+        b.dataset[verb] = o.ref;
+        b.dataset.write = "";
+        b.disabled = uncertain || busy;
+        buttons.append(b);
+      }
+      article.append(buttons);
+    } else if (o.tickets.some(t => t.state === "valid")) {
+      const b = button("办理改签 / 验票 / 退程",() => handle(o));
+      b.dataset.handle = o.ref;
+      b.disabled = busy || uncertain;
+      article.append(b);
+    }
+    orders.append(article);
+  }
+}
+function estimate() {
+  const sale = order(value("order")), op = value("kind"), index = number("leg")-1;
+  const change = op === "change", tip = $("estimate");
+  $("train").disabled = $("seat").disabled = !change;
+  $("use-version").disabled = !sale;
+  const ticket = sale?.tickets[index];
+  if (!sale) {
+    tip.textContent = "点击已收款订单的办理按钮，可带入单号、版本与首个待乘段。";
+  } else if (sale.version !== number("version")) {
+    tip.textContent = "当前版本 " + sale.version + "，请核对订单后选择使用当前版本。";
+  } else if (ticket?.state !== "valid") {
+    tip.textContent = "此段不可办理，请选择待乘车的行程。";
+  } else if (op === "refund") {
+    const sum = sale.tickets.slice(index).reduce((n,t) => n + (t.state === "valid" ? t.price : 0),0);
+    tip.textContent = "从第 " + (index+1) + " 段起退掉所有待乘段，预计退还 " + sum + " 分。";
+  } else if (change) {
+    const target = train(value("train"));
+    if (!target || !seats.includes(value("seat"))) {
+      tip.textContent = "原车次 " + ticket.train + " " + ticket.seat + "，选择目标车次和座号查看差价。";
+    } else {
+      const delta = price({ ...ticket, seat:value("seat") }, target.rate) - ticket.price;
+      tip.textContent = delta === 0 ? "本次改签无差价。" : label(Math.abs(delta),delta > 0 ? "预计补收" : "预计退还");
+    }
+  } else tip.textContent = "请按顺序验票，验票后该段不能改签或退款。";
+}
+function render() {
+  if (!value("query-train") && desk.trains.length) $("query-train").value = desk.trains[0].code;
+  drawTrains();
+  drawSeats();
+  drawDraft();
+  renderOrders();
+  estimate();
+  const actions = $("actions");
+  actions.replaceChildren();
+  if (!desk.actions.length) actions.append(node("p","尚无改签、验票或退程记录。","empty"));
+  for (const a of desk.actions) {
+    const row = node("div",undefined,"entry"), head = node("div",undefined,"between");
+    head.append(node("span",names[a.kind] + " · 第 " + a.leg + " 段"),
+      node("b",(a.delta > 0 ? "+" : "") + a.delta + " 分",a.delta < 0 ? "minus" : ""));
+    row.append(head,node("p",a.order + (a.train ? " → " + a.train + " " + a.seat : "")),
+      node("small","流水 " + a.ref + " · 版本 " + a.version));
+    actions.append(row);
+  }
+}
+
+function form(id, submit) {
+  $(id).addEventListener("submit", e => {
+    e.preventDefault();
+    if (busy || uncertain) return;
+    submit();
+  });
+}
+form("new-train", () => {
+  const code = value("train-code"), rate = number("rate");
+  post("trains",{ code,rate }, "车次 " + code + " 已登记，可选座。", () => {
+    if (code === value("train-code") && rate === number("rate")) $("new-train").reset();
+    $("query-train").value = code;
+    drawSeats();
+  });
+});
+form("lookup", async () => {
+  const code = value("query-train"), start = number("start"), end = number("end");
+  if (!interval(start,end)) return announce("出发站需早于到达站。",true);
+  const serial = ++querySeq;
+  announce();
+  try {
+    const result = await request("trains/" + code + "/seats?start=" + start + "&end=" + end);
+    if (serial !== querySeq) return;
+    if (!Array.isArray(result) || result.some(s => !seats.includes(s))) throw new Error();
+    // Another clerk may have sold a seat since the last desk read. Reconcile
+    // through a full snapshot without changing the operator's pinned version.
+    const current = [...$("seat-map").querySelectorAll("button:enabled")].map(b => b.dataset.pick);
+    if (!train(code) || current.join() !== result.join()) {
+      await refresh();
+      if (!uncertain) announce("余座已变化，已按最新账本重新显示。");
+    } else drawSeats(result);
+  } catch (e) {
+    if (serial === querySeq) announce(e.rejected ? e.message : "查询失败，请重新读取。",true);
+  }
+});
+form("reservation", () => {
+  let legs;
+  try { legs = draft(); } catch (e) { return announce(e.message,true); }
+  if (!legs.length) return announce("请先加入行程。",true);
+  const code = value("order-ref"), raw = value("legs");
+  post("orders", {ref:code,legs}, "已核对订单 " + code + "，请在联程订单中查看。", () => {
+    if (raw === value("legs") && code === value("order-ref")) {
+      $("legs").value = "";
+      $("order-ref").value = ref("O");
+      drawDraft();
+    }
+    $("order-search").value = "";
+    renderOrders();
+  });
+});
+form("action", () => {
+  const kind = value("kind"), change = kind === "change";
+  const body = { ref:value("action-ref"), order:value("order"), version:number("version"), leg:number("leg"), kind,
+    train:change ? value("train") : "", seat:change ? value("seat") : "" };
+  post("actions",body,names[kind] + "已办理，流水 " + body.ref + "。", () => {
+    if (body.ref === value("action-ref") && body.order === value("order") && body.version === number("version")) {
+      $("action-ref").value = ref("A");
+      $("version").value = body.version + 1;
+      estimate();
+    }
+  });
+});
+$("undo-leg").onclick = () => {
+  const raw = value("legs").split(";"), removed = raw.pop().split(",");
+  $("legs").value = raw.join(";");
+  if (removed.length === 4 && train(removed[0]) && interval(+removed[2],+removed[3])) {
+    $("query-train").value = removed[0];
+    $("start").value = removed[2];
+    $("end").value = removed[3];
+    drawSeats();
+  }
+  drawDraft();
+};
+$("order-search").oninput = renderOrders;
+$("clear-search").onclick = () => {
+  $("order-search").value = "";
+  renderOrders();
+  $("order-search").focus();
+};
+$("use-version").onclick = () => {
+  const sale = order(value("order"));
+  if (sale) $("version").value = sale.version;
+  estimate();
+};
+$("refresh").onclick = refresh;
+$("legs").oninput = drawDraft;
+$("action").oninput = estimate;
+$("kind").onchange = estimate;
+$("lookup").oninput = () => drawSeats();
+for (const seat of seats) $("seat-list").append(new Option(seat,seat));
+$("action-ref").value = ref("A");
+$("order-ref").value = ref("O");
+refresh();
+</script>
+</body>
+</html>

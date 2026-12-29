@@ -18,10 +18,10 @@ from zipfile import ZipFile
 import httpx
 
 from live_compose import MAX_CALLS, ROOT, export_entries
-from live_delivery import TICKET, check_single_delivery
+from live_delivery import RAIL, TICKET, check_single_delivery
 
 HEALTH = {"inventory": "/api/items", "booking": "/api/sessions",
-          "transfer": "/api/stock", "fulfillment": "/api/stock", "rental": "/api/desk", "ticket": "/api/desk"}
+          "transfer": "/api/stock", "fulfillment": "/api/stock", "rental": "/api/desk", "ticket": "/api/desk", "rail": "/api/desk"}
 
 
 def together(count, request):
@@ -46,7 +46,7 @@ def check_browser_origin(evidence, scenario):
             or evidence.get("workbench_verified") is not True):
         raise SystemExit("Expected one Chromium launch from an empty Compose workspace")
     # Earlier scenarios predate checksum-verified, byte-identical downloads.
-    if (scenario == TICKET or "repeat_download_verified" in evidence) and evidence.get("repeat_download_verified") is not True:
+    if (scenario in (TICKET, RAIL) or "repeat_download_verified" in evidence) and evidence.get("repeat_download_verified") is not True:
         raise SystemExit("Missing repeat download verification")
     used, estimated, reported = (evidence.get(name) for name in ("budget_used", "estimated", "reported_tokens"))
     if (not all(type(n) is int and n >= 0 for n in (used, estimated, reported))
@@ -79,12 +79,17 @@ def check_browser_origin(evidence, scenario):
 
 
 def read_delivery(root, scenario):
-    from app.services.artifacts import MAX_TOTAL_BYTES
+    from app.services.artifacts import MAX_FILE_BYTES, MAX_TOTAL_BYTES
 
     receipt = root / "evidence.json"
-    if receipt.is_symlink() or not receipt.is_file():
-        raise SystemExit("Expected a regular evidence.json")
-    evidence = json.loads(receipt.read_text(encoding="utf-8"))
+    if receipt.is_symlink() or not receipt.is_file() or receipt.stat().st_size > MAX_FILE_BYTES:
+        raise SystemExit("Expected a regular, bounded evidence.json")
+    try:
+        evidence = json.loads(receipt.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        raise SystemExit("Cannot read a valid UTF-8 JSON object from evidence.json") from None
+    if not isinstance(evidence, dict):
+        raise SystemExit("Expected a JSON object in evidence.json")
     if evidence.get("scenario") != scenario:
         raise SystemExit(f"Expected a {scenario} delivery directory")
     source = root / "delivery.zip"

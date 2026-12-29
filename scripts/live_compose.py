@@ -18,10 +18,10 @@ from zipfile import ZipFile
 import httpx
 
 from check_compose import ROOT, UP, isolated_stack, wait_ready
-from live_delivery import BOOKING, DISCOUNT, FULFILLMENT, INVENTORY, RENTAL, TICKET, TRANSFER, run_project, verify
+from live_delivery import BOOKING, DISCOUNT, FULFILLMENT, INVENTORY, RAIL, RENTAL, TICKET, TRANSFER, run_project, verify
 
 SCENARIOS = {"discount": DISCOUNT, "inventory": INVENTORY, "booking": BOOKING, "transfer": TRANSFER,
-             "fulfillment": FULFILLMENT, "rental": RENTAL, "ticket": TICKET}
+             "fulfillment": FULFILLMENT, "rental": RENTAL, "ticket": TICKET, "rail": RAIL}
 
 sys.path.insert(0, str(ROOT / "backend"))
 MAX_CALLS = 12
@@ -37,20 +37,27 @@ PROJECT_TOKEN_BUDGET=100000
 def model_timeout():
     try:
         seconds = int(os.getenv("MADP_SMOKE_TIMEOUT_SECONDS", "185"))
-        if 30 <= seconds <= 1200:
+        if 30 <= seconds <= 1800:
             return seconds
     except ValueError:
         pass
-    raise SystemExit("MADP_SMOKE_TIMEOUT_SECONDS must be an integer between 30 and 1200")
+    raise SystemExit("MADP_SMOKE_TIMEOUT_SECONDS must be an integer between 30 and 1800")
 
 
-def live_settings(seconds):
+def development_timeout(seconds, single_run):
+    # Give slower local providers a larger per-call allowance without raising
+    # the two-hour deadline or changing the project budget and call limit.
+    return min(7200, max(1800, 6 * seconds)) if single_run else 1800
+
+
+def live_settings(seconds, *, split_tests=False):
     # A slow provider can spend the entire read timeout before a retry starts.
     # Keep the agent alive long enough to collect the retried response and usage.
     # The overall development deadline and the call and token caps still apply.
     response = seconds + 15
     agent = max(1800, (1 + MODEL_RETRIES) * response + 30)
-    return SETTINGS + f"LLM_TIMEOUT_SECONDS={response}\nAGENT_TIMEOUT_SECONDS={agent}\n"
+    return (SETTINGS + f"LLM_TIMEOUT_SECONDS={response}\nAGENT_TIMEOUT_SECONDS={agent}\n"
+            f"BACKEND_SPLIT_TESTS={int(split_tests)}\n")
 
 
 def credentials():
@@ -375,7 +382,7 @@ async def main():
         parser.error(f"{args.scenario} requires a single run without manual repair")
     upstream = credentials()
     seconds = model_timeout()
-    settings = live_settings(seconds)
+    settings = live_settings(seconds, split_tests=scenario is RAIL)
     # The relay alone needs the key. Do not inherit it into Docker or Chromium CLIs.
     for name, value in list(os.environ.items()):
         if name == "MADP_SMOKE_API_KEY" or value.strip() == upstream[2]:
@@ -392,7 +399,7 @@ async def main():
     with isolated_stack(settings) as stack:
         compose, _, _ = stack
         compose(*UP, "--build")
-        timeout = max(1800, 6 * seconds) if scenario.single_run else 1800
+        timeout = development_timeout(seconds, scenario.single_run)
         await asyncio.wait_for(develop(root, stack, upstream, scenario, args.repair_seconds, starting_sha), timeout)
     if scenario != DISCOUNT:
         # The verifier owns its Compose stack. Bound each operation there so

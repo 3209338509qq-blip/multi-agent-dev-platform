@@ -1,0 +1,368 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>经纬 · 城际联程回放</title>
+<style>
+* { box-sizing:border-box; min-width:0 }
+:root {
+  color-scheme:light dark;
+  --paper:light-dark(#f4f3ed,#0f1b20); --panel:light-dark(#fffefa,#17282e);
+  --ink:light-dark(#173639,#f1f7f3); --dim:light-dark(#546968,#b1c8c6);
+  --line:light-dark(#d7dfda,#395055); --wash:light-dark(#eef5f0,#21383b);
+  --teal:light-dark(#006858,#88e4cb); --rust:light-dark(#9d471d,#ffc58e);
+  --mono:ui-monospace,"SF Mono",Consolas,monospace;
+}
+body,h1,h2,p,ul,ol,dl,dd { margin:0; padding:0 }
+body { background:var(--paper); color:var(--ink); font:15px/1.5 system-ui,sans-serif; overflow-wrap:anywhere }
+main { max-width:1160px; margin:auto; padding:clamp(12px,3vw,40px) }
+.row,.group { display:flex; gap:10px; flex-wrap:wrap; align-items:center }
+.row { justify-content:space-between }
+header { margin:6px 0 20px }
+header svg { color:var(--teal); width:40px }
+h1 { font:700 clamp(22px,3vw,32px)/1.25 Georgia,"Songti SC",serif; letter-spacing:.02em }
+h2 { font-size:17px }
+small,footer,dt { font-size:13px; color:var(--dim) }
+code,dd,.mono { font-family:var(--mono); font-weight:600 }
+.panel,.board { padding:clamp(14px,2vw,24px); border:1px solid var(--line); border-radius:18px; background:var(--panel) }
+button,select,input { font:inherit; cursor:pointer; margin:0; color:inherit; min-height:44px; max-width:100% }
+button,select { border:1px solid var(--line); padding:6px 12px; background:var(--panel); border-radius:10px }
+button:enabled:hover,select:enabled:hover { border-color:var(--teal) }
+button:disabled,select:disabled { opacity:.52; cursor:default }
+:focus-visible { outline:3px solid var(--teal); outline-offset:3px }
+select {
+  appearance:none; text-overflow:ellipsis; padding-right:32px;
+  background-image:linear-gradient(45deg,transparent 50%,currentColor 50%),linear-gradient(135deg,currentColor 50%,transparent 50%);
+  background-position:right 16px center,right 11px center; background-size:5px 5px; background-repeat:no-repeat;
+}
+.track { display:grid; grid-template-columns:auto 1fr auto; gap:0 16px; align-items:center; margin-bottom:16px }
+#steps,#position { width:100% }
+#position { accent-color:var(--teal); grid-column:1 / -1 }
+#summary { grid-column:1 / -1; font-weight:600; color:var(--teal) }
+#summary[data-conflict=true],#conflict,.negative { color:var(--rust) }
+#next { color:white; background:#006858; border-color:transparent }
+.columns { display:grid; grid-template-columns:1.16fr 1fr; gap:16px; align-items:start }
+.board {
+  --panel:#113b41; --ink:#f6faf3; --dim:#b5d4d1; --line:#3b6064; --teal:#ffca7b;
+  color-scheme:dark; color:var(--ink); background:linear-gradient(155deg,#144950,#0c2e33); border-color:transparent;
+}
+label { display:flex; align-items:center; gap:8px; font-weight:600; max-width:100% }
+label select { font-family:var(--mono); max-width:220px }
+.stations { display:flex; justify-content:space-between; position:relative; margin:18px -11px 12px 23px }
+.stations::before { content:""; position:absolute; height:3px; top:13px; left:14px; right:14px; background:#88e4cb }
+.stations span {
+  position:relative; width:28px; height:28px; border-radius:50%; color:#113b41;
+  background:#88e4cb; font:700 15px/28px var(--mono); text-align:center;
+}
+.stations span.in-route { background:var(--teal) }
+#seats { display:grid; grid-template-columns:32px repeat(4,1fr); gap:5px; align-items:center }
+#seats code { font-size:14px; letter-spacing:.05em }
+#seats code:nth-child(16) { padding-top:10px }
+#seats :nth-child(n+17):nth-child(-n+20) { margin-top:10px }
+.cell { font-size:13px; font-weight:600; border-radius:7px; padding:0; border:1px solid transparent }
+.cell[data-state=free],.cell:disabled { color:#cef1ee; background:#204b51; border-color:#52767a }
+[data-state=locked] { color:#63320b; background:#ffd18d }
+[data-state=valid] { color:#003d30; background:#89e2c3 }
+[data-state=used] { color:#203467; background:#b7caff }
+.cell[aria-pressed=true] { outline:2px solid white; outline-offset:1px }
+.cell:focus-visible { outline:3px solid var(--teal); outline-offset:1px }
+.legend { margin:16px 0; color:var(--dim); font-size:13px; justify-content:space-between; gap:6px }
+.legend i { display:inline-block; width:10px; height:10px; border-radius:3px; margin-right:5px }
+.legend i:not([data-state]) { border:1px solid #92acac }
+#detail { border-top:1px solid var(--line); padding:13px 0 5px }
+#query { margin-top:10px; color:var(--teal) }
+.totals { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; border-block:1px dashed var(--line); margin:16px 0; padding:16px 0 }
+dd { font-size:clamp(17px,2.2vw,28px); letter-spacing:-.04em; line-height:1.25; margin-top:6px }
+.totals[data-long=true] { grid-template-columns:1fr }
+.totals[data-long=true] div { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap }
+.totals[data-long=true] dd { margin:0; font-size:19px }
+.totals div:last-child,.positive { color:var(--teal) }
+#legs,#journal { list-style:none }
+#legs li { margin-top:10px }
+.leg { display:block; background:var(--wash); border-color:transparent; width:100%; text-align:left; padding:12px }
+.leg[aria-pressed=true] { border-color:var(--teal) }
+.leg .row + .row { margin-top:5px }
+#ledger { padding-top:18px; margin-top:16px; border-top:1px dashed var(--line) }
+#journal { max-height:310px; overflow:auto; margin-top:6px }
+#journal li { padding:9px 0 }
+#journal li + li { border-top:1px solid var(--line) }
+footer { margin:18px 0 }
+@media(max-width:890px) {
+  .columns { grid-template-columns:1fr }
+  .track { grid-template-columns:1fr auto; row-gap:6px }
+  #steps { grid-row:2; grid-column:1 / -1 }
+}
+@media(max-width:540px) {
+  header { margin:3px 0 12px }
+  header svg { width:32px }
+  .track { grid-template-columns:1fr }
+  .tools { display:grid; grid-template-columns:1fr 1fr 1.4fr; gap:6px }
+  .tools button { font-size:14px; padding-inline:2px }
+  .legend { font-size:12px }
+  .cell { font-size:12px }
+}
+</style>
+</head>
+<body>
+<main>
+  <header class="row">
+    <div class="group">
+      <svg viewBox="0 0 40 40" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
+        <rect x="7" y="3" width="26" height="27" rx="7"/><path d="M7 18h26M20 4v14M14 30l-6 7m18-7 6 7M12 34h16M13 24h2m10 0h2"/>
+      </svg>
+      <h1>经纬 · 城际联程回放</h1>
+    </div>
+    <small>离线验收　<code id="engine"></code></small>
+  </header>
+  <section class="panel track" aria-label="回放控制">
+    <div class="row"><strong id="counter"></strong><small id="screen"></small></div>
+    <select id="steps" aria-label="选择操作"></select>
+    <div class="group tools">
+      <button id="prev">上一步</button><button id="next">下一步</button><button id="conflict">下次拦截</button>
+    </div>
+    <input id="position" type="range" min="1" step="1" aria-label="回放进度">
+    <p id="summary" role="status"></p>
+  </section>
+  <div class="columns">
+    <section class="board" aria-label="列车区间占用">
+      <div class="row">
+        <label>车次<select id="train"></select></label>
+        <small id="rate"></small>
+      </div>
+      <p id="query"></p>
+      <div class="stations mono" aria-label="单向行驶，1 号站至 5 号站"><span>1</span><span>2</span><span>3</span><span>4</span><span>5</span></div>
+      <div id="seats" role="group" aria-label="座位与区间，使用方向键查看相邻格"></div>
+      <div class="group legend">
+        <span><i></i>可用</span><span><i data-state="locked"></i>已锁定</span>
+        <span><i data-state="valid"></i>待乘车</span><span><i data-state="used"></i>已乘车</span>
+      </div>
+      <p id="detail" role="status"></p>
+      <small>点选区间或按方向键查看该段占用与票价。</small>
+    </section>
+    <section class="panel" aria-label="联程订单">
+      <div class="row">
+        <label>订单<select id="order"></select></label>
+        <small id="status"></small>
+      </div>
+      <dl class="totals" id="total">
+        <div><dt>收款（分）</dt><dd></dd></div><div><dt>退款（分）</dt><dd></dd></div><div><dt>净收（分）</dt><dd></dd></div>
+      </dl>
+      <div class="row"><h2>乘车行程</h2><small id="change"></small></div>
+      <ol id="legs"></ol>
+      <div id="ledger" class="row"><h2>本单流水</h2><small id="count"></small></div>
+      <ul id="journal" tabindex="0" aria-label="订单流水，最新记录在前"></ul>
+    </section>
+  </div>
+  <footer>金额按所选订单累计。点击行程可定位到对应车次，已退款和已释放的区间可再次售出。所有记录来自浏览器验收快照，回放不会提交交易。</footer>
+</main>
+<script type="application/json" id="evidence">__REPLAY__</script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const {engine, steps} = JSON.parse($("evidence").textContent);
+const money = n => n.toLocaleString("zh-CN");
+const signed = n => (n > 0 ? "+" : "") + money(n);
+const status = {held:"已锁座", paid:"已收款", cancelled:"已取消"};
+const states = {free:"可用", locked:"已锁定", valid:"待乘车", used:"已乘车", refunded:"已退款", released:"已释放"};
+const kinds = {change:"改签", board:"验票", refund:"退程"};
+const seats = ["A1","A2","A3","B1","B2","B3"];
+const position = ticket => seats.indexOf(ticket.seat) * 4 + ticket.start - 1;
+let index = 0, selected = 0;
+function el(tag, text, name) {
+  const node = document.createElement(tag);
+  node.textContent = text;
+  if (name) node.className = name;
+  return node;
+}
+function choices(menu, values, empty, focus) {
+  menu.replaceChildren(...(values.length ? values.map(v => new Option(v, v)) : [new Option(empty, "")]));
+  menu.disabled = !values.length;
+  if (values.includes(focus)) menu.value = focus;
+}
+function highlight() {
+  const cell = cells[selected];
+  for (const [i, button] of cells.entries()) {
+    button.tabIndex = i === selected ? 0 : -1;
+    button.setAttribute("aria-pressed", i === selected);
+  }
+  $("detail").textContent = cell.getAttribute("aria-label");
+  const order = steps[index].orders.find(row => row.ref === $("order").value);
+  for (const [i, leg] of [...$("legs").querySelectorAll("button")].entries()) {
+    const ticket = order.tickets[i];
+    const start = position(ticket);
+    leg.setAttribute("aria-pressed", ticket.train === $("train").value &&
+      start <= selected && selected < start + ticket.end - ticket.start);
+  }
+}
+function inspect(i) {
+  selected = i;
+  const owner = cells[i].dataset.owner;
+  if (owner && owner !== $("order").value) {
+    $("order").value = owner;
+    renderOrder();
+  }
+  highlight();
+}
+const cells = Array.from({length:24}, (_,i) => {
+  if (i%4 === 0) $("seats").append(el("code", seats[i/4]));
+  const cell = el("button", "", "cell");
+  cell.onclick = () => inspect(i);
+  cell.onkeydown = event => {
+    const offset = {ArrowLeft:-1, ArrowRight:1, ArrowUp:-4, ArrowDown:4}[event.key];
+    if (!offset) return;
+    event.preventDefault();
+    const next = i + offset;
+    if (!cells[next] || (Math.abs(offset) === 1 && Math.floor(next/4) !== Math.floor(i/4))) return;
+    inspect(next);
+    cells[next].focus();
+  };
+  $("seats").append(cell);
+  return cell;
+});
+function renderMap() {
+  const {trains, orders, query} = steps[index];
+  const train = trains.find(row => row.code === $("train").value);
+  $("rate").textContent = train ? "每区间基价 " + money(train.rate) + " 分" : "暂无车次";
+  $("query").hidden = !query || query.train !== train?.code;
+  $("query").textContent = $("query").hidden ? "" :
+    "查座 " + query.start + " → " + query.end + " 站　" + (query.available.join(" · ") || "无余座");
+  document.querySelectorAll(".stations span").forEach((node, i) => {
+    node.classList.toggle("in-route", !$("query").hidden && i+1 >= query.start && i+1 <= query.end);
+  });
+  const occupied = new Map();
+  for (const row of orders) {
+    for (const ticket of row.tickets) {
+      if (ticket.train !== train?.code || ["refunded","released"].includes(ticket.state)) continue;
+      for (let j = 0; j < ticket.end-ticket.start; j++) {
+        occupied.set(position(ticket) + j, {owner:row.ref, state:ticket.state});
+      }
+    }
+  }
+  for (const [i, cell] of cells.entries()) {
+    const seat = seats[Math.floor(i/4)], start = i%4 + 1;
+    const {owner, state} = occupied.get(i) || {owner:"", state:"free"};
+    cell.disabled = !train;
+    cell.dataset.state = train ? state : "none";
+    cell.dataset.owner = owner;
+    cell.textContent = !train || !owner ? "—" : states[state];
+    const description = seat + " · " + start + " → " + (start+1) + " 站 · " + states[state];
+    cell.setAttribute("aria-label", train ? description + " · " + money(train.rate * (seat[0] === "A" ? 2 : 1))
+      + " 分" + (owner ? " · 订单 " + owner : "") : "选择已开行车次的步骤以查看座位");
+  }
+  highlight();
+}
+function locate(ticket) {
+  $("train").value = ticket.train;
+  selected = position(ticket);
+  renderMap();
+}
+function legCard(ticket, original, i) {
+  const {train, seat, start, end, state, price} = ticket;
+  const item = el("li", "");
+  const button = el("button", "", "leg");
+  const head = el("span", "", "row");
+  head.append(el("b", "第 " + (i+1) + " 段　" + start + " → " + end + " 站"), el("b", states[state]));
+  const line = el("span", "", "row");
+  line.append(el("code", train + " · " + seat), el("span", money(price) + " 分"));
+  button.append(head, line);
+  if (original.train !== train || original.seat !== seat) {
+    button.append(el("small", "原订 " + original.train + " · " + original.seat));
+  }
+  button.onclick = () => {
+    locate(ticket);
+    if (matchMedia("(max-width:890px)").matches) cells[selected].focus();
+  };
+  item.append(button);
+  return item;
+}
+function movement(row) {
+  const item = el("li", "");
+  const line = el("div", "", "row");
+  line.append(el("b", kinds[row.kind] + " · 第 " + row.leg + " 段"),
+    el("code", signed(row.delta) + " 分", row.delta < 0 ? "negative" : "positive"));
+  const target = row.kind === "change" ? "　改至 " + row.train + " · " + row.seat : "";
+  item.append(line, el("small", row.ref + "　v" + row.version + " → v" + (row.version+1) + target));
+  return item;
+}
+function renderOrder() {
+  const {orders, actions} = steps[index];
+  const order = orders.find(row => row.ref === $("order").value);
+  const prior = steps[index-1]?.orders.find(row => row.ref === order?.ref);
+  const journal = actions.filter(row => row.order === order?.ref);
+  $("status").textContent = order ? status[order.status] + " · v" + order.version : "";
+  const amounts = ["charged","refunded","net"].map(key => order ? money(order[key]) : "—");
+  $("total").dataset.long = amounts.some(amount => amount.length > 7);
+  $("total").querySelectorAll("dd").forEach((node, i) => { node.textContent = amounts[i]; });
+  const diff = order && prior ? order.net - prior.net : 0;
+  $("change").textContent = diff ? "本步净收 " + signed(diff) + " 分" : "";
+  $("change").className = diff < 0 ? "negative" : "positive";
+  $("legs").replaceChildren(...(order ? order.tickets.map((t,i) => legCard(t, order.legs[i], i)) : [el("li","暂无行程")]));
+  $("count").textContent = journal.length + " 笔";
+  $("journal").replaceChildren(...(journal.length ? journal.map(movement) : [el("li","暂无改签、验票或退程记录")]));
+  $("journal").scrollTop = 0;
+}
+// Derive a stable focus from adjacent snapshots so seeking backwards and jumping agree.
+const focus = [];
+for (const [i, frame] of steps.entries()) {
+  const last = steps[i-1];
+  const old = new Map(last?.orders.map(order => [order.ref, order.version]));
+  const action = frame.actions[0]?.ref !== last?.actions[0]?.ref ? frame.actions[0] : null;
+  const order = frame.orders.find(row => row.ref === action?.order || row.version !== old.get(row.ref));
+  const ticket = order?.tickets[(action?.leg ?? 1)-1];
+  const added = frame.trains[0]?.code !== last?.trains[0]?.code ? frame.trains[0]?.code : null;
+  const query = frame.query;
+  focus.push({
+    order:order?.ref ?? focus[i-1]?.order,
+    train:query?.train ?? ticket?.train ?? added ?? focus[i-1]?.train,
+    cell:query ? position({seat:query.available[0] || "A1", start:query.start}) :
+      ticket ? position(ticket) : added ? 0 : focus[i-1]?.cell ?? 0,
+  });
+}
+function seek(i) {
+  if (!steps[i]) return;
+  index = i;
+  const {step, reason, width, trains, orders} = steps[i];
+  $("steps").selectedIndex = i;
+  $("position").value = i+1;
+  $("position").setAttribute("aria-valuetext", (i+1) + " · " + step);
+  $("counter").textContent = "第 " + (i+1) + " / " + steps.length + " 步";
+  $("screen").textContent = "录制 " + width + " px";
+  $("prev").disabled = i === 0;
+  $("next").disabled = i === steps.length-1;
+  $("summary").dataset.conflict = Boolean(reason);
+  $("summary").textContent = reason ? "已拦截 · " + reason + "　" + step : "已核对 · " + step;
+  choices($("train"), trains.map(row => row.code), "暂无车次", focus[i].train);
+  choices($("order"), orders.map(row => row.ref), "暂无订单", focus[i].order);
+  selected = focus[i].cell;
+  renderOrder();
+  renderMap();
+  const query = steps[i].query;
+  if (query && !query.available.length) {
+    // A sold-out journey may still have free individual segments.
+    const blocked = cells.findIndex((cell, j) => cell.dataset.owner &&
+      query.start <= j%4 + 1 && j%4 + 1 < query.end);
+    if (blocked >= 0) inspect(blocked);
+  }
+}
+$("train").onchange = renderMap;
+$("order").onchange = () => {
+  renderOrder();
+  locate(steps[index].orders.find(row => row.ref === $("order").value).tickets[0]);
+};
+$("engine").textContent = engine === "webkit" ? "WebKit" : "Chromium";
+steps.forEach(({step,reason},i) => $("steps").add(new Option((i+1) + " · " + step + (reason ? " · 拦截" : ""), i)));
+$("steps").onchange = () => seek($("steps").selectedIndex);
+$("position").max = steps.length;
+$("position").oninput = () => seek(Number($("position").value)-1);
+$("prev").onclick = () => seek(index-1);
+$("next").onclick = () => seek(index+1);
+const conflicts = steps.flatMap((step,i) => step.reason ? [i] : []);
+$("conflict").disabled = !conflicts.length;
+$("conflict").onclick = () => seek(conflicts.find(i => i>index) ?? conflicts[0]);
+const firstChange = steps.findIndex(frame => frame.actions[0]?.kind === "change");
+seek(firstChange < 0 ? steps.length-1 : firstChange);
+</script>
+</body>
+</html>

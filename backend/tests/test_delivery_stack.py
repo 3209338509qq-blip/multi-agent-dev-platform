@@ -40,6 +40,21 @@ def test_replay_rejects_changed_archive(stack, tmp_path):
         stack.read_delivery(tmp_path, "booking")
 
 
+@pytest.mark.parametrize("invalid", [b"[]", b"null", b"false", b"{", b"\xff", b"[" * 2000 + b"]" * 2000])
+def test_replay_rejects_invalid_receipts_before_deployment(stack, tmp_path, invalid):
+    (tmp_path / "evidence.json").write_bytes(invalid)
+    with pytest.raises(SystemExit, match="JSON object.*evidence.json"):
+        stack.read_delivery(tmp_path, "booking")
+
+
+def test_replay_bounds_evidence_before_parsing(stack, tmp_path, monkeypatch):
+    from app.services import artifacts
+
+    monkeypatch.setattr(artifacts, "MAX_FILE_BYTES", 32)
+    with pytest.raises(SystemExit, match="bounded evidence.json"):
+        stack.read_delivery(tmp_path, "booking")
+
+
 @pytest.mark.parametrize("timeout", [False, True], ids=["failed-check", "startup-timeout"])
 def test_deploys_checked_bytes_and_cleans_up_on_error(stack, tmp_path, monkeypatch, timeout):
     _, data = stack.read_delivery(tmp_path, "booking")

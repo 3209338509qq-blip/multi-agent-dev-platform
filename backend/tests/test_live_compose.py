@@ -25,7 +25,7 @@ REQUEST = {
 }
 
 
-@pytest.mark.parametrize("value", ["1", "29", "1201", "120.5", "nan", "300\nEXTRA=1"])
+@pytest.mark.parametrize("value", ["1", "29", "1801", "120.5", "nan", "300\nEXTRA=1"])
 def test_smoke_timeout_rejects_invalid_values(live, monkeypatch, value):
     monkeypatch.setenv("MADP_SMOKE_TIMEOUT_SECONDS", value)
     with pytest.raises(SystemExit, match="TIMEOUT"):
@@ -35,12 +35,18 @@ def test_smoke_timeout_rejects_invalid_values(live, monkeypatch, value):
 def test_smoke_timeout(live, monkeypatch):
     monkeypatch.delenv("MADP_SMOKE_TIMEOUT_SECONDS", raising=False)
     assert live.model_timeout() == 185
-    for value in (30, 390, 600, 1200):
+    for value in (30, 390, 600, 1200, 1201, 1800):
         monkeypatch.setenv("MADP_SMOKE_TIMEOUT_SECONDS", str(value))
         assert live.model_timeout() == value
 
 
-@pytest.mark.parametrize(("seconds", "agent_seconds"), [(185, 1800), (1200, 2460)])
+@pytest.mark.parametrize(("seconds", "expected"), [(30, 1800), (600, 3600), (1200, 7200), (1800, 7200)])
+def test_slow_provider_never_extends_the_project_deadline(live, seconds, expected):
+    assert live.development_timeout(seconds, True) == expected
+    assert live.development_timeout(seconds, False) == 1800
+
+
+@pytest.mark.parametrize(("seconds", "agent_seconds"), [(185, 1800), (1200, 2460), (1800, 3660)])
 def test_live_settings_allow_one_full_retry_within_existing_limits(live, seconds, agent_seconds):
     from app.config import Settings
 
@@ -50,6 +56,10 @@ def test_live_settings_allow_one_full_retry_within_existing_limits(live, seconds
     assert settings.agent_timeout_seconds == agent_seconds
     assert settings.llm_max_retries == settings.task_max_retries == 1
     assert settings.project_token_budget == 100000
+    assert not settings.backend_split_tests
+    split = dict(line.split("=", 1) for line in live.live_settings(seconds, split_tests=True).splitlines())
+    assert split == {**env, "BACKEND_SPLIT_TESTS": "1"}
+    assert Settings(_env_file=None, **{k.lower(): v for k, v in split.items()}).backend_split_tests
     assert live.MAX_CALLS == 12
 
 

@@ -1,13 +1,16 @@
 """Offline checks for one-shot browser launches from a fresh project."""
 import asyncio
+from base64 import b64encode
 from contextlib import asynccontextmanager, contextmanager
 from functools import partial
 from hashlib import sha256
+from io import BytesIO
 import json
 from pathlib import Path
 import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from zipfile import ZipFile
 
 import httpx
 import pytest
@@ -18,7 +21,12 @@ RELAY = {"llm_model": "example-model", "llm_base_url": "http://127.0.0.1:9876/v1
 CONFIG = {"compose_mode": True, "has_api_key": True, "llm_provider": "openai_compatible",
           "llm_model": RELAY["llm_model"], "llm_base_url": RELAY["llm_base_url"],
           "max_parallel_tasks": 1, "project_token_budget": 100000, "debug_max_rounds": 2, "sandbox_backend": "local"}
-TEMPLATES = [("fulfillment", "订单履约", 12), ("rental", "设备租赁", 14), ("ticket", "演出票务", 16)]
+TEMPLATES = [
+    ("fulfillment", "订单履约", 12),
+    ("rental", "设备租赁", 14),
+    ("ticket", "演出票务", 16),
+    ("rail", "城际联程", 18),
+]
 BROWSER_SCENARIOS = ["transfer", *(key for key, _, _ in TEMPLATES)]
 
 
@@ -204,7 +212,7 @@ async def test_cli_keeps_credentials_in_relay_and_replays_after_teardown(live, n
     assert stages == ["preflight", "browser", "up", "develop", "down", "replay"]
 
 
-def mock_stack_http(live, monkeypatch, respond):
+def mock_stack_http(live, monkeypatch, respond, *, model_calls=()):
     transport = httpx.MockTransport(respond)
     monkeypatch.setattr(live, "httpx", SimpleNamespace(
         Client=partial(httpx.Client, transport=transport),
@@ -213,7 +221,8 @@ def mock_stack_http(live, monkeypatch, respond):
     monkeypatch.setattr(live, "wait_ready", lambda _: None)
 
     @asynccontextmanager
-    async def relay(*_):
+    async def relay(command, env, upstream, calls):
+        calls.extend(model_calls)
         yield RELAY.copy()
 
     monkeypatch.setattr(live, "relay", relay)
@@ -283,6 +292,77 @@ def scenario_evidence(scenario):
     return evidence
 
 
+async def test_rail_launch_receipt_replays_the_same_snapshot_after_export_is_edited(live, monkeypatch, tmp_path):
+    """Exercise the real receipt writer and reader with offline transports, without executing any ZIP contents."""
+    from delivery_bundle import SOURCES, write_bundle
+    from delivery_stack import check_browser_origin, read_delivery
+
+    expected = scenario_evidence(live.RAIL)
+    head = expected["delivery"]["commit"]
+    project_id = "d" * 32
+    path = "/api/projects/" + project_id
+    actions = []
+    snapshot = BytesIO()
+    with ZipFile(snapshot, "w") as archive:
+        for name in sorted(SOURCES | {"docs/review_report.md"}):
+            archive.writestr(name, "original " + name)
+    data = snapshot.getvalue()
+    digest = sha256(data)
+    payload = dict(delivery=expected["delivery"], run_tokens=120, estimated_tokens=80)
+
+    def respond(request):
+        endpoint = request.url.path.removeprefix(path)
+        if endpoint == "/api/system/config":
+            assert request.method == "PUT" and json.loads(request.content) == RELAY
+            return httpx.Response(200, json=CONFIG)
+        assert request.method == "GET"
+        if endpoint == "/deliveries/2/download":
+            actions.append("download")
+            return httpx.Response(200, content=data, headers={
+                "x-delivery-commit": head, "content-digest": f"sha-256=:{b64encode(digest.digest()).decode()}:",
+            })
+        if endpoint == "/report":
+            return httpx.Response(200, text=f"{head} APPROVE **执行环境**：本地隔离虚拟环境\n| 项目启动次数 | 1 |")
+        runs = [dict(row, duration_ms=10) for row in expected["runs"]] if "run" in actions else []
+        return httpx.Response(200, json={
+            "/api/projects": [], "/artifacts": {"files": []}, "/runs": {"items": runs, "total": len(runs)},
+            "/events": [{"seq": 1, "type": "project_started", "payload": {}},
+                        {"seq": 2, "type": "project_completed", "payload": payload}],
+            "/metrics": {"estimated_tokens": 80, "total_tokens": 40},
+        }[endpoint])
+
+    def browser(args, **kwargs):
+        if args[1] == "frontend/scripts/check-compose.mjs":
+            actions.append("workbench")
+            return
+        assert args[1] == "frontend/scripts/start-delivery.mjs" and args[-1] == "城际联程"
+        actions.append(args[-2])
+        spec = json.loads(kwargs["input"])
+        if args[-2] == "create":
+            assert spec == {"name": "经纬 · 城际联程", "requirement": live.RAIL.requirement}
+            spec.update(id=project_id, status="planning", workspace_path="/workspace/projects/" + project_id)
+        return SimpleNamespace(stdout=json.dumps(spec))
+
+    mock_stack_http(live, monkeypatch, respond, model_calls=[200] * 5)
+    monkeypatch.setattr(live, "subprocess", SimpleNamespace(run=browser, PIPE=live.subprocess.PIPE))
+    stack = (lambda command, *args, **kwargs: "127.0.0.1:8000" if command == "port" else head, [], {})
+    await live.develop(tmp_path, stack, None, live.RAIL)
+    assert actions == ["create", "run", "download", "download", "workbench"]
+    app = "src/backend/app.py"
+    (tmp_path / "exported" / app).write_bytes(b"later edit")
+    receipt, verified = read_delivery(tmp_path, "rail")
+    check_browser_origin(receipt, live.RAIL)
+    assert receipt["delivery_sha256"] == digest.hexdigest() and verified == data
+    assert receipt["requirement_sha256"] == expected["requirement_sha256"]
+    assert (receipt["reported_tokens"], receipt["estimated"], receipt["budget_used"]) == (40, 80, 120)
+    write_bundle(tmp_path, verified, "rail")
+    with ZipFile(tmp_path / "rail-compose.zip") as package:
+        assert package.read("rail-compose/" + app) == ("original " + app).encode()
+    (tmp_path / "delivery.zip").write_bytes(data + b"changed")
+    with pytest.raises(SystemExit, match="checksum"):
+        read_delivery(tmp_path, "rail")
+
+
 def test_repeat_download_evidence_is_required_for_new_runs_but_legacy_receipts_still_replay(live, scenario):
     from delivery_stack import check_browser_origin
 
@@ -293,38 +373,43 @@ def test_repeat_download_evidence_is_required_for_new_runs_but_legacy_receipts_s
             check_browser_origin(dict(evidence, repeat_download_verified=invalid), scenario)
 
     del evidence["repeat_download_verified"]
-    if scenario == live.TICKET:
+    if scenario in (live.TICKET, live.RAIL):
         with pytest.raises(SystemExit, match="repeat download"):
             check_browser_origin(evidence, scenario)
     else:
         check_browser_origin(evidence, scenario)
 
 
-def test_ticket_delivery_requires_its_own_template_and_every_stage_after_internal_retry(live, tmp_path):
+@pytest.mark.parametrize("name,other", [("ticket", "rental"), ("rail", "ticket")])
+def test_delivery_requires_its_own_template_and_every_stage_after_internal_retry(live, tmp_path, name, other):
     from delivery_stack import check_browser_origin, read_delivery
 
-    evidence = scenario_evidence(live.TICKET)
+    scenario = live.SCENARIOS[name]
+    evidence = scenario_evidence(scenario)
     evidence["runs"].insert(0, dict(agent_role="pm", status="failed", model=RELAY["llm_model"]))
     evidence["model_calls"].append(200)
-    check_browser_origin(evidence, live.TICKET)
+    check_browser_origin(evidence, scenario)
     for stage in ("pm", "architect", "backend", "frontend", "test", "review", "git"):
         runs = [row for row in evidence["runs"] if row["agent_role"] != stage or row["status"] != "success"]
         with pytest.raises(SystemExit, match="stages"):
-            check_browser_origin(dict(evidence, runs=runs), live.TICKET)
+            check_browser_origin(dict(evidence, runs=runs), scenario)
 
     # Both demos expose /api/desk. A matching checksum and passing test count
     # cannot substitute for the correct scenario and requirement receipt.
     (tmp_path / "delivery.zip").write_bytes(b"checked")
-    evidence.update(scenario="rental", delivery_sha256=sha256(b"checked").hexdigest())
+    evidence.update(scenario=other, delivery_sha256=sha256(b"checked").hexdigest())
     (tmp_path / "evidence.json").write_text(json.dumps(evidence))
-    with pytest.raises(SystemExit, match="ticket"):
-        read_delivery(tmp_path, "ticket")
+    with pytest.raises(SystemExit, match=name):
+        read_delivery(tmp_path, name)
     with pytest.raises(SystemExit, match="template"):
-        check_browser_origin(evidence, live.RENTAL)
+        check_browser_origin(evidence, live.SCENARIOS[other])
 
 
+@pytest.mark.parametrize("name", ["transfer", "rail"])
 @pytest.mark.parametrize("invalid", [
     {"fresh_run": {"initial_files": False, "initial_runs": 0, "starts": 1}},
+    {"fresh_run": {"initial_files": 0, "initial_runs": 0, "starts": True}},
+    {"fresh_run": {"initial_files": 0, "initial_runs": 0, "starts": 2}},
     {"compose": False}, {"launch": "api"}, {"previous_failure": {}}, {"starting_archive_sha256": "old"},
     {"workbench_verified": False}, {"workbench_verified": 1}, {"budget_used": 1}, {"reported_tokens": False},
     {"estimated": -5}, {"iteration": False}, {"model_calls": [200] * 5 + [True]}, {"tests": ["pass"]},
@@ -334,10 +419,13 @@ def test_ticket_delivery_requires_its_own_template_and_every_stage_after_interna
     {"smoke_only": True}, {"reused": True}, {"status": "failed"}, {"exit_code": 1},
     {"passed": 9, "total": 9}, {"failed": False}, {"total": 12}, {"skipped": -1}, {"passed": 10.0},
 ])
-def test_replay_requires_fresh_consistent_evidence(live, invalid):
-    from verify_transfer import check_origin
+def test_replay_requires_fresh_consistent_evidence(live, name, invalid):
+    from delivery_stack import check_browser_origin
+    from verify_transfer import check_origin as check_transfer
 
-    evidence = browser_evidence(10)
+    scenario = live.SCENARIOS[name]
+    check_origin = check_transfer if name == "transfer" else partial(check_browser_origin, scenario=scenario)
+    evidence = browser_evidence(10) if name == "transfer" else scenario_evidence(scenario)
     delivery = evidence["delivery"]
     tests = delivery["tests"]
     check_origin(evidence)

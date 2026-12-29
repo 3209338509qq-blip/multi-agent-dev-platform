@@ -1,5 +1,6 @@
 """Keep the reviewed sample separate from model receipts, secrets and local databases."""
 from hashlib import sha256
+from importlib import import_module
 from io import BytesIO
 from pathlib import Path
 import shutil
@@ -10,7 +11,7 @@ from zipfile import ZipFile
 import pytest
 
 
-@pytest.fixture(params=["fulfillment", "rental", "ticket"])
+@pytest.fixture(params=["fulfillment", "rental", "ticket", "rail"])
 def example(tmp_path, monkeypatch, request):
     root = Path(__file__).resolve().parents[2]
     monkeypatch.syspath_prepend(str(root / "scripts"))
@@ -26,6 +27,9 @@ def example(tmp_path, monkeypatch, request):
 
 def test_reviewed_package_is_reproducible_and_only_includes_tracked_sources(example, tmp_path):
     demo, root, scenario = example
+    health, verify_application = demo.EXAMPLES[scenario]
+    assert health == ("/api/dashboard" if scenario == "fulfillment" else "/api/desk")
+    assert verify_application is import_module(f"verify_{scenario}").verify_application
     source = demo.source_zip(root)
     db = "orders" if scenario == "fulfillment" else scenario
     for name in (".env", f"{db}.db", f"{db}.db-wal", f"{db}.db-shm"):

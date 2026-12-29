@@ -27,3 +27,36 @@ def by(rows, key):
                 and identifier not in index, f"Invalid or duplicate {key}")
         index[identifier] = row
     return index
+
+
+def feasible_history(holds, changes):
+    """Can the two creation-ordered lists be interleaved without a double allocation?
+
+    Cancelling immediately after a lock is always at least as permissive as
+    cancelling later. Likewise, a paid order can be paid immediately. A prefix
+    of locks and a prefix of changes determine the occupied bits uniquely.
+    Only reachable prefixes are allowed to extend either timeline.
+    """
+    flips = [0]
+    for _, _, change in changes:
+        flips.append(flips[-1] ^ change)
+    reachable = {0}
+    occupied = 0
+    for count in range(len(holds) + 1):
+        pending = list(reachable)
+        while pending:
+            j = pending.pop()
+            if j == len(changes) or j + 1 in reachable:
+                continue
+            owner, target, _ = changes[j]
+            if owner <= count and not (occupied ^ flips[j]) & target:
+                reachable.add(j + 1)
+                pending.append(j + 1)
+        if count == len(holds):
+            return len(changes) in reachable
+        seats, cancelled = holds[count]
+        reachable = {j for j in reachable if not (occupied ^ flips[j]) & seats}
+        if not reachable:
+            return False
+        if not cancelled:
+            occupied ^= seats
