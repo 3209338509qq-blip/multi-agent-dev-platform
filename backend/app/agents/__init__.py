@@ -6,8 +6,9 @@ Phase 4-7 逐个实现；Phase 2 测试用 ScriptedAgent。
 """
 from __future__ import annotations
 import abc
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 from app.llm import ChatMessage
 from app.models import AgentRole, TaskStatus
@@ -31,6 +32,7 @@ class AgentContext:
     skills: tuple[AgentSkill, ...] = ()
     tested_revision: str | None = None
     retry_count: int = 0
+    on_stage: Callable[[Literal["implementation", "tests"]], Awaitable[None]] | None = None
 
 
 @dataclass

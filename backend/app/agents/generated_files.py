@@ -33,9 +33,10 @@ class SourceConflict(ValueError):
         super().__init__(f"已停止写入 {path.as_posix()}。{reason}。{rollback}请检查后重新运行。")
 
 
-def write_generated_files(
+def plan_generated_files(
     ctx: AgentContext, files: object, *, subdir: str | None = None, sources: dict[str, str] | None = None,
-) -> list[str]:
+) -> dict[Path, tuple[str, str | None]]:
+    """Validate a whole batch, without exposing partial files to the workspace."""
     if not isinstance(files, list) or not files:
         raise ValueError("模型未返回可写入的文件")
 
@@ -118,6 +119,15 @@ def write_generated_files(
         if not has_entry:
             raise ValueError("前端缺少非空的 index.html 入口，无法试跑")
 
+    return planned
+
+
+def write_generated_files(
+    ctx: AgentContext, files: object, *, subdir: str | None = None, sources: dict[str, str] | None = None,
+) -> list[str]:
+    planned = plan_generated_files(ctx, files, subdir=subdir, sources=sources)
+    workspace = Path(ctx.workspace_path)
+    root = Path("src") / (subdir if subdir is not None else ctx.agent_role.value)
     written = {}
     try:
         for relative, (content, previous) in planned.items():
@@ -139,7 +149,7 @@ def write_generated_files(
                   if isinstance(exc, OSError) and not isinstance(exc, (FileExistsError, FileNotFoundError))
                   else "文件在写入期间发生变化")
         raise SourceConflict(relative, reason=reason, rollback=rollback) from exc
-    return [target.relative_to(root).as_posix() for target in manifest]
+    return [target.relative_to(root).as_posix() for target in planned]
 
 
 def iteration_context(ctx: AgentContext) -> tuple[str, dict[str, str]]:

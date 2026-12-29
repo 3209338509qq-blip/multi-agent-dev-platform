@@ -39,7 +39,7 @@ from app.orchestrator.state_machine import TaskStateMachine
 from app.orchestrator.task_plan import validate_task_plan
 from app.services.event_bus import EventBus, Event as BusEvent, EventCommitError
 from app.services.event_types import (
-    PROJECT_CANCELLED, PROJECT_COMPLETED, PROJECT_FAILED, PROJECT_STARTED,
+    AGENT_STAGE, PROJECT_CANCELLED, PROJECT_COMPLETED, PROJECT_FAILED, PROJECT_STARTED,
     TASK_BLOCKED, TASK_CANCELLED, TASK_COMPLETED, TASK_FAILED, TASK_RETRYING,
 )
 from app.services.memory import MemoryService
@@ -257,6 +257,16 @@ class Orchestrator:
         self, agent: BaseAgent, ctx: AgentContext, debug_round: int | None = None,
     ) -> AgentResult:
         run_id = await start_attempt(self._event_bus, ctx, debug_round)
+        if ctx.agent_role == AgentRole.BACKEND:
+            task_id = ctx.task_id
+
+            async def progress(stage: str) -> None:
+                await self._event_bus.emit(BusEvent(
+                    type=AGENT_STAGE, project_id=self._project_id, task_id=task_id, run_id=run_id,
+                    payload={"role": AgentRole.BACKEND.value, "stage": stage},
+                ))
+
+            ctx.on_stage = progress
         t0 = time.monotonic()
         result, status = await self._invoke_agent(agent, ctx)
         result.duration_ms = int((time.monotonic() - t0) * 1000)

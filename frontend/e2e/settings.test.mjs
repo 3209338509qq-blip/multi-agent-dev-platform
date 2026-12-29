@@ -151,6 +151,7 @@ test("settings protect unsaved values, validate before spending and keep only re
     const attempts = [], saves = [];
     const fixture = "fixture-with-no-privileges";
     config.compose_mode = true;
+    config.backend_split_tests = false;
     await page.route("**/api/**", route => {
       const req = route.request();
       const send = (json, status = 200) => route.fulfill({ json, status });
@@ -161,7 +162,8 @@ test("settings protect unsaved values, validate before spending and keep only re
           if (req.method() !== "PUT") return send(config);
           saves.push(req.postDataJSON());
           if (saves.length === 1) return send({ detail: "临时失败 " + fixture }, 503);
-          return send({ ...config, llm_model: "recorded", debug_max_rounds: 5 });
+          return send({ ...config, llm_model: "recorded", debug_max_rounds: 5,
+            backend_split_tests: saves.at(-1).backend_split_tests });
         case "/api/system/test-llm":
           attempts.push(req.postDataJSON());
           if (attempts.length === 1) return send({ ok: false, error: "网络错误 " + fixture, latency_ms: 1 });
@@ -197,6 +199,10 @@ test("settings protect unsaved values, validate before spending and keep only re
     await trigger.click();
     await field("model").waitFor();
     assert(await field("sandbox").locator("option[value=docker]").isDisabled());
+    assert.equal(await field("generation").inputValue(), "single");
+    await field("generation").selectOption("split");
+    assert.match(await field("generation-note").innerText(), /多一次模型请求/);
+    assert.equal(attempts.length, 0);
     await field("base-url").fill("https://example.invalid/v1?tag=x");
     await testConnection();
     await expectInvalid("base-url");
@@ -257,6 +263,9 @@ test("settings protect unsaved values, validate before spending and keep only re
     assert.equal(saves.length, 2);
     assert.deepEqual(saves[0], saves[1]);
     assert.equal(saves[1].project_token_budget, 0);
+    assert.equal(saves[1].backend_split_tests, true);
+    assert.equal(await field("generation").inputValue(), "split");
+    assert(!("backend_split_tests" in attempts[0]));
     assert.equal(await field("api-key").inputValue(), "");
     assert.equal(await field("model").inputValue(), "recorded");
     assert.equal(await field("debug").inputValue(), "5");

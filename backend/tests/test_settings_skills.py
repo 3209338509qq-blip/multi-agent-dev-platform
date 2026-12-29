@@ -224,3 +224,24 @@ async def test_skills_avoid_symlinks_and_unrelated_data(client, tmp_path):
     assert (await client.delete("/api/skills/api-example")).status_code == 403
     assert extra.read_text() == "keep"
     assert get_skill(SKILL["name"]) is not None
+
+@pytest.mark.parametrize("compose", [False, True])
+async def test_split_tests_is_opt_in_strict_and_preserved_across_hot_reload(client, monkeypatch, compose):
+    if compose:
+        monkeypatch.setattr(config, "IN_COMPOSE", True)
+        monkeypatch.setattr(config, "ENV_FILE", config.ENV_FILE.parent / "data" / "settings.env")
+        os.environ.update(LLM_API_KEY=KEY, LLM_BASE_URL=URL)
+    path = "/api/system/config"
+    assert (await client.get(path)).json()["backend_split_tests"] is False
+    for value in (1, "true", None):
+        rejected = await client.put(path, json=dict(CONFIG, backend_split_tests=value))
+        assert rejected.status_code == 422
+    saved = await client.put(path, json=dict(CONFIG, backend_split_tests=True))
+    assert saved.json()["backend_split_tests"] is True and KEY not in saved.text
+    config.get_settings.cache_clear()
+    assert config.get_settings().backend_split_tests
+    unchanged = await client.put(path, json=CONFIG)
+    assert unchanged.json()["backend_split_tests"] is True
+    disabled = await client.put(path, json=dict(CONFIG, backend_split_tests=False))
+    assert disabled.json()["backend_split_tests"] is False
+    assert config.get_settings().llm_api_key == KEY

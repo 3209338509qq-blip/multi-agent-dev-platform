@@ -23,7 +23,8 @@ test("project navigation, diagnostics and draft protection", { timeout: 45000 },
     const errors = [];
     page.on("pageerror", e => errors.push(e.message));
     s.after(() => assert.deepEqual(errors, []));
-    await page.routeWebSocket(/\/ws\/projects\//, () => {});
+    let socket;
+    await page.routeWebSocket(/\/ws\/projects\//, ws => { socket = ws; });
     await page.route("**/api/**", route => {
       const endpoint = new URL(route.request().url()).pathname.replace("/api/projects/a", "");
       const send = json => route.fulfill({ json });
@@ -45,7 +46,7 @@ test("project navigation, diagnostics and draft protection", { timeout: 45000 },
     const nav = page.getByRole("navigation", { name: "项目视图" });
     await nav.waitFor();
     const tab = name => nav.getByRole("button", { name, exact: true });
-    return { page, nav, tab };
+    return { page, nav, tab, send: event => socket.send(JSON.stringify(event)) };
   }
 
   await t.test("file links and browser history retain edits, only leaving the project prompts", async s => {
@@ -211,6 +212,30 @@ test("project navigation, diagnostics and draft protection", { timeout: 45000 },
       const rect = await nav.boundingBox();
       assert.ok(rect.y >= 0 && rect.y < 120, JSON.stringify({ width, rect }));
     }
+  });
+
+  await t.test("split backend generation shows the active stage and clears it at the next attempt", async s => {
+    const { page, send } = await open(s, { status: "coding", tasks: [
+      { ...task, agent_role: "backend", status: "running", started_at: new Date().toISOString() },
+    ] });
+    await page.setViewportSize({ width: 320, height: 640 });
+    const active = page.getByRole("region", { name: "当前执行" });
+    await page.getByText(/实时同步/).waitFor();
+    let seq = 0;
+    const event = (type, stage) => send({ type, seq: ++seq, task_id: task.id, ts: new Date().toISOString(),
+      payload: { role: "backend", stage } });
+    event("agent_started");
+    event("agent_stage", "implementation");
+    await active.getByText("1/2 生成实现").waitFor();
+    event("agent_stage", "tests");
+    await active.getByText("2/2 编写测试").waitFor();
+    assert(await active.evaluate(node => node.scrollWidth <= node.clientWidth));
+    event("agent_started");
+    await active.getByText("2/2 编写测试").waitFor({ state: "detached" });
+    event("agent_stage", "implementation");
+    await active.getByText("1/2 生成实现").waitFor();
+    event("project_started");
+    await active.getByText("1/2 生成实现").waitFor({ state: "detached" });
   });
 
   await t.test("live parallel tasks link to their own runs, including repeated inspections", async s => {

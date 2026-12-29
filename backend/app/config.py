@@ -15,7 +15,7 @@ IN_COMPOSE = os.getenv("MADP_COMPOSE") == "1"
 ENV_FILE = BASE_DIR / "data" / "settings.env" if IN_COMPOSE else BASE_DIR.parent / ".env"
 _EDITABLE_SETTINGS = {
     "llm_provider", "llm_base_url", "llm_api_key", "llm_model", "sandbox_backend",
-    "debug_max_rounds", "project_token_budget", "max_parallel_tasks",
+    "debug_max_rounds", "project_token_budget", "max_parallel_tasks", "backend_split_tests",
 }
 
 
@@ -35,6 +35,7 @@ class Settings(BaseSettings):
     llm_temperature: float = 0.2
     llm_timeout_seconds: float = DEFAULT_LLM_TIMEOUT_SECONDS
     llm_max_retries: int = 3
+    backend_split_tests: bool = False
 
     # ---- 数据库 ----
     database_url: str = "sqlite+aiosqlite:///" + str(BASE_DIR / "data" / "platform.db")

@@ -18,6 +18,7 @@ function Elapsed({ start }: { start: string }) {
 
 type Props = {
   tasks: Task[];
+  stages: Map<string, string | undefined>;
   failed: boolean;
   reason: unknown;
   onInspect: (id: string) => void;
@@ -25,7 +26,7 @@ type Props = {
   onSettings?: () => void;
 };
 
-export default function ProjectActivity({ tasks, failed, reason, onInspect, onQuality, onSettings }: Props) {
+export default function ProjectActivity({ tasks, stages, failed, reason, onInspect, onQuality, onSettings }: Props) {
   const relevant = tasks.filter(t => failed ? t.status === "failed" : ["running", "retrying"].includes(t.status));
   const blocked = tasks.filter(t => t.status === "blocked").length;
   const error = (typeof reason === "string" && reason.trim()) || relevant.find(t => t.error)?.error;
@@ -48,6 +49,8 @@ export default function ProjectActivity({ tasks, failed, reason, onInspect, onQu
       {failed && error && <p role="alert">{error}</p>}
       {outputFailure && <p className="activity-hint">
         这次回复无法解析。先查看失败任务的执行记录，核对模型是否支持完整的 JSON 输出。可在设置中更换模型，保存后需手动重新运行。
+        {relevant.some(t => t.agent_role === "backend" && t.error?.includes("JSON")) &&
+          "若长回复反复中断且还没有后端源码，可在「后端生成方式」中选择分两次生成，会多一次模型请求。"}
       </p>}
       {(relevant.length > 0 || (modelFailure && onSettings)) && <div className="activity-tasks">
         {modelFailure && onSettings && <button type="button" onClick={modalTrigger(onSettings)} aria-haspopup="dialog">
@@ -55,9 +58,11 @@ export default function ProjectActivity({ tasks, failed, reason, onInspect, onQu
         </button>}
         {relevant.map(task => {
           const name = ROLES[task.agent_role]?.name ?? task.agent_role;
+          const stage = task.status === "running" && task.agent_role === "backend" ? stages.get(task.id) : undefined;
           return <button type="button" key={task.id} onClick={() => onInspect(task.id)}
-            aria-label={`查看${name}执行记录 · ${task.title}`} title={task.title}>
+            aria-label={`查看${name}执行记录 · ${task.title}${stage ? " · " + stage : ""}`} title={task.title}>
             {name}{task.status === "retrying" ? " · 重试中" : ""}
+            {stage && <span role="status">{stage}</span>}
             {task.status === "running" && task.started_at && <Elapsed start={task.started_at} />}
             <Icon name="arrow" size={14} />
           </button>;

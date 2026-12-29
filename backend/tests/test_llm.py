@@ -184,6 +184,8 @@ async def test_deepseek_stops_retrying_at_token_cap():
     ('{"files":[]} extra ```', "不是有效 JSON"),
     ('{"files":[]}{"files":[]}```', "不是有效 JSON"),
     ('{"files":[```', "未闭合"),
+    ("  private source   ", "正文共 14 个字符"),
+    ("```json\n  \n```", "代码块中没有 JSON"),
 ])
 async def test_unusable_completions_are_rejected_without_echoing_source(content, reason):
     def respond(request):

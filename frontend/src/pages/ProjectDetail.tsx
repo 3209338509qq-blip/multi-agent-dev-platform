@@ -3,6 +3,7 @@ import ProjectEditor, { changedFields, startDraft, type ProjectDraft } from "./P
 import DeliveryHistory from "./DeliveryHistory";
 import DeliveryReceipt from "./DeliveryReceipt";
 import RunHistory from "./RunHistory";
+import { backendStage } from "./runTimeline";
 import RunBudget, { type Usage } from "./RunBudget";
 import QualityPanel from "./QualityPanel";
 import ProjectArtifacts from "./ProjectArtifacts";
@@ -28,10 +29,16 @@ function tokenCount(value: unknown): value is number {
 
 function summarizeRun(events: Event[]) {
   const activeSkills = new Map<string, string[]>();
+  const stages = new Map<string, string | undefined>();
   let usage: Usage | undefined;
   // Only the latest run contributes to the live counters and task badges.
   for (let i = events.length - 1; i >= 0; i--) {
     const event = events[i];
+    // The newest lifecycle event for each task owns the stage. A retry
+    // or terminal event invalidates anything from a previous attempt.
+    if (event.task_id && !stages.has(event.task_id) && /^(agent_|task_)/.test(event.type)) {
+      stages.set(event.task_id, backendStage(event));
+    }
     const { run_tokens, token_budget, estimated_tokens } = event.payload ?? {};
     if (!usage && tokenCount(run_tokens) && tokenCount(token_budget)) {
       const estimated = tokenCount(estimated_tokens) && estimated_tokens <= run_tokens ? estimated_tokens : undefined;
@@ -45,7 +52,7 @@ function summarizeRun(events: Event[]) {
   }
   const terminal = events[events.length - 1];
   const failure = terminal?.type === "project_failed" ? terminal.payload?.reason : undefined;
-  return { activeSkills, usage, failure };
+  return { activeSkills, usage, failure, stages };
 }
 
 function suggestRepoName(name: string, id: string): string {
@@ -99,7 +106,7 @@ export default function ProjectDetail({ projectId, find, view, viewRequest, star
   const [inspection, setInspection] = useState(0);
   const [location, setLocation] = useState<{ path: string; line?: number; request: number }>();
   const onShowRuns = useCallback(() => onView("runs"), [onView]);
-  const { usage, activeSkills, failure } = useMemo(() => summarizeRun(events), [events]);
+  const { usage, activeSkills, failure, stages } = useMemo(() => summarizeRun(events), [events]);
 
   useLayoutEffect(() => {
     if (!returnToEditButton.current || showEdit || pendingAction) return;
@@ -310,7 +317,7 @@ export default function ProjectDetail({ projectId, find, view, viewRequest, star
 
       {project.status === "completed" && <DeliveryReceipt projectId={projectId} events={events}
         onDetails={() => { setInspection(n => n + 1); onView("deliveries"); }} />}
-      {(isActive || project.status === "failed") && <ProjectActivity tasks={tasks}
+      {(isActive || project.status === "failed") && <ProjectActivity tasks={tasks} stages={stages}
         failed={project.status === "failed"} reason={failure} onSettings={onSettings}
         onInspect={id => {
           setSelectedId(id);

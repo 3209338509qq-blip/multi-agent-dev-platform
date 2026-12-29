@@ -208,6 +208,7 @@ export function getSystemStatus(): Promise<SystemStatus> {
 
 export interface SystemConfig {
   compose_mode?: boolean;
+  backend_split_tests?: boolean;
   llm_provider: string;
   llm_base_url: string;
   llm_model: string;
@@ -231,6 +232,7 @@ export function getSystemConfig(): Promise<SystemConfig> {
 }
 
 export function updateSystemConfig(data: {
+  backend_split_tests?: boolean;
   llm_base_url: string;
   llm_model: string;
   llm_api_key?: string;

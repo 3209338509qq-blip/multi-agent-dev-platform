@@ -132,6 +132,12 @@ try {
   await page.getByText(/指向容器自身/).waitFor();
   assert.equal(await page.locator("#cfg-sandbox option[value=docker]").isDisabled(), true);
   assert.equal(await page.locator("#cfg-api-key").inputValue(), "");
+  if (scenario === "double") {
+    const mode = page.getByRole("combobox", { name: "后端生成方式" });
+    assert.equal(await mode.inputValue(), "single");
+    await mode.selectOption("split");
+    await page.getByText(/多一次模型请求/).waitFor();
+  }
   await page.getByRole("button", { name: "保存并热生效" }).click();
   await page.getByText(/已保存到 Compose 数据卷/).waitFor();
   assert.deepEqual(errors, []);

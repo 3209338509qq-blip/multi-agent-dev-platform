@@ -27,6 +27,16 @@ RESPONSES = {
         ],
         "summary": "Double",
     },
+    "负责两阶段交付的第一阶段": {
+        "files": [
+            {"path": "app.py", "content": "def double(n):\n    return n * 2\n"},
+            {"path": "requirements.txt", "content": "# No runtime dependencies\n"},
+        ],
+    },
+    "负责两阶段交付的第二阶段": {
+        "files": [{"path": "tests/test_app.py", "content":
+                   "from app import double\n\ndef test_double():\n    assert double(3) == 6\n"}],
+    },
     "Frontend Agent": {
         "files": [{"path": "index.html", "content": "<!doctype html><title>Double</title><p>3 × 2 = 6</p>"}],
         "summary": "Example",

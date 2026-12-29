@@ -1,5 +1,11 @@
 import type { Event } from "../api";
 
+export function backendStage(event: Event) {
+  if (event.type !== "agent_stage" || event.payload?.role !== "backend") return;
+  if (event.payload.stage === "implementation") return "1/2 生成实现";
+  if (event.payload.stage === "tests") return "2/2 编写测试";
+}
+
 // Both views number runs in replay order. A start can survive an interrupted
 // process without a terminal event. Never attribute the next run to that start.
 export function runTimeline(events: Event[]) {
