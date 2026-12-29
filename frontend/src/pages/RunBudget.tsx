@@ -47,7 +47,7 @@ export default function RunBudget({ used, limit, estimated, roles, startSeq, onI
       </ul>}
       <p>本次运行包含失败和重试的用量。服务商未返回用量时按文本估算，实际计费以服务商记录为准。</p>
       {limit > 0 && <p>预算是软上限。达到预算会停止新的模型请求，已经发出的请求仍可能产生用量。</p>}
-      {(startSeq || (reached && onSettings)) && <div className="actions">
+      {(startSeq || (reached && onSettings)) && <div className="budget-actions">
         {startSeq && <button type="button" className="button compact"
           onClick={() => onInspect(startSeq)}>查看本次执行记录</button>}
         {reached && onSettings && <button type="button" className="button compact"

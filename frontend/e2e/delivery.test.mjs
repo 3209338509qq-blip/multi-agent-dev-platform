@@ -452,6 +452,13 @@ test("integrated demo with FastAPI, SQLite, Vite and " + browserType.name(), { t
     assert.equal(await page.getByText(/已启动第 .* 轮增量迭代/).count(), 0);
     assert(await page.locator(".project-heading .actions button").evaluateAll(buttons =>
       buttons.length === 3 && buttons.every(button => button.getBoundingClientRect().height >= 44)));
+    const budget = page.locator(".run-budget");
+    await budget.locator("summary").click();
+    const inspect = budget.getByRole("button", { name: "查看本次执行记录" });
+    assert(await inspect.evaluate(node => !node.closest(".actions") && node.getBoundingClientRect().height >= 44));
+    assert.equal(await page.locator(".project-heading .actions button").count(), 3);
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await budget.locator("summary").click();
     await evidence(page, "05-mobile-iteration.png");
     const receipt = page.getByRole("region", { name: "本次交付" });
     await receipt.getByText("测试通过 1 / 1", { exact: true }).waitFor();

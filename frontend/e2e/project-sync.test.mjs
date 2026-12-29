@@ -118,13 +118,18 @@ test("project synchronization", { timeout: 30000 }, async t => {
     await items.last().getByText("估算 50,000").waitFor();
     await budget.getByText(/软上限/).waitFor();
     const evidence = process.env.MADP_E2E_EVIDENCE_DIR;
-    for (const width of [320, 768, 1280]) {
+    for (const width of [320, 375, 768, 1280]) {
       await page.setViewportSize({ width, height: 760 });
       await page.emulateMedia({ colorScheme: width === 320 ? "dark" : "light" });
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       assert(await budget.evaluate(node =>
         node.scrollWidth <= node.clientWidth && [...node.querySelectorAll("li")].every(el => el.scrollWidth <= el.clientWidth)));
-      if (evidence && width !== 768) {
+      if (width <= 375) {
+        assert(await budget.locator("button").evaluateAll(buttons => buttons.length === 2 &&
+          buttons.every(el => !el.closest(".actions") && el.getBoundingClientRect().height >= 44 &&
+            el.getBoundingClientRect().width >= 44)));
+      }
+      if (evidence && (width === 320 || width === 1280)) {
         await mkdir(evidence, { recursive: true });
         await budget.screenshot({ path: join(evidence, "role-budget-" + width + ".png"), animations: "disabled" });
       }
