@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import "./DeliveryHistory.css";
 import { runTimeline } from "./runTimeline";
 import { errorMessage, request, forkDelivery, restoreDeliveryFile, type DeliveryVersion as Version, type Event, type Project } from "../api";
 import { TestEvidence, versionFor, type Evidence } from "./DeliveryReceipt";
 import { useZipDownload } from "./ZipDownload";
 import { projectStatus } from "../status";
+import { escapeSearch } from "./textSearch";
 import ProjectArtifacts, { FileDownload } from "./ProjectArtifacts";
 
 type Sides = { projectId: string; before?: Version; after?: Version };
@@ -18,7 +19,9 @@ type Change = {
 };
 const changes = { added: "新增", deleted: "删除", modified: "修改" };
 
-function FileChange({ file, projectId, before, after, onRestored }: Sides & { file: Change; onRestored?: (path: string) => void }) {
+function FileChange({ file, projectId, before, after, onRestored, highlight }: Sides & {
+  file: Change; onRestored?: (path: string) => void; highlight: RegExp | null;
+}) {
   const [open, setOpen] = useState(false);
   const [restoring, setRestoring] = useState(false);
   const [confirming, setConfirming] = useState(false);
@@ -41,7 +44,11 @@ function FileChange({ file, projectId, before, after, onRestored }: Sides & { fi
   }
 
   return <details onToggle={e => { setOpen(e.currentTarget.open); setConfirming(false); }}>
-    <summary><b data-kind={file.status}>{changes[file.status]}</b><code>{file.path}</code></summary>
+    <summary aria-label={changes[file.status] + " " + file.path}>
+      <b data-kind={file.status}>{changes[file.status]}</b>
+      <code>{highlight ? file.path.split(highlight).map((part, i) =>
+        i % 2 ? <mark key={i}>{part}</mark> : part) : file.path}</code>
+    </summary>
     {open && <>
       <div className="delivery-file-actions">
         {before && file.status !== "added" &&
@@ -79,6 +86,57 @@ function Comparison({ url, onRestored, ...sides }: Sides & { url: string; onRest
   const [attempt, setAttempt] = useState(0);
   const [query, setQuery] = useState("");
   const [kind, setKind] = useState("all");
+  const search = useRef<HTMLInputElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const path = query.trim().replace(/\\/g, "/").replace(/^\.\//, "");
+  const { matches, highlight } = useMemo(() => {
+    const terms = [...new Set(path.split(/\s+/).filter(Boolean))].sort((a, b) => b.length - a.length);
+    const patterns = terms.map(term => new RegExp(escapeSearch(term), "iu"));
+    const matches = (files ?? []).filter(file => patterns.every(pattern => pattern.test(file.path)));
+    const exact = matches.findIndex(file => file.path === path);
+    if (exact > 0) matches.unshift(...matches.splice(exact, 1));
+    const highlight = terms.length ? new RegExp("(" + terms.map(escapeSearch).join("|") + ")", "iu") : null;
+    return { matches, highlight };
+  }, [files, path]);
+
+  useLayoutEffect(() => {
+    if (list.current) list.current.scrollTop = 0;
+  }, [path, kind]);
+
+  function clear() {
+    setQuery("");
+    setKind("all");
+    search.current?.focus();
+  }
+
+  function navigate(event: KeyboardEvent<HTMLElement>) {
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 ||
+        event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+    const typing = event.target === search.current;
+    // Leave download and restore controls, and native summary activation, alone.
+    if (!typing && !(event.target instanceof HTMLElement && event.target.tagName === "SUMMARY")) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      if (typing) clear();
+      else { search.current?.focus(); search.current?.select(); }
+      return;
+    }
+    const open = typing && event.key === "Enter";
+    if (!open && event.key !== "ArrowDown" && event.key !== "ArrowUp" &&
+        (typing || (event.key !== "Home" && event.key !== "End"))) return;
+    const rows = Array.from(list.current?.querySelectorAll<HTMLElement>("details > summary") ?? []);
+    if (!rows.length) return;
+    event.preventDefault();
+    const up = event.key === "ArrowUp";
+    const current = rows.indexOf(event.target as HTMLElement);
+    if (up && current === 0) return search.current?.focus();
+    const index = event.key === "Home" ? 0 : event.key === "End" || (typing && up) ? rows.length - 1 :
+      Math.min(rows.length - 1, current + (up ? -1 : 1));
+    const row = rows[index];
+    if (open) row.closest("details")!.open = true;
+    row.focus();
+    row.scrollIntoView({ block: "nearest" });
+  }
   useEffect(() => {
     const controller = new AbortController();
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30000)]);
@@ -99,26 +157,27 @@ function Comparison({ url, onRestored, ...sides }: Sides & { url: string; onRest
   </div>;
   if (!files) return <p role="status">正在读取变更…</p>;
   if (!files.length) return <p role="status">两个版本的文件内容相同。</p>;
-  const search = query.trim().toLowerCase();
-  const visible = files.filter(file => (kind === "all" || file.status === kind) &&
-    file.path.toLowerCase().includes(search));
+  const visible = matches.filter(file => kind === "all" || file.status === kind);
   return <>
     <div className="delivery-summary">
-      <span role="status">共 {files.length} 个变更文件{(search || kind !== "all") && ` · 匹配 ${visible.length} 个`}</span>
-      <input className="search-input" type="search" aria-label="筛选变更路径" placeholder="筛选文件路径…"
-        value={query} onChange={e => setQuery(e.target.value)} />
+      <span role="status">共 {files.length} 个变更文件{(path || kind !== "all") && ` · 匹配 ${visible.length} 个`}</span>
+      <input ref={search} className="search-input" type="search" aria-label="筛选变更路径" placeholder="搜路径，空格分词"
+        title="空格分隔多个关键词，↑ ↓ 浏览，Enter 打开首项，Esc 清空筛选"
+        autoComplete="off" autoCapitalize="none" spellCheck={false} maxLength={2048} enterKeyHint="search"
+        value={query} onChange={e => setQuery(e.target.value)} onKeyDown={navigate} />
+      {(query || kind !== "all") && <button type="button" className="button compact" onClick={clear}>清空筛选</button>}
       <div className="filter-tabs" role="group" aria-label="变更类型">
         <button type="button" className="filter-tab" aria-pressed={kind === "all"} onClick={() => setKind("all")}>全部</button>
         {Object.entries(changes).map(([key, value]) =>
           <button key={key} type="button" className="filter-tab" aria-pressed={kind === key}
-            onClick={() => setKind(key)}>{value} {files.filter(f => f.status === key).length}</button>)}
+            onClick={() => setKind(key)}>{value} {matches.filter(f => f.status === key).length}</button>)}
       </div>
     </div>
-    <div className="delivery-changes">
-      {visible.map(file => <FileChange key={file.path} file={file} {...sides} onRestored={onRestored} />)}
-      {!visible.length && <div className="delivery-file-actions">无匹配文件
-        <button className="button compact" type="button" onClick={() => { setKind("all"); setQuery(""); }}>清空筛选</button>
-      </div>}
+    <div className="delivery-changes" ref={list} onKeyDown={navigate}>
+      {visible.map(file => <FileChange key={file.path} file={file} {...sides} highlight={highlight} onRestored={onRestored} />)}
+      {!visible.length && <p className="delivery-no-match">{matches.length
+        ? "此类型下无匹配文件，选择「全部」可查看其他类型。"
+        : "无匹配文件，请调整路径关键词或清空筛选。"}</p>}
     </div>
   </>;
 }

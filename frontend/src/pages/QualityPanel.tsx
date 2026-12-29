@@ -1,6 +1,7 @@
-import { useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { downloadProjectReport, fetchProjectReport, type Task } from "../api";
 import Icon from "../components/Icon";
+import { escapeSearch } from "./textSearch";
 import "./QualityPanel.css";
 
 const states: Record<string, string> = {
@@ -66,47 +67,97 @@ function reviewIssue(item: unknown, index: number) {
     search: [location, description, suggestion].join(" ").toLowerCase() };
 }
 
+const REVIEW_PAGE_SIZE = 16;
+
 function ReviewIssues({ issues, onLocate }: { issues: unknown[]; onLocate?: Locate }) {
   const rows = useMemo(() => issues.map(reviewIssue), [issues]);
+  const paths = useMemo(() => [...new Set(rows.map(row => row.path).filter(Boolean))].sort(), [rows]);
   const [level, setLevel] = useState("");
+  const [file, setFile] = useState("");
+  const [page, setPage] = useState(0);
   const [query, setQuery] = useState("");
   const details = useRef<HTMLDetailsElement>(null);
   const input = useRef<HTMLInputElement>(null);
-  const term = query.trim().toLowerCase();
-  const shown = rows.filter(row => (!level || row.level === level) && row.search.includes(term));
+  const first = useRef<HTMLLIElement>(null);
+  const terms = [...new Set(query.toLowerCase().split(/\s+/).filter(Boolean))];
+  const pattern = terms.length ? new RegExp("(" + terms.map(escapeSearch).join("|") + ")", "giu") : null;
+  const highlight = (text: string) => pattern ? text.split(pattern).map((part, i) =>
+    i % 2 ? <mark key={i}>{part}</mark> : part) : text;
+  const selected = paths.length > 1 && paths.includes(file) ? file : "";
+  const activeLevel = rows.some(row => row.level === level) ? level : "";
+  const shown = rows.filter(row => (!activeLevel || row.level === activeLevel) && (!selected || row.path === selected)
+    && terms.every(term => row.search.includes(term)));
+  const last = Math.max(0, Math.ceil(shown.length / REVIEW_PAGE_SIZE) - 1);
+  const current = Math.min(page, last);
+  const start = current * REVIEW_PAGE_SIZE;
+  const visible = shown.slice(start, start + REVIEW_PAGE_SIZE);
+  const focusResult = useRef(false);
+  useLayoutEffect(() => {
+    if (focusResult.current) first.current?.focus();
+    focusResult.current = false;
+  }, [current]);
+  function jump(next: number) {
+    focusResult.current = true;
+    setPage(next);
+  }
   return <>
     <div className="review-filters" role="group" aria-label="问题严重度统计">
       {[["", "全部"], ...severity].map(([key, title]) => {
         const count = key ? rows.filter(row => row.level === key).length : rows.length;
-        return count > 0 && <button key={key} type="button" data-level={key} aria-pressed={key === level}
+        return count > 0 && <button key={key} type="button" data-level={key} aria-pressed={key === activeLevel}
           onClick={() => {
             setLevel(key);
+            setPage(0);
             if (details.current) details.current.open = true;
           }}>{title} {count}</button>;
       })}
     </div>
     <details className="task-diagnostic review-issues" ref={details}>
       <summary>查看问题（{issues.length}）</summary>
-      <input type="search" className="search-input" ref={input} aria-label="搜索审查问题"
-        placeholder="搜索文件、描述或建议" value={query} onChange={e => setQuery(e.target.value)} />
+      {paths.length > 1 && <select aria-label="按文件筛选审查问题" value={selected}
+        onChange={e => { setFile(e.target.value); setPage(0); }}>
+        <option value="">全部文件</option>
+        {paths.map(path => <option key={path}>{path}</option>)}
+      </select>}
+      <input type="search" className="search-input" ref={input} aria-label="搜索审查问题" maxLength={128}
+        placeholder="搜索文件、描述或建议" value={query} onChange={e => { setQuery(e.target.value); setPage(0); }}
+        onKeyDown={e => {
+          if (e.nativeEvent.isComposing || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+          if (e.key === "Enter") first.current?.focus();
+          else if (e.key === "PageDown" && current < last) setPage(current + 1);
+          else if (e.key === "PageUp" && current > 0) setPage(current - 1);
+          else return;
+          e.preventDefault();
+        }} />
+      <small>空格组合关键词，回车定位本页首项</small>
       <div className="review-matches">
-        <span role="status">{shown.length ? `显示 ${shown.length} / ${issues.length} 项` : "没有匹配的问题"}</span>
-        {(query || level) && <button type="button" className="button compact" onClick={() => {
-          setLevel(""); setQuery(""); input.current?.focus();
+        <span role="status">{shown.length ? `匹配 ${shown.length} / ${issues.length} 项` : "没有匹配的问题"}
+          {last > 0 && ` · 第 ${current + 1} / ${last + 1} 页`}</span>
+        {(query || activeLevel || selected) && <button type="button" className="button compact" onClick={() => {
+          setLevel(""); setFile(""); setPage(0); setQuery(""); input.current?.focus();
         }}>清空筛选</button>}
       </div>
-      <ol>{shown.map(row => <li key={row.index} value={row.index + 1}>
+      {last > 0 && <div className="review-pages">
+        <button type="button" className="button compact" disabled={!current} onClick={() => jump(current - 1)}>上一页</button>
+        <button type="button" className="button compact" disabled={current === last} onClick={() => jump(current + 1)}>下一页</button>
+      </div>}
+      <ol onKeyDown={e => {
+        if (e.key === "Escape") input.current?.focus();
+      }}>{visible.map((row, index) => <li key={row.index} ref={index === 0 ? first : undefined}
+        tabIndex={-1} value={row.index + 1}>
         <div className="review-location">
           <b data-level={row.level}>{row.level === "other" ? row.label || "未分级" : severity.get(row.level)}</b>
-          {row.location && <code>{row.location}</code>}
+          {row.location && <code>{highlight(row.location)}</code>}
           {onLocate && row.path && <button type="button" className="button compact"
             aria-label={`查看源码 · ${row.location}`} onClick={() => onLocate(row.path, row.line)}>
             查看源码 <Icon name="arrow" size={14} />
           </button>}
         </div>
-        <p>{row.description}</p>
-        {row.suggestion && <p className="review-suggestion">建议：{row.suggestion}</p>}
+        <p>{highlight(row.description)}</p>
+        {row.suggestion && <p className="review-suggestion">建议：{highlight(row.suggestion)}</p>}
       </li>)}</ol>
+      {visible.length > 5 && <button type="button" className="button compact"
+        onClick={() => input.current?.focus()}>回到筛选</button>}
     </details>
   </>;
 }

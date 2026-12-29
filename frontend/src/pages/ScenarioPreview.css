@@ -1,0 +1,68 @@
+.scenario-columns {
+  display: grid;
+  gap: 18px;
+  grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.5fr);
+}
+.scenario-preview {
+  padding: 16px;
+  border-radius: var(--radius-sm);
+  background: linear-gradient(132deg, #273760, #17213e);
+  color: #f7f7fc;
+  color-scheme: dark;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 14px;
+}
+.scenario-preview header {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px;
+}
+.scenario-preview header strong { font-size: 15px; }
+.scenario-preview header span, .scenario-preview dt { font-size: 12px; color: #c2cde7; }
+.scenario-steps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+.scenario-steps:has(:last-child:nth-child(4)) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.scenario-steps button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  border: 1px solid #647292;
+  color: inherit;
+  background: #ffffff09;
+  border-radius: 8px;
+  font-size: 13px;
+}
+.scenario-steps button span { font: 600 11px var(--font-mono); }
+.scenario-steps button:is(:hover, :focus-visible) { border-color: #ffd488; }
+.scenario-steps button:focus-visible { outline: 2px solid white; outline-offset: 1px; }
+.scenario-steps button[aria-pressed="true"] { color: #192445; background: #ffd488; font-weight: 700; }
+.scenario-detail { line-height: 1.65; min-height: 3.3em; }
+.scenario-detail strong { color: #ffd488; margin-inline-end: 8px; }
+.scenario-preview dl {
+  margin: 12px 0 0;
+  padding-top: 12px;
+  border-top: 1px solid #ffffff38;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+.scenario-preview dd { margin: 4px 0 0; font: 650 20px var(--font-mono); }
+@media (max-width: 940px) {
+  .scenario-columns { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+}
+@media (max-width: 680px) {
+  .scenario-steps button { min-height: 44px; }
+  .scenario-preview { padding: 12px; gap: 10px; }
+}
+@media (max-width: 410px) {
+  .scenario-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

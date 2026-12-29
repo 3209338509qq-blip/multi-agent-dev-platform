@@ -1,0 +1,300 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>光幕 · 票务回放</title>
+<style>
+* { box-sizing:border-box; min-width:0 }
+:root {
+  color-scheme:light dark;
+  --paper:light-dark(#f5f2ec,#0d1628); --panel:light-dark(#fffdf8,#162339);
+  --ink:light-dark(#172b4d,#f4f4ff); --dim:light-dark(#55627a,#afbdd6); --line:light-dark(#d9dce1,#34435c);
+  --blue:light-dark(#315aaf,#a9caff); --good:light-dark(#166c5e,#74dbbe); --alert:light-dark(#984505,#ffc475);
+  --mono:ui-monospace, "SF Mono", Consolas, monospace;
+}
+body,h1,h2,p,dl,dd,ul { margin:0; padding:0 }
+body { background:var(--paper); color:var(--ink); font:15px/1.5 system-ui,sans-serif; overflow-wrap:anywhere }
+main { max-width:1140px; margin:auto; padding:clamp(12px,3vw,40px) }
+header,.line,.tools,.legend,.notes,.badges { display:flex; align-items:center; gap:12px; flex-wrap:wrap }
+header,.line,.legend,.notes { justify-content:space-between }
+header { margin:6px 0 20px }
+h1 { font:680 clamp(25px,3vw,35px)/1.25 Georgia,"Songti SC",serif; letter-spacing:.035em }
+h2 { font-size:17px }
+small,footer,dt { color:var(--dim); font-size:13px }
+code,.count,dd,.seat { font-family:var(--mono); font-weight:600 }
+.badges { color:var(--dim); font-size:13px; gap:9px }
+.badges::before { content:""; width:7px; height:7px; border-radius:50%; background:var(--good) }
+.badges code { padding-left:10px; border-left:1px solid var(--line) }
+.panel,.hall { background:var(--panel); border:1px solid var(--line); border-radius:20px; padding:clamp(14px,2vw,24px) }
+.track { display:grid; grid-template-columns:auto 1fr auto; gap:8px 16px; align-items:center }
+button,select,input { margin:0; font:inherit; color:inherit; cursor:pointer; max-width:100% }
+button,select { min-height:44px; background:var(--panel); border:1px solid var(--line); border-radius:11px; padding:7px 12px }
+:focus-visible { outline:3px solid var(--blue); outline-offset:3px }
+button:disabled,select:disabled { opacity:.5; cursor:default }
+button:enabled:hover,select:enabled:hover { border-color:var(--blue) }
+select {
+  appearance:none; text-overflow:ellipsis; padding-right:34px;
+  background-image:linear-gradient(45deg,transparent 50%,currentColor 50%),linear-gradient(135deg,currentColor 50%,transparent 50%);
+  background-position:right 17px center,right 12px center;
+  background-size:5px 5px; background-repeat:no-repeat;
+}
+.tools { gap:6px }
+#steps { width:100% }
+#next { background:#274e9d; border-color:transparent; color:white }
+#conflict { color:var(--alert) }
+#position { accent-color:var(--blue); width:100%; height:30px; grid-column:1 / -1 }
+#summary { color:var(--good); font-weight:600; grid-column:1 / -1 }
+#summary[data-warning=true] { color:var(--alert) }
+.section-head { margin:20px 0 12px }
+#show { margin-left:8px; font-family:var(--mono) }
+.columns { display:grid; grid-template-columns:1.15fr 1fr; gap:16px; align-items:start }
+.hall {
+  color:#f8faff; color-scheme:dark; border-color:#2d4168;
+  background:radial-gradient(ellipse 70% 60% at 50% 5%, #244579 0%, transparent 90%), #101e37;
+  --dim:#b7c8e4; --blue:#ffca7b;
+}
+.stage { margin:0 auto 18px; text-align:center; color:#ffe0a4; font-size:12px; letter-spacing:.4em; width:83% }
+.stage::after {
+  display:block; content:""; height:14px; border-top:3px solid #ffdc98; border-radius:60%;
+  box-shadow:0 -7px 15px -6px #ffe79c59; margin-top:10px;
+}
+#seats { display:grid; grid-template-columns:repeat(3,1fr) .23fr repeat(3,1fr); gap:clamp(4px,1vw,12px); max-width:402px; margin:auto }
+.seat {
+  border:1px solid #5a7093; background:#263b5b; color:#e0eafa; padding:7px 0;
+  border-radius:11px 11px 6px 6px; box-shadow:inset 0 -4px 0 #09162f33;
+  font-size:clamp(12px,1.8vw,16px); min-height:46px;
+}
+.seat:nth-child(6n + 4) { grid-column:5 }
+[data-state=locked] { background:#ffc576; color:#572e10; border-color:#ffc576 }
+[data-state=valid] { background:#88e3c9; color:#053936; border-color:#88e3c9 }
+[data-state=used] { background:#b2bffc; color:#202c64; border-color:#b2bffc }
+.seat[aria-pressed=true] { outline:2px solid white; outline-offset:2px }
+.seat:focus-visible { outline:3px solid #ffc576; outline-offset:3px }
+.legend { margin:20px auto; max-width:402px; color:var(--dim); font-size:13px; gap:8px }
+.legend span { display:flex; align-items:center; gap:5px }
+.legend i { display:inline-block; border-radius:3px; width:10px; height:10px }
+.legend i[data-state=free] { background:#263b5b; border:1px solid #7896c4 }
+#detail { color:#fff; padding-top:15px; border-top:1px solid #3a4d6d }
+.hall small { display:block; margin-top:6px }
+.totals { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin:14px 0 20px }
+dd { font-size:clamp(17px,2.25vw,28px); letter-spacing:-.04em; line-height:1.25; padding-top:6px }
+.totals div:last-child { color:var(--good) }
+#journal { margin-top:8px; list-style:none; max-height:240px; overflow:auto }
+#journal li { padding:11px 0; border-top:1px solid var(--line) }
+#journal code { color:var(--good) }
+#journal code[data-refund=true] { color:var(--alert) }
+#orders { display:grid; gap:12px; grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr)) }
+article p { margin-top:8px }
+article .line { color:var(--blue) }
+article .notes { margin-top:12px; border-top:1px dashed var(--line); padding-top:10px }
+footer { margin:20px 0 6px }
+@media(max-width:920px) {
+  .track { grid-template-columns:auto 1fr }
+  #steps { grid-row:2; grid-column:1 / -1 }
+  .tools { justify-self:end }
+}
+@media(max-width:790px) { .columns { grid-template-columns:1fr } }
+@media(max-width:530px) {
+  .track { grid-template-columns:1fr }
+  .tools { display:grid; grid-template-columns:1fr 1fr 1.4fr; width:100% }
+  .tools button { padding-inline:2px; font-size:14px }
+  #show { max-width:184px }
+  .legend { font-size:12px; gap:4px }
+  .section-head { gap:6px }
+  .seat { min-height:44px }
+  h2 { font-size:16px }
+}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>光幕 · 票务回放</h1>
+    <div class="badges">离线验收 <code id="engine"></code></div>
+  </header>
+  <section class="panel track" aria-label="操作回放">
+    <div><div class="count" id="counter"></div><small id="screen"></small></div>
+    <select id="steps" aria-label="选择操作"></select>
+    <div class="tools">
+      <button id="prev">上一步</button><button id="next">下一步</button><button id="conflict">下一次拦截</button>
+    </div>
+    <input type="range" id="position" aria-label="操作进度" min="1" step="1">
+    <p id="summary" role="status"></p>
+  </section>
+  <div class="line section-head">
+    <label>场次<select id="show"></select></label>
+    <small id="capacity"></small>
+  </div>
+  <div class="columns">
+    <section class="hall" aria-label="当前座位图">
+      <div class="stage">舞台</div>
+      <div id="seats" role="group" aria-label="使用方向键选座查看详情"></div>
+      <div class="legend">
+        <span><i data-state="free"></i>可售</span><span><i data-state="locked"></i>已锁定</span>
+        <span><i data-state="valid"></i>可入场</span><span><i data-state="used"></i>已入场</span>
+      </div>
+      <p id="detail" role="status"></p>
+      <small>点选座位或使用方向键查看票价和所属订单。</small>
+    </section>
+    <section class="panel" aria-labelledby="account">
+      <div class="line"><h2 id="account">本场票款</h2><small>单位为分</small></div>
+      <dl class="totals" id="total">
+        <div><dt>收款</dt><dd></dd></div><div><dt>退款</dt><dd></dd></div><div><dt>净收</dt><dd></dd></div>
+      </dl>
+      <div class="line"><h2>票务流水</h2><small id="movements"></small></div>
+      <ul id="journal" tabindex="0" aria-label="本场流水，按时间倒序"></ul>
+    </section>
+  </div>
+  <div class="line section-head"><h2>本场订单</h2><small id="count"></small></div>
+  <section id="orders" aria-label="本场订单"></section>
+  <footer>回放记录本次浏览器验收中的操作，金额按当前场次累计。前进或后退时自动切到操作涉及的场次，也可以手动切换。页面只读取内嵌的历史快照。</footer>
+</main>
+<script type="application/json" id="evidence">__REPLAY__</script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const {steps, engine} = JSON.parse($("evidence").textContent);
+const currency = n => n.toLocaleString("zh-CN");
+const fields = ["charged", "refunded", "net"];
+const statusNames = {held:"已锁座", paid:"已收款", cancelled:"已取消"};
+const states = {free:"可售", locked:"已锁定", valid:"可入场", used:"已入场", refunded:"已退票", released:"已释放"};
+const kinds = {move:"换座", refund:"退票", check:"核销"};
+const places = Array.from({length:18}, (_,i) => "ABC"[Math.floor(i/6)] + (i%6+1));
+let index = 0;
+let chosen = 0;
+
+function el(tag, text, name) {
+  const node = document.createElement(tag);
+  node.textContent = text;
+  if (name) node.className = name;
+  return node;
+}
+function orderCard(row) {
+  const card = el("article", "", "panel");
+  const head = el("div", "", "line");
+  head.append(el("code", row.ref), el("strong", statusNames[row.status]));
+  card.append(head);
+  row.tickets.forEach(({seat,price,state},i) => {
+    const original = row.seats[i];
+    const route = original === seat ? seat : original + " → " + seat;
+    card.append(el("p", route + " · " + states[state] + " · " + currency(price) + " 分"));
+  });
+  card.append(el("small", "收款 " + currency(row.charged) + "　退款 " + currency(row.refunded) + "　净收 " + currency(row.net), "notes"));
+  return card;
+}
+function movement(row) {
+  const item = el("li", "");
+  const label = el("div", "", "line");
+  const amount = el("code", (row.delta > 0 ? "+" : "") + currency(row.delta));
+  amount.dataset.refund = row.delta < 0;
+  label.append(el("b", kinds[row.kind] + " · " + row.seat + (row.target ? " → " + row.target : "")), amount);
+  item.append(label, el("small", "订单 " + row.order + " · 流水 " + row.ref));
+  return item;
+}
+function selectSeat(i) {
+  chosen = i;
+  const seats = $("seats").children;
+  for (const [j,seat] of Array.from(seats).entries()) {
+    seat.tabIndex = i === j ? 0 : -1;
+    seat.setAttribute("aria-pressed", i === j);
+  }
+  $("detail").textContent = seats[i].getAttribute("aria-label");
+}
+for (const [i,name] of places.entries()) {
+  const button = el("button", name, "seat");
+  button.onclick = () => selectSeat(i);
+  button.onkeydown = event => {
+    const offset = {ArrowLeft:-1, ArrowRight:1, ArrowDown:6, ArrowUp:-6}[event.key];
+    if (!offset) return;
+    event.preventDefault();
+    if (places[i+offset]) {
+      selectSeat(i+offset);
+      $("seats").children[chosen].focus();
+    }
+  };
+  $("seats").append(button);
+}
+function render() {
+  const snapshot = steps[index];
+  const show = snapshot.shows.find(row => row.code === $("show").value);
+  const rows = snapshot.orders.filter(row => row.show === show?.code);
+  const refs = new Set(rows.map(row => row.ref));
+  const journal = snapshot.actions.filter(row => refs.has(row.order));
+  const taken = new Map();
+  for (const row of rows) {
+    for (const {seat,state} of row.tickets) {
+      if (["locked","valid","used"].includes(state)) taken.set(seat, {ref:row.ref, state});
+    }
+  }
+  $("capacity").textContent = show ? "可售 " + (18 - taken.size) + " / 18 座" : "尚未开设场次";
+  for (const [i,seat] of places.entries()) {
+    const ticket = taken.get(seat);
+    const button = $("seats").children[i];
+    button.disabled = !show;
+    button.dataset.state = show ? ticket?.state || "free" : "none";
+    const price = show ? " · " + currency((3 - Math.floor(i/6)) * show.base) + " 分" : "";
+    const owner = ticket ? " · 订单 " + ticket.ref : "";
+    button.setAttribute("aria-label", show ? seat + " · " + states[button.dataset.state] + price + owner : "请先选择有场次的步骤");
+  }
+  selectSeat(chosen);
+  fields.forEach((key,i) => {
+    $("total").querySelectorAll("dd")[i].textContent = currency(rows.reduce((sum,row)=>sum+row[key],0));
+  });
+  $("count").textContent = rows.length + " 张 · 最新创建在前";
+  $("orders").replaceChildren(...(rows.length ? rows.map(orderCard) : [el("p","暂无订单")]));
+  $("movements").textContent = journal.length + " 笔";
+  $("journal").replaceChildren(...(journal.length ? journal.map(movement) : [el("li","暂无换座、退票或核销记录")]));
+  $("journal").scrollTop = 0;
+}
+// A changed order can belong to an earlier show than the newest listing.
+let current;
+const focusShows = steps.map((snapshot,i) => {
+  const previous = steps[i-1];
+  if (!previous || previous.shows.length !== snapshot.shows.length) current = snapshot.shows[0]?.code;
+  else {
+    const old = new Map(previous.orders.map(row => [row.ref, row]));
+    const changed = snapshot.orders.find(row => JSON.stringify(row) !== JSON.stringify(old.get(row.ref)));
+    current = changed?.show ?? current;
+  }
+  return current;
+});
+function seek(i) {
+  if (!steps[i]) return;
+  index = i;
+  const {step,reason,width,shows} = steps[i];
+  $("counter").textContent = "第 " + (i+1) + " / " + steps.length + " 步";
+  $("screen").textContent = "视口 " + width + " px";
+  $("steps").selectedIndex = i;
+  $("position").value = i+1;
+  $("position").setAttribute("aria-valuetext", (i+1) + " · " + step);
+  $("prev").disabled = i === 0;
+  $("next").disabled = i === steps.length-1;
+  $("summary").dataset.warning = Boolean(reason);
+  $("summary").textContent = reason ? "已拦截 · " + reason + "，账本未变更" : "已核对 · " + step;
+  $("show").replaceChildren(...(shows.length ? shows.map(row => new Option(row.code, row.code)) : [new Option("暂无场次","")]));
+  $("show").disabled = !shows.length;
+  $("show").value = focusShows[i] || "";
+  if (i > 0 && steps[i-1].actions.length < steps[i].actions.length) {
+    const change = steps[i].actions[0];
+    chosen = places.indexOf(change.target || change.seat);
+  }
+  render();
+}
+$("show").onchange = render;
+$("engine").textContent = engine === "webkit" ? "WebKit" : "Chromium";
+steps.forEach(({step,reason},i) => $("steps").add(new Option((i+1) + " · " + step + (reason ? " · 拦截" : ""),i)));
+$("steps").onchange = () => seek($("steps").selectedIndex);
+$("position").max = steps.length;
+$("position").oninput = () => seek(Number($("position").value)-1);
+$("prev").onclick = () => seek(index-1);
+$("next").onclick = () => seek(index+1);
+const conflicts = steps.flatMap((s,i) => s.reason ? [i] : []);
+$("conflict").disabled = !conflicts.length;
+$("conflict").onclick = () => seek(conflicts.find(i => i>index) ?? conflicts[0]);
+const firstMove = steps.findIndex(step => step.actions.some(row => row.kind === "move"));
+seek(firstMove < 0 ? steps.length - 1 : firstMove);
+</script>
+</body>
+</html>

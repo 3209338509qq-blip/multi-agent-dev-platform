@@ -296,3 +296,44 @@ test("rental preview and live API index navigate the original editable brief wit
   assert.equal(submissions.length, 0);
   assert.deepEqual(errors, []);
 });
+
+test("template walkthroughs explain balances without changing the draft or starting work", { timeout: 30000 }, async t => {
+  const { page, button, requirement, errors, submissions, fits, evidence } = await openCreator(t);
+  const demo = page.getByRole("region", { name: "流程演练" });
+  const item = label => demo.getByRole("button", { name: label, exact: true });
+  await button("新建项目").click();
+  await requirement.fill("自己的草稿");
+  await button("预览模板").press("Enter");
+  for (const [preset, cases] of [
+    ["演出票务", [["锁座", 0, 0, 0], ["收款", 4000, 0, 4000], ["退差价", 4000, 1000, 3000],
+      ["补差价", 6000, 1000, 5000], ["退票", 6000, 3000, 3000], ["核销", 6000, 3000, 3000]]],
+    ["设备租赁", [["预订", 4500, 0, 0], ["领用", 4500, 7000, 0], ["归还", 4500, 2000, 4750], ["结清", 4500, 0, 6750]]],
+    ["订单履约", [["入库", 10, 4, 0], ["预留", 4, 1, 9], ["发货", 4, 1, 0], ["退货", 6, 1, 0]]],
+  ]) {
+    await button(preset).press("Enter");
+    assert.equal(await item(cases[0][0]).getAttribute("aria-pressed"), "true");
+    for (const [label, ...values] of cases) {
+      await item(label).press("Space");
+      assert.deepEqual((await demo.locator("dd").allTextContents()).map(Number), values);
+      assert.equal(await demo.locator('[aria-pressed="true"]').count(), 1);
+      assert.equal(await item(label).getAttribute("aria-pressed"), "true");
+    }
+    for (const width of [320, 390, 411, 768, 941, 1024, 1440]) {
+      await page.setViewportSize({ width, height: 860 });
+      assert(await fits(), preset + " at " + width);
+      assert(await demo.evaluate(el => [el, ...el.querySelectorAll("button, dl")].every(n => n.scrollWidth <= n.clientWidth + 1)));
+    }
+  }
+  await button("演出票务").press("Enter");
+  assert.equal(await item("锁座").getAttribute("aria-pressed"), "true");
+  await item("退差价").click();
+  if (evidence) await page.locator("#template-preview").screenshot({ path: join(evidence, "scenario-preview.png") });
+  await button("多仓调拨").click();
+  assert.equal(await demo.count(), 0);
+  await button("演出票务").click();
+  await item("核销").press("Escape");
+  assert.equal(await demo.count(), 0);
+  assert(await button("预览模板").evaluate(el => el === document.activeElement));
+  assert.equal(await requirement.inputValue(), "自己的草稿");
+  assert.deepEqual({ submissions, errors }, { submissions: [], errors: [] });
+});

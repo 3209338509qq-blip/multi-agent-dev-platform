@@ -42,12 +42,15 @@ export default function SourceViewer({ content, wrap, initialLine }: { content: 
   const activeHit = useRef<HTMLButtonElement>(null);
   const focus = useRef<"hit" | "source" | null>(null);
   const listId = useId();
+  const jumpId = useId();
   const [matchCase, setMatchCase] = useState(false);
   const [showList, setShowList] = useState(false);
   const [query, setQuery] = useState("");
   const [index, setIndex] = useState(0);
   const [target, setTarget] = useState(initialLine);
   const [jumping, setJumping] = useState(false);
+  const [invalid, setInvalid] = useState(false);
+  const [savedHit, setSavedHit] = useState<{ query: string; index: number; matchCase: boolean }>();
   // A bare CR in a DOM text node occupies no line in <pre>. Keep offsets and
   // CRLF pairs intact, and leave the original clipboard/download data untouched.
   const display = useMemo(() => content.replace(/\r(?!\n)/g, "\n"), [content]);
@@ -65,6 +68,11 @@ export default function SourceViewer({ content, wrap, initialLine }: { content: 
   const length = target && current >= 0
     ? content.slice(current, starts[target]).replace(/(?:\r\n?|\n)$/, "").length : query.length;
   const line = target || lineAt(starts, current);
+  const selectedLine = target && current >= 0 ? target : undefined;
+
+  useLayoutEffect(() => {
+    if (jumping) number.current?.select();
+  }, [jumping]);
 
   useLayoutEffect(() => {
     if (focus.current === "hit") activeHit.current?.focus();
@@ -79,7 +87,24 @@ export default function SourceViewer({ content, wrap, initialLine }: { content: 
       pane.scrollTop += hit.top - box.top - (pane.clientHeight - hit.height) / 2;
     if (hit.left < box.left || hit.right > box.right)
       pane.scrollLeft += hit.left - box.left - Math.max(0, (pane.clientWidth - hit.width) / 2);
-  }, [current, query, wrap, jumping, expanded]);
+  }, [current, query, wrap, jumping, expanded, target]);
+
+  function openJump() {
+    setShowList(false);
+    setInvalid(false);
+    setJumping(true);
+    if (jumping) number.current?.select();
+  }
+
+  function goToLine(next: number) {
+    if (next < 1 || next > starts.length || !Number.isInteger(next)) return;
+    if (offsets.length) setSavedHit({ query, index, matchCase });
+    setTarget(next);
+    setQuery("");
+    setIndex(0);
+    setJumping(false);
+    viewport.current?.focus({ preventScroll: true });
+  }
 
   function move(step: number) {
     if (offsets.length) setIndex(i => (i + step + offsets.length) % offsets.length);
@@ -99,9 +124,12 @@ export default function SourceViewer({ content, wrap, initialLine }: { content: 
       const mod = event.metaKey || event.ctrlKey;
       if (mod && event.key.toLowerCase() === "g") {
         event.preventDefault();
-        setShowList(false);
-        setJumping(true);
-        number.current?.select();
+        openJump();
+      } else if (event.target === viewport.current && selectedLine && !jumping && !event.shiftKey &&
+          event.altKey && !mod && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
+        // Plain arrows still scroll within long, wrapped lines.
+        event.preventDefault();
+        goToLine(selectedLine + (event.key === "ArrowUp" ? -1 : 1));
       } else if ((mod && event.key.toLowerCase() === "f") || ((jumping || expanded) && event.key === "Escape")) {
         event.preventDefault();
         setJumping(false);
@@ -118,6 +146,7 @@ export default function SourceViewer({ content, wrap, initialLine }: { content: 
         event.preventDefault();
         setShowList(false);
         setTarget(undefined);
+        setSavedHit(undefined);
         setQuery("");
         setIndex(0);
         input.current?.focus();
@@ -130,6 +159,7 @@ export default function SourceViewer({ content, wrap, initialLine }: { content: 
             spellCheck={false} autoComplete="off" autoCapitalize="none" enterKeyHint="search"
             value={query} maxLength={512} onChange={event => {
               setTarget(undefined);
+              setSavedHit(undefined);
               setJumping(false);
               if (!event.target.value) setShowList(false);
               setQuery(event.target.value);
@@ -145,6 +175,22 @@ export default function SourceViewer({ content, wrap, initialLine }: { content: 
               "第 " + line + " 行 · " + (index + 1) + "/" + offsets.length}
           </span>
           <div className="source-controls">
+            {selectedLine && !jumping && <>
+              <button type="button" className="button compact" aria-label="上一行" title="上一行 (Alt+↑)"
+                disabled={selectedLine === 1} onClick={() => goToLine(selectedLine - 1)}>↑</button>
+              <button type="button" className="button compact" aria-label="下一行" title="下一行 (Alt+↓)"
+                disabled={selectedLine === starts.length} onClick={() => goToLine(selectedLine + 1)}>↓</button>
+              {savedHit ? <button type="button" className="button compact source-list-toggle" onClick={() => {
+                setTarget(undefined);
+                setQuery(savedHit.query);
+                setMatchCase(savedHit.matchCase);
+                setIndex(savedHit.index);
+                setSavedHit(undefined);
+                input.current?.focus({ preventScroll: true });
+              }}>返回匹配</button> : initialLine && initialLine !== selectedLine && initialLine <= starts.length &&
+                <button type="button" className="button compact source-list-toggle"
+                  onClick={() => goToLine(initialLine)}>返回审查行</button>}
+            </>}
             {query && <>
               <button type="button" className="button compact" aria-label="上一处" title="上一处 (Shift+Enter)"
                 disabled={offsets.length < 2} onClick={() => move(-1)}>↑</button>
@@ -155,8 +201,8 @@ export default function SourceViewer({ content, wrap, initialLine }: { content: 
                 title="查看匹配位置及上下文" onClick={() => { setJumping(false); setShowList(!expanded); }}>列表</button>
             </>}
             <button type="button" className="button compact source-jump-toggle" aria-label="跳转到行"
-              aria-expanded={jumping} title="跳转到行 (⌘G / Ctrl+G)"
-              onClick={() => { setShowList(false); setJumping(!jumping); }}>行号</button>
+              aria-expanded={jumping} aria-controls={jumping ? jumpId : undefined} title="跳转到行 (⌘G / Ctrl+G)"
+              onClick={() => jumping ? setJumping(false) : openJump()}>行号</button>
           </div>
         </div>
       </div>
@@ -190,18 +236,28 @@ export default function SourceViewer({ content, wrap, initialLine }: { content: 
           </button>;
         })}
       </div>}
-      {jumping && <form className="source-jump" onSubmit={event => {
+      {jumping && <form id={jumpId} className="source-jump" noValidate onSubmit={event => {
         event.preventDefault();
         if (!number.current) return;
-        setTarget(number.current.valueAsNumber);
-        setIndex(0);
-        setQuery("");
-        setJumping(false);
-        viewport.current?.focus({ preventScroll: true });
+        const value = number.current.value.trim();
+        if (!/^\d+$/.test(value) || Number(value) < 1 || Number(value) > starts.length) {
+          setInvalid(true);
+          number.current.select();
+          return;
+        }
+        goToLine(Number(value));
       }}>
-        <input ref={number} type="number" inputMode="numeric" min={1} max={starts.length} required autoFocus
-          aria-label="目标行号" placeholder={"1 – " + starts.length} />
-        <button className="button compact" type="submit">定位</button>
+        <input ref={number} type="number" min={1} max={starts.length} inputMode="numeric" enterKeyHint="go"
+          required autoFocus autoComplete="off"
+          aria-label="目标行号" aria-describedby={jumpId + "-hint"} aria-invalid={invalid}
+          defaultValue={line && current >= 0 ? line : ""} placeholder={"1 – " + starts.length}
+          onChange={() => setInvalid(false)} />
+        <button className="button compact primary" type="submit">定位</button>
+        <button className="button compact" type="button" onClick={() => goToLine(1)}>首行</button>
+        <button className="button compact" type="button" onClick={() => goToLine(starts.length)}>末行</button>
+        <span id={jumpId + "-hint"} role={invalid ? "alert" : undefined}>
+          {invalid ? "请输入 1 至 " + starts.length + " 的整数" : "共 " + starts.length + " 行 · 定位后用 Alt+↑↓ 逐行查看"}
+        </span>
       </form>}
       <pre ref={viewport} tabIndex={0} data-wrap={wrap} aria-label="文件源码"><code>{current < 0 ? display : <>
         {display.slice(0, current)}

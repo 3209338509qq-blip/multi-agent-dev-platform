@@ -54,6 +54,10 @@ test("quality reports validate evidence and isolate review filters and source ta
       null, "<img src=x>", { severity: "未知".repeat(100), description: "x".repeat(500) },
     ]),
     reviewTask("第二轮", [{ severity: "low", description: "不跟随第一轮筛选" }]),
+    reviewTask("多文件", Array.from({ length: 35 }, (_, i) => ({
+      file: i === 0 ? "frontend/" + "a".repeat(200) + ".js" : i % 2 ? "./backend/api.py" : "src/backend/api.py",
+      line: i + 1, severity: i % 3 ? "medium" : "high", description: "检查 [余额] " + i, suggestion: "保留快照",
+    }))),
   ]);
   await page.goto("http://127.0.0.1:" + vite.httpServer.address().port);
   const panel = page.getByRole("region", { name: "质量报告" });
@@ -88,6 +92,36 @@ test("quality reports validate evidence and isolate review filters and source ta
   assert.deepEqual(await page.evaluate(() => window.calls), [
     ["src/backend/app.py", 12], ["src/frontend/index.html", 4], ["src/frontend/main.js", undefined],
   ]);
+  const many = panel.locator(".quality-result", { has: page.getByText("多文件", { exact: true }) });
+  await many.getByText("查看问题（35）").click();
+  const scope = many.getByRole("combobox", { name: "按文件筛选审查问题" });
+  const box = many.getByRole("searchbox");
+  const rows = many.getByRole("listitem");
+  assert.equal(await scope.locator("option").count(), 3);
+  await scope.selectOption("src/backend/api.py");
+  await box.fill("[余额]  保留快照  API.PY");
+  assert.equal(await rows.count(), 16);
+  assert.equal(await rows.first().locator("mark").count(), 3);
+  await box.press("PageDown");
+  await many.getByText("匹配 34 / 35 项 · 第 2 / 3 页").waitFor();
+  await box.press("PageUp");
+  await many.getByText(/第 1 \/ 3 页/).waitFor();
+  await many.getByRole("button", { name: "下一页" }).press("Enter");
+  assert(await rows.first().evaluate(node => node === document.activeElement && node.value === 18));
+  await page.keyboard.press("Escape");
+  assert(await box.evaluate(node => node === document.activeElement));
+  await box.press("PageDown");
+  await box.press("Enter");
+  assert.equal(await rows.count(), 2);
+  assert(await rows.first().evaluate(node => node === document.activeElement && node.value === 34));
+  await page.keyboard.press(nextControlKey);
+  await page.keyboard.press("Enter");
+  assert.deepEqual(await page.evaluate(() => window.calls.at(-1)), ["src/backend/api.py", 34]);
+  await many.getByRole("button", { name: "高 12" }).click();
+  assert.equal(await rows.count(), 11);
+  await many.getByRole("button", { name: "清空筛选" }).click();
+  assert.equal(await scope.inputValue(), "");
+  assert.equal(await first.getByRole("listitem").count(), 12);
   for (const width of [320, 390, 768, 1280]) {
     await page.setViewportSize({ width, height: 800 });
     await page.emulateMedia({ colorScheme: width === 320 ? "dark" : "light" });
@@ -97,6 +131,7 @@ test("quality reports validate evidence and isolate review filters and source ta
       buttons => buttons.every(button => button.offsetHeight >= 44)));
   }
   if (process.env.MADP_E2E_EVIDENCE_DIR) {
+    await many.getByText("查看问题（35）").click();
     await high.click();
     await panel.screenshot({ path: join(process.env.MADP_E2E_EVIDENCE_DIR, "quality-triage.png") });
   }

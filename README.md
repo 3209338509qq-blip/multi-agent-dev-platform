@@ -21,6 +21,8 @@ macOS 可以双击 [MADP.command](scripts/MADP.command)，或使用 `make macos-
 3. 点击「新建项目」，输入需求或使用模板。可选内置技能和自定义技能，角色匹配时才会加入提示词。
 4. 点击「运行 Agent」。模型会接收需求、技能和相关源码。**只处理允许发送给所选供应商的内容**，并根据下文选择测试环境。
 
+想先了解模板，可在「新建项目」中打开「预览模板」。演出票务、设备租赁和订单履约提供分步演练，点击步骤查看收退款、押金或库存如何变化。演练使用本地示例数据，保留当前草稿。「使用此模板」才会把需求填入编辑区。
+
 ### 无密钥离线演示
 
 ```bash
@@ -163,13 +165,43 @@ make test-frontend
 工作台默认等待模型响应 200 秒，连接阶段最多 15 秒。可通过 `LLM_TIMEOUT_SECONDS` 调整响应超时。真实模型 Compose 验收使用独立的[超时与重试配置](scripts/live_compose.py)。
 
 - `MADP_SMOKE_TIMEOUT_SECONDS` 限制宿主机一次完整请求的时间，单位为秒，范围 30 至 1200，默认 185。测试后端另留 15 秒转发时间。网关自身的超时需单独配置。
-- 可重试的网络请求和普通任务各最多重试 1 次，自动修复最多 2 轮。单次 Agent 执行限时为 `max(1800, 2 × (请求秒数 + 15) + 30)` 秒。设备租赁、订单履约、多仓调拨和活动预约的整个开发阶段限时为 `max(1800, 6 × 请求秒数)` 秒，最长 120 分钟。重试和修复仍计入总时限、12 次请求上限和 Token 预算。
+- 可重试的网络请求和普通任务各最多重试 1 次，自动修复最多 2 轮。单次 Agent 执行限时为 `max(1800, 2 × (请求秒数 + 15) + 30)` 秒。演出票务、设备租赁、订单履约、多仓调拨和活动预约的整个开发阶段限时为 `max(1800, 6 × 请求秒数)` 秒，最长 120 分钟。重试和修复仍计入总时限、12 次请求上限和 Token 预算。
 
 项目指标中的 `total_tokens` 仅包含服务商上报的用量，`estimated_tokens` 汇总已结束运行中未上报部分的本地估算，仅用于预算管理。验收记录的 `model_calls` 按请求记录状态。宿主机转发超时记为 504，其他传输失败记为 502。用 `runs` 查看各任务的尝试次数及结果。
 
 折扣计算器和库存台账支持手动修复。验收前可设置 `MADP_SMOKE_REPAIR_SECONDS=300`（默认 0，最多 300 秒）。第一次开发失败后，脚本会打印临时工作台地址。在窗口期内核对测试输出，通过「成果文件」修正问题，点击「重新运行」。只等待一次，取消或第二次失败时直接退出。脚本不会自行修改断言或发起下一轮开发。手动重跑可能计费，每轮各有预算，两轮开发仍共用 12 次请求和 30 分钟上限。成功后的 `evidence.json` 保留上次失败的事件序号和用量，`budget_used` 是两轮合计。
 
 开发失败或超时时，脚本在清理容器前最多用 15 秒尝试保存 `failure.json` 和 `unfinished.zip`。可通过 `failed_attempts` 追查任务重试前的错误。服务不可用时可能只保留部分信息。
+
+### 试用演出票务工作台
+
+[光幕 · 演出票务](examples/ticket/README.md)提供可点选的座位图、换座补退差价、逐张退票和入场核销。这个独立维护的示例仅在本机模拟记账。首次构建需要下载依赖。
+
+```bash
+make ticket-example
+cd dist/ticket-example
+unzip ticket-compose.zip
+cd ticket-compose
+docker compose up --build -d --wait
+```
+
+打开[售票台](http://127.0.0.1:18089/)即可操作。用 `docker compose down` 停止并保留数据。在仓库根目录运行 `make test-ticket-example`，可以独立验证打包后的应用，包括网络故障、过期快照和跨窗口换座后的误核销保护。
+
+### 演出票务的单次开发验收
+
+先按上文配置真实模型与 Docker。命令会调用模型，可能产生费用。
+
+```bash
+MADP_SMOKE_REPAIR_SECONDS=0 MADP_SMOKE_TIMEOUT_SECONDS=1200 make test-ticket-live
+```
+
+1. Chromium 在全新四服务环境选择[演出票务模板](frontend/src/templates/ticket.json)，核对项目文件和运行记录均为空，只点击一次启动。允许同一轮内的任务重试，不追加人工反馈。
+2. 核对模型生成的至少 16 项业务测试、审查、Git 提交、工作台记录与重复下载。独立部署仅使用原始交付包的前后端代码，不替换为上面的示例。
+3. [独立检查](scripts/verify_ticket.py)通过接口重建账本，核对改签、退票、入场和重放。并发部分共 66 组、每组 8 个请求，包含 24 次并发快照读取。两次重建 API 容器后核对持久性。浏览器分别在桌面与手机宽度操作，核对页面金额、票状态和真实接口返回。
+
+输出在命令打印的 `dist/live/compose-ticket-*/` 目录。保留原始 `delivery.zip` 和 `evidence.json`，在 `report.md` 查看本轮记录，打开 `ticket-replay-chromium.html` 离线回放。通过独立检查后可解压 `ticket-compose.zip` 部署。它和手工维护的示例默认都用 18089 端口，同时运行时请用 `TICKET_PORT=18090 docker compose up --build -d --wait` 为其中一个改端口。
+
+复验无需再次调用模型。将可信的 `delivery.zip` 和 `evidence.json` 复制到 `dist/live` 下的新目录，再运行 `MADP_E2E_BROWSER=webkit make verify-ticket RUN_DIR=dist/live/实际目录名`。请先安装对应浏览器。
 
 ### 试用设备租赁工作台
 

@@ -44,6 +44,7 @@ PM_SYSTEM_PROMPT = """你是一个资深产品经理（PM Agent）。你的任�
 - test 依赖 backend 和 frontend
 - review 依赖 test
 - git 依赖 review
+- 接口和验收条件用简短的自然语言描述，不要复制长段需求或嵌套示例 JSON。每个对象字段需有完整的键、英文冒号和值
 """
 
 
@@ -65,7 +66,10 @@ def _validate_plan(result: dict) -> None:
     if not isinstance(result["project_name"], str) or not result["project_name"].strip():
         invalid.append("project_name")
     requirements = result["requirements"]
-    if not isinstance(requirements, list) or not requirements:
+    if not isinstance(requirements, list) or not requirements or not all(
+        (isinstance(item, str) and item.strip()) or (isinstance(item, dict) and item)
+        for item in requirements
+    ):
         invalid.append("requirements")
     criteria = result["acceptance_criteria"]
     if not isinstance(criteria, list) or not criteria or not all(isinstance(c, str) and c.strip() for c in criteria):

@@ -15,10 +15,12 @@ from delivery_bundle import SOURCES, write_bundle
 from delivery_stack import ROOT, gateway
 from verify_fulfillment import verify_application as verify_orders
 from verify_rental import verify_application as verify_rentals
+from verify_ticket import verify_application as verify_tickets
 
 EXAMPLES = {
     "fulfillment": ("/api/dashboard", verify_orders),
     "rental": ("/api/desk", verify_rentals),
+    "ticket": ("/api/desk", verify_tickets),
 }
 
 

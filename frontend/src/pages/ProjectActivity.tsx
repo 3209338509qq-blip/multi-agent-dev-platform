@@ -31,7 +31,7 @@ export default function ProjectActivity({ tasks, failed, reason, onInspect, onQu
   const error = (typeof reason === "string" && reason.trim()) || relevant.find(t => t.error)?.error;
   const diagnostics = failed ? [error, ...relevant.map(t => t.error)] : [];
   const outputFailure = diagnostics.some(message =>
-    message && /^模型(?:返回的 JSON 未闭合|输出不是有效 JSON|输出达到 token 上限|未返回可解析的正文)/.test(message));
+    message && /^(?:模型(?:返回的 JSON|输出的 JSON|输出不是有效 JSON|输出达到 token 上限|未返回可解析的正文)|JSON missing required fields|需求计划字段为空或格式错误)/.test(message));
   const modelFailure = outputFailure || diagnostics.some(message =>
     message && /模型(?:接口|网关|服务|请求|配置)|API Key/.test(message));
   if (!failed && !relevant.length) return null;

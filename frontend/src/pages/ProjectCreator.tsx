@@ -5,6 +5,7 @@ import { PRESETS, type Preset } from "../templates/presets";
 import type { ReusableBrief } from "../useHashRoute";
 import BriefImport, { type BriefSource } from "./BriefImport";
 import { EndpointIndex, useEndpoints } from "./EndpointIndex";
+import ScenarioPreview from "./ScenarioPreview";
 import "./ProjectCreator.css";
 
 type Draft = { name: string; requirement: string; skillIds: string[] | null };
@@ -104,8 +105,11 @@ function TemplatePicker({ current, preferred, disabled, onApply }: {
       <section id="template-preview" aria-label="模板预览" hidden={!preview}>
         {preview && <>
           <h3 aria-live="polite">{preview.name}</h3>
-          <div key={preview.label} className="template-body" tabIndex={0} aria-label="需求全文" role="region">
-            {preview.requirement.split("\n").map(line => <p key={line}>{line}</p>)}
+          <div key={preview.label} className={"flow" in preview ? "scenario-columns" : undefined}>
+            {"flow" in preview && <ScenarioPreview preset={preview} />}
+            <div className="template-body" tabIndex={0} aria-label="需求全文" role="region">
+              {preview.requirement.split("\n").map(line => <p key={line}>{line}</p>)}
+            </div>
           </div>
           <div className="actions">
             <button type="button" className="button compact" disabled={disabled}

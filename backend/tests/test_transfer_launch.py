@@ -18,6 +18,8 @@ RELAY = {"llm_model": "example-model", "llm_base_url": "http://127.0.0.1:9876/v1
 CONFIG = {"compose_mode": True, "has_api_key": True, "llm_provider": "openai_compatible",
           "llm_model": RELAY["llm_model"], "llm_base_url": RELAY["llm_base_url"],
           "max_parallel_tasks": 1, "project_token_budget": 100000, "debug_max_rounds": 2, "sandbox_backend": "local"}
+TEMPLATES = [("fulfillment", "订单履约", 12), ("rental", "设备租赁", 14), ("ticket", "演出票务", 16)]
+BROWSER_SCENARIOS = ["transfer", *(key for key, _, _ in TEMPLATES)]
 
 
 @pytest.fixture
@@ -27,7 +29,7 @@ def live(monkeypatch):
     return live_compose
 
 
-@pytest.fixture(params=["transfer", "fulfillment", "rental"])
+@pytest.fixture(params=BROWSER_SCENARIOS)
 def scenario(request, live):
     return live.SCENARIOS[request.param]
 
@@ -143,7 +145,7 @@ async def test_single_launch_checks_history_between_browser_actions(live, scenar
     (["--repair-seconds", "10"], "single run"),
     ([], "single run"),
 ])
-@pytest.mark.parametrize("name", ["transfer", "fulfillment"])
+@pytest.mark.parametrize("name", BROWSER_SCENARIOS)
 async def test_cli_refuses_continuation_before_credentials(live, name, monkeypatch, capsys, arguments, error):
     monkeypatch.setattr(sys, "argv", ["live_compose", "--scenario", name, *arguments])
     monkeypatch.setenv("MADP_SMOKE_REPAIR_SECONDS", "0" if arguments else "10")
@@ -153,7 +155,8 @@ async def test_cli_refuses_continuation_before_credentials(live, name, monkeypat
     assert exc.value.code == 2 and error in capsys.readouterr().err
 
 
-async def test_cli_keeps_credentials_in_relay_and_replays_after_teardown(live, monkeypatch, tmp_path):
+@pytest.mark.parametrize("name", BROWSER_SCENARIOS)
+async def test_cli_keeps_credentials_in_relay_and_replays_after_teardown(live, name, monkeypatch, tmp_path):
     from app.agents.test_agent import TestAgent
 
     key = "offline-example"
@@ -172,7 +175,7 @@ async def test_cli_keeps_credentials_in_relay_and_replays_after_teardown(live, m
         if args[0] == "node":
             stages.append("browser")
         else:
-            assert args == [sys.executable, "scripts/verify_fulfillment.py", str(run_dir)]
+            assert args == [sys.executable, f"scripts/verify_{name}.py", str(run_dir)]
             stages.append("replay")
 
     @contextmanager
@@ -184,13 +187,13 @@ async def test_cli_keeps_credentials_in_relay_and_replays_after_teardown(live, m
     async def develop(root, stack, upstream, scenario, repair_seconds, starting_sha):
         nonlocal run_dir
         assert upstream == ("https://model.invalid/v1/chat/completions", "example", key)
-        assert root.parent == tmp_path / "dist/live" and root.name.startswith("compose-fulfillment-")
+        assert root.parent == tmp_path / "dist/live" and root.name.startswith(f"compose-{name}-")
         assert root.is_dir() and not list(root.iterdir())
-        assert scenario == live.FULFILLMENT and repair_seconds == 0 and starting_sha is None
+        assert scenario == live.SCENARIOS[name] and repair_seconds == 0 and starting_sha is None
         run_dir = root
         stages.append("develop")
 
-    monkeypatch.setattr(sys, "argv", ["live_compose", "--scenario", "fulfillment"])
+    monkeypatch.setattr(sys, "argv", ["live_compose", "--scenario", name])
     monkeypatch.setattr(live, "os", SimpleNamespace(environ=env, getenv=env.get))
     monkeypatch.setattr(live, "ROOT", tmp_path)
     monkeypatch.setattr(TestAgent, "preflight", preflight)
@@ -221,7 +224,7 @@ def mock_stack_http(live, monkeypatch, respond):
     ("llm_model", "old-model"), ("llm_model", None), ("llm_base_url", "http://127.0.0.1:1111/v1"),
     ("llm_base_url", None),
 ])
-async def test_fulfillment_checks_relay_config_before_browser_launch(live, monkeypatch, tmp_path, field, value):
+async def test_checks_relay_config_before_browser_launch(live, scenario, monkeypatch, tmp_path, field, value):
     def respond(request):
         if request.url.path == "/api/projects":
             assert request.method == "GET"
@@ -237,7 +240,7 @@ async def test_fulfillment_checks_relay_config_before_browser_launch(live, monke
     run = AsyncMock(side_effect=AssertionError("launched before validating the relay"))
     monkeypatch.setattr(live, "run_project", run)
     with pytest.raises(RuntimeError, match="Compose"):
-        await live.develop(tmp_path, (lambda *_: "127.0.0.1:8000", [], {}), None, live.FULFILLMENT)
+        await live.develop(tmp_path, (lambda *_: "127.0.0.1:8000", [], {}), None, scenario)
     run.assert_not_awaited()
     assert not (tmp_path / "evidence.json").exists()
 
@@ -269,8 +272,55 @@ def browser_evidence(passed):
     runs = [dict(agent_role=role, status="success", model=None if role in ("test", "git") else RELAY["llm_model"])
             for role in roles]
     return dict(fresh_run=dict(initial_files=0, initial_runs=0, starts=1), compose=True, launch="chromium",
-                workbench_verified=True, budget_used=120, estimated=120, reported_tokens=0,
+                workbench_verified=True, repeat_download_verified=True, budget_used=120, estimated=120, reported_tokens=0,
                 model_calls=[200] * 5, delivery=delivery, runs=runs)
+
+
+def scenario_evidence(scenario):
+    evidence = browser_evidence(scenario.minimum_tests)
+    if scenario.template:
+        evidence.update(template=scenario.template, requirement_sha256=sha256(scenario.requirement.encode()).hexdigest())
+    return evidence
+
+
+def test_repeat_download_evidence_is_required_for_new_runs_but_legacy_receipts_still_replay(live, scenario):
+    from delivery_stack import check_browser_origin
+
+    evidence = scenario_evidence(scenario)
+    check_browser_origin(evidence, scenario)
+    for invalid in (False, 1, "true", None):
+        with pytest.raises(SystemExit, match="repeat download"):
+            check_browser_origin(dict(evidence, repeat_download_verified=invalid), scenario)
+
+    del evidence["repeat_download_verified"]
+    if scenario == live.TICKET:
+        with pytest.raises(SystemExit, match="repeat download"):
+            check_browser_origin(evidence, scenario)
+    else:
+        check_browser_origin(evidence, scenario)
+
+
+def test_ticket_delivery_requires_its_own_template_and_every_stage_after_internal_retry(live, tmp_path):
+    from delivery_stack import check_browser_origin, read_delivery
+
+    evidence = scenario_evidence(live.TICKET)
+    evidence["runs"].insert(0, dict(agent_role="pm", status="failed", model=RELAY["llm_model"]))
+    evidence["model_calls"].append(200)
+    check_browser_origin(evidence, live.TICKET)
+    for stage in ("pm", "architect", "backend", "frontend", "test", "review", "git"):
+        runs = [row for row in evidence["runs"] if row["agent_role"] != stage or row["status"] != "success"]
+        with pytest.raises(SystemExit, match="stages"):
+            check_browser_origin(dict(evidence, runs=runs), live.TICKET)
+
+    # Both demos expose /api/desk. A matching checksum and passing test count
+    # cannot substitute for the correct scenario and requirement receipt.
+    (tmp_path / "delivery.zip").write_bytes(b"checked")
+    evidence.update(scenario="rental", delivery_sha256=sha256(b"checked").hexdigest())
+    (tmp_path / "evidence.json").write_text(json.dumps(evidence))
+    with pytest.raises(SystemExit, match="ticket"):
+        read_delivery(tmp_path, "ticket")
+    with pytest.raises(SystemExit, match="template"):
+        check_browser_origin(evidence, live.RENTAL)
 
 
 @pytest.mark.parametrize("invalid", [
@@ -302,7 +352,7 @@ def test_replay_requires_fresh_consistent_evidence(live, invalid):
     ("template", "多仓调拨"), ("template", None),
     ("requirement_sha256", "0" * 64), ("requirement_sha256", None),
 ])
-@pytest.mark.parametrize("key,label,minimum", [("fulfillment", "订单履约", 12), ("rental", "设备租赁", 14)])
+@pytest.mark.parametrize("key,label,minimum", TEMPLATES)
 def test_replay_is_bound_to_the_production_template(live, field, invalid, key, label, minimum):
     from delivery_stack import check_browser_origin
 
@@ -324,7 +374,7 @@ def test_replay_is_bound_to_the_production_template(live, field, invalid, key, l
         check_browser_origin(evidence, scenario)
 
 
-@pytest.mark.parametrize("key,minimum", [("fulfillment", 12), ("rental", 14)])
+@pytest.mark.parametrize("key,minimum", [(key, n) for key, _, n in TEMPLATES])
 @pytest.mark.parametrize("problem", ["missing", "skipped", "sandbox"])
 def test_complete_compose_tests_required(live, key, minimum, problem):
     from delivery_stack import check_browser_origin
@@ -336,8 +386,7 @@ def test_complete_compose_tests_required(live, key, minimum, problem):
         "sandbox": {"sandbox": "docker"},
     }[problem]
     scenario = live.SCENARIOS[key]
-    evidence = browser_evidence(minimum)
-    evidence.update(template=scenario.template, requirement_sha256=sha256(scenario.requirement.encode()).hexdigest())
+    evidence = scenario_evidence(scenario)
     evidence["delivery"]["tests"].update(change)
     if "sandbox" not in change:
         with pytest.raises(RuntimeError, match="business tests"):

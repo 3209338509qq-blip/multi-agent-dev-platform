@@ -12,11 +12,12 @@
 .first-project .template-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
 .first-project .template-grid button.featured-preset {
   --ink: var(--accent);
-  grid-column: span 3;
+  grid-column: span 2;
   border-color: color-mix(in srgb, var(--ink) 32%, var(--line));
   background: linear-gradient(116deg, color-mix(in srgb, var(--ink) 9%, var(--surface)), var(--surface));
   row-gap: 4px;
 }
+.first-project .template-grid .featured-preset[data-template="ticket"] { --ink: light-dark(#324d93, #aabeff); }
 .first-project .template-grid .featured-preset[data-template="camera"] { --ink: light-dark(#126369, #72d0bf); }
 .first-project .template-grid .featured-preset svg { color: var(--ink); }
 .first-project .template-grid .featured-preset:is(:hover,:focus-visible) { border-color: var(--ink); }
