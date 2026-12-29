@@ -7,7 +7,7 @@ import { createServer } from "vite";
 test("project navigation, diagnostics and draft protection", { timeout: 45000 }, async t => {
   const vite = await createServer({
     root: fileURLToPath(new URL("../", import.meta.url)),
-    server: { host: "127.0.0.1", port: 0 },
+    server: { host: "127.0.0.1", port: 0, watch: null, hmr: false },
   });
   t.after(() => vite.close());
   await vite.listen();
@@ -236,6 +236,59 @@ test("project navigation, diagnostics and draft protection", { timeout: 45000 },
     await active.getByText("1/2 生成实现").waitFor();
     event("project_started");
     await active.getByText("1/2 生成实现").waitFor({ state: "detached" });
+  });
+
+  await t.test("backend failure names only the interrupted stage and explains the cost of a new run", async s => {
+    const model = { ...task, agent_role: "backend", status: "failed", error: "模型输出不是有效 JSON（第 1 行）。" };
+    const { page, send } = await open(s, { status: "failed", tasks: [model] });
+    await page.setViewportSize({ width: 320, height: 640 });
+    await page.getByText(/实时同步/).waitFor();
+    const writes = [];
+    page.on("request", r => { if (r.method() !== "GET") writes.push(r.method()); });
+    const failure = page.getByRole("region", { name: "失败诊断" });
+    const suggest = failure.getByText(/选择分两次生成/);
+    const explanation = failure.getByText(/已使用分阶段生成/);
+    await suggest.waitFor();
+    let seq = 0;
+    const event = (type, stage, id = task.id) => send({ type, seq: ++seq, task_id: id, ts: new Date().toISOString(),
+      payload: { role: "backend", stage } });
+    const finish = () => {
+      event("agent_failed");
+      event("task_failed");
+      event("project_failed", undefined, null);
+    };
+    event("agent_started");
+    event("agent_stage", "implementation");
+    event("agent_stage", "tests");
+    event("task_completed", undefined, "other");
+    finish();
+    await failure.getByText("中断于 2/2 编写测试").waitFor();
+    assert.match(await explanation.innerText(), /从生成实现开始.*费用/);
+    assert.equal(await suggest.count(), 0);
+    assert(await failure.evaluate(node => node.scrollWidth <= node.clientWidth));
+    event("project_started", undefined, null);
+    await suggest.waitFor();
+    assert.equal(await explanation.count(), 0);
+    event("agent_started");
+    event("agent_stage", "implementation");
+    finish();
+    await failure.getByText("中断于 1/2 生成实现").waitFor();
+    event("task_retrying");
+    event("agent_started");
+    finish();
+    await suggest.waitFor();
+    assert.equal(await failure.getByText(/中断于/).count(), 0);
+    model.error = "模型接口返回 HTTP 502，模型网关未收到有效响应。";
+    event("project_started", undefined, null);
+    event("agent_started");
+    event("agent_stage", "implementation");
+    event("agent_stage", "tests");
+    finish();
+    await failure.getByText(/HTTP 502/).waitFor();
+    await explanation.waitFor();
+    await failure.getByRole("button", { name: /查看.*中断于 2\/2 编写测试/ }).click();
+    await page.getByRole("region", { name: "运行记录" }).waitFor();
+    assert.deepEqual(writes, []);
   });
 
   await t.test("live parallel tasks link to their own runs, including repeated inspections", async s => {

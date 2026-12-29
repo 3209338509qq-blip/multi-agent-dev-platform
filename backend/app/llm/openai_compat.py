@@ -262,6 +262,13 @@ class OpenAICompatProvider(LLMProvider):
             if e.pos == 0 and text[0] not in "{[":
                 # An upstream gateway can return a successful status with a
                 # short plain-text notice. Diagnose it without echoing content.
+                if len(text) <= 120 and re.search(
+                    r"(?:稍后(?:再试|重试)|\btry again later)[。.!！…\s]*$", text, re.IGNORECASE,
+                ):
+                    raise SchemaValidationError(
+                        f"模型服务返回了稍后重试的提示（正文共 {len(text)} 个字符），未收到 JSON。"
+                        "请检查上游服务状态和请求耗时。"
+                    ) from None
                 raise SchemaValidationError(
                     f"模型输出不是有效 JSON（正文共 {len(text)} 个字符，开头未识别到 JSON）。"
                     "请检查模型或网关是否支持直接返回 JSON 对象。"

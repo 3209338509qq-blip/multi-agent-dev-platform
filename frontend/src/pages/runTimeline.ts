@@ -1,5 +1,7 @@
 import type { Event } from "../api";
 
+export type BackendProgress = { label: string; failed: boolean };
+
 export function backendStage(event: Event) {
   if (event.type !== "agent_stage" || event.payload?.role !== "backend") return;
   if (event.payload.stage === "implementation") return "1/2 生成实现";

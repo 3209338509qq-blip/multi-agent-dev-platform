@@ -3,7 +3,7 @@ import ProjectEditor, { changedFields, startDraft, type ProjectDraft } from "./P
 import DeliveryHistory from "./DeliveryHistory";
 import DeliveryReceipt from "./DeliveryReceipt";
 import RunHistory from "./RunHistory";
-import { backendStage } from "./runTimeline";
+import { backendStage, type BackendProgress } from "./runTimeline";
 import RunBudget, { type Usage } from "./RunBudget";
 import QualityPanel from "./QualityPanel";
 import ProjectArtifacts from "./ProjectArtifacts";
@@ -29,15 +29,21 @@ function tokenCount(value: unknown): value is number {
 
 function summarizeRun(events: Event[]) {
   const activeSkills = new Map<string, string[]>();
-  const stages = new Map<string, string | undefined>();
+  const stages = new Map<string, BackendProgress | undefined>();
+  const failed = new Set<string>();
   let usage: Usage | undefined;
   // Only the latest run contributes to the live counters and task badges.
   for (let i = events.length - 1; i >= 0; i--) {
     const event = events[i];
-    // The newest lifecycle event for each task owns the stage. A retry
-    // or terminal event invalidates anything from a previous attempt.
+    // Look through the two failure events to retain the interrupted stage.
+    // A start or retry always stops the lookup before an older attempt.
     if (event.task_id && !stages.has(event.task_id) && /^(agent_|task_)/.test(event.type)) {
-      stages.set(event.task_id, backendStage(event));
+      if (event.type === "agent_failed" || event.type === "task_failed") {
+        failed.add(event.task_id);
+      } else {
+        const label = backendStage(event);
+        stages.set(event.task_id, label ? { label, failed: failed.has(event.task_id) } : undefined);
+      }
     }
     const { run_tokens, token_budget, estimated_tokens } = event.payload ?? {};
     if (!usage && tokenCount(run_tokens) && tokenCount(token_budget)) {
