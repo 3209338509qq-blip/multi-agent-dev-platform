@@ -213,6 +213,12 @@ MADP_SMOKE_REPAIR_SECONDS=0 MADP_SMOKE_TIMEOUT_SECONDS=1800 make test-rail-live
 
 复验无需再次调用模型。把可信的 `delivery.zip` 和 `evidence.json` 复制到 `dist/live` 下的新目录，安装 WebKit 后执行 `MADP_E2E_BROWSER=webkit make verify-rail RUN_DIR=dist/live/实际目录名`。脚本核对原始摘要，重新部署、验收并更新该目录下的证据和 Compose 包。
 
+### 对照联程交付与增强示例
+
+对已经通过上述验收的可信交付，运行 `make compare-rail RUN_DIR=dist/live/实际目录名`。命令不调用模型。它为原始交付和增强示例各建一个空账本，向两边发送相同的 488 次写入尝试和 480 次余座查询，交替重建 API 共三次。即使两个版本给出相同答复，仍需分别符合[独立计算的预期](scripts/compare_rail.py)。每次写入后都会核对完整账本，包括失败和重放后的金额、版本与占座记录。
+
+成功后，运行目录的 `rail-comparison.json` 会记录随机种子、两个源码包的摘要、各类操作和响应数量。失败时可按终端中的版本、步骤与请求定位问题。比较命令不会改写原始交付、`evidence.json` 或正在试用的示例数据。
+
 ### 试用演出票务工作台
 
 [光幕 · 演出票务](examples/ticket/README.md)提供可点选的座位图、换座补退差价、逐张退票和入场核销。这个独立维护的示例仅在本机模拟记账。首次构建需要下载依赖。
