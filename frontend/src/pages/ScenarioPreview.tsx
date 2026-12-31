@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { Preset } from "../templates/presets";
+import DispatchPreview from "./DispatchPreview";
 import "./ScenarioPreview.css";
 
 // Local examples from the acceptance cases, independent of the editable brief.
@@ -10,7 +11,7 @@ type Scenario = {
   measures: Triple<string>;
   steps: readonly [string, string, Triple<number>][];
 };
-const scenarios: Record<Featured["icon"], Scenario> = {
+const scenarios: Record<Exclude<Featured["icon"], "truck">, Scenario> = {
   train: {
     unit: "分",
     measures: ["累计收款", "累计退款", "净收"],
@@ -58,8 +59,9 @@ const scenarios: Record<Featured["icon"], Scenario> = {
 };
 
 export default function ScenarioPreview({ preset }: { preset: Featured }) {
-  const { measures, steps, unit } = scenarios[preset.icon];
   const [position, select] = useState(0);
+  if (preset.icon === "truck") return <DispatchPreview />;
+  const { measures, steps, unit } = scenarios[preset.icon];
   const [name, detail, values] = steps[position];
   return (
     <section className="scenario-preview" aria-label="流程演练">

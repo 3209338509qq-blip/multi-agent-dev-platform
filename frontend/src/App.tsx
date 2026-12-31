@@ -1,6 +1,6 @@
 import { lazy, Suspense, useState, useEffect, useCallback, useRef } from "react";
 import { getSystemStatus, type SystemStatus } from "./api";
-import ProjectList from "./pages/ProjectList";
+import ProjectList, { type DirectoryTarget } from "./pages/ProjectList";
 import { defaultFilters } from "./pages/useProjectDirectory";
 import SettingsModal from "./pages/SettingsModal";
 import SkillsModal from "./pages/SkillsModal";
@@ -19,6 +19,11 @@ const ProjectDetail = lazy(() => import("./pages/ProjectDetail").catch(() => ({
 export default function App() {
   const { page, navigate, selectView, dirty, setDirty } = useHashRoute();
   const [filters, setFilters] = useState(defaultFilters);
+  const [collapsedDraft, setCollapsedDraft] = useState(false);
+  const directoryTarget = useRef<DirectoryTarget | null>(null);
+  useEffect(() => {
+    if (page.type === "project" && page.id !== directoryTarget.current?.id) directoryTarget.current = null;
+  }, [page]);
   const [sysStatus, setSysStatus] = useState<SystemStatus | null>(null);
   const statusRequest = useRef(0);
   const [showSettings, setShowSettings] = useState(false);
@@ -127,6 +132,7 @@ export default function App() {
             </a>}
         </aside>}
         {page.type === "home" && <ProjectList supportsSkills={!demo} filters={filters} setFilters={setFilters} onDirtyChange={setDirty} brief={page.brief}
+          directoryTarget={directoryTarget} collapsed={collapsedDraft} onCollapse={setCollapsedDraft}
           onOpen={(id, find) => navigate({ type: "project", id, find })} />}
         {page.type === "project" && <Suspense fallback={<p className="empty" role="status">正在载入项目…</p>}>
           <ProjectDetail key={page.id} projectId={page.id} view={page.view ?? "tasks"} onView={selectView} find={page.find}

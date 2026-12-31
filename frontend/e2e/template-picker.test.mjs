@@ -59,7 +59,7 @@ test("search from an existing directory cannot submit or overwrite the current d
   assert(await focused(search));
   await search.press("Escape");
   assert.equal(await search.inputValue(), "");
-  assert.equal(await matches.count(), 10);
+  assert.equal(await matches.count(), 11);
   await search.fill(" 退程   /API/TRAINS ");
   assert.equal(await matches.count(), 1);
   for (const key of ["Enter", "Escape"]) {

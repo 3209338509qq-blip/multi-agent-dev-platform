@@ -75,6 +75,45 @@
 .directory-heading { margin-top: 8px; }
 .directory-heading h1 { font-size: clamp(23px, 3vw, 28px); }
 .directory-heading .button { min-height: 42px; padding-inline: 18px; }
+.directory-heading.first-intro {
+  margin-top: 0;
+  flex-direction: column;
+  align-items: start;
+  padding: clamp(22px, 3vw, 34px);
+  border-radius: var(--radius-lg);
+  background: #1b2340 url("./workspace.svg") right center / min(54%, 600px) auto no-repeat;
+  color: #fffaf1;
+  gap: 18px;
+}
+.first-intro .intro-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  color: #ffcf84;
+  font-size: 13px;
+}
+.first-intro h1 { font-size: clamp(26px, 3vw, 38px); margin-block: 7px; }
+.first-intro p { max-width: min(48vw, 460px); font-size: 14px; line-height: 1.65; color: #d5daea; }
+.first-intro .button.primary {
+  color: #19223e;
+  background: #ffd185;
+  border-color: #ffd185;
+  transition: none;
+  box-shadow: none;
+}
+.first-intro .button.primary:is(:hover, :focus-visible) { background: #ffe0ab; color: #19223e; }
+.first-intro .button:focus-visible { outline-color: white; }
+@media (max-width: 680px) {
+  .directory-heading.first-intro {
+    padding: 20px;
+    gap: 12px;
+    background-size: 172px auto;
+    background-position: right -15px top 2px;
+  }
+  .first-intro h1 { margin-block: 22px 4px; font-size: 24px; }
+  .first-intro p { max-width: 100%; font-size: 13px; }
+}
 .list-toolbar { scroll-margin-top: 78px; flex-wrap: wrap; }
 .list-controls { gap: 10px; min-width: 0; }
 .categories, .layout-toggle { gap: 2px; }

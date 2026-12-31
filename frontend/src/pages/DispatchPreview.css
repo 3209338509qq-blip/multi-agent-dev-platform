@@ -1,0 +1,71 @@
+.scenario-preview.dispatch-preview { background: linear-gradient(145deg, #153654, #15223c); }
+.dispatch-legs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+  margin: 0 0 12px;
+  padding: 0;
+  list-style: none;
+  text-align: center;
+}
+.dispatch-legs li {
+  display: grid;
+  gap: 3px;
+  padding: 8px 2px;
+  font-size: 12px;
+  background: #ffffff0a;
+  border-top: 2px solid #879ab3;
+}
+.dispatch-legs li[data-complete="true"] { border-color: #89dfc0; }
+#template-preview .dispatch-legs li[data-complete="true"] small { color: #89dfc0; }
+.dispatch-legs strong { font-size: 13px; font-variant-numeric: tabular-nums; }
+.dispatch-legs i { font-style: normal; }
+.dispatch-legs b { white-space: nowrap; font-weight: inherit; }
+#template-preview .dispatch-preview small, .dispatch-legs span { color: #c1d0e5; font-size: 12px; }
+.dispatch-preview .scenario-detail { min-height: 3em; }
+.dispatch-loss {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+.dispatch-loss legend { font-weight: 600; margin-bottom: 6px; padding: 0; }
+.dispatch-preview .dispatch-loss label { display: inline-flex; align-items: center; gap: 5px; color: inherit; font-size: 13px; }
+.dispatch-loss button, .dispatch-preview .dispatch-loss select {
+  font: inherit;
+  color: #fff;
+  background: #233954;
+  border: 1px solid #7b8faa;
+  border-radius: 7px;
+  padding-inline: 7px;
+  min-height: 38px;
+  cursor: pointer;
+}
+.dispatch-preview .dispatch-loss select {
+  appearance: none;
+  width: auto;
+  border-color: #8c9fb8;
+  padding: 4px 24px 4px 8px;
+  background-image: linear-gradient(45deg,transparent 50%,currentColor 50%),linear-gradient(135deg,currentColor 50%,transparent 50%);
+  background-position: calc(100% - 13px) center, calc(100% - 8px) center;
+  background-size: 5px 5px;
+  background-repeat: no-repeat;
+}
+.dispatch-loss button { margin-inline-start: auto; }
+.dispatch-loss :focus-visible { outline: 2px solid #ffd488; outline-offset: 2px; }
+.dispatch-preview .scenario-steps button:disabled { color: #96abc1; border-style: dashed; background: none; }
+@media (max-width: 680px) {
+  .dispatch-loss button, .dispatch-preview .dispatch-loss select { min-height: 44px; }
+  .dispatch-preview .scenario-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 390px) {
+  .dispatch-legs i { display: none; }
+  .dispatch-legs b { display: block; }
+  .dispatch-loss { display: grid; grid-template-columns: 1fr 1fr auto; gap: 6px; }
+  .dispatch-preview .dispatch-loss label { display: grid; font-size: 12px; }
+  .dispatch-loss button { align-self: end; }
+}

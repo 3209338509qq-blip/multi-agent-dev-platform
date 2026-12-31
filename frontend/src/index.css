@@ -127,7 +127,9 @@ h2 {
 .theme-picker { position: relative; display: grid; place-items: center; }
 .theme-picker svg { position: absolute; left: 10px; pointer-events: none; }
 .topbar select {
-  padding: 6px 9px 6px 30px;
+  appearance: none;
+  padding: 7px 14px 7px 33px;
+  cursor: pointer;
   background: var(--glass-surface-strong);
   border: 1px solid var(--glass-border);
   border-radius: var(--radius-pill);

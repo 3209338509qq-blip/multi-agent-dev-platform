@@ -376,7 +376,7 @@ test("a filtered gallery opens a read-only rehearsal and undo restores the draft
   const entries = gallery.getByRole("article");
   const name = page.locator("#project-name");
   const preview = page.getByRole("region", { name: "模板预览" });
-  assert.equal(await entries.count(), 10);
+  assert.equal(await entries.count(), 11);
   for (const width of [320, 355, 390, 600, 780, 781, 940, 1001, 1152, 1440]) {
     await page.setViewportSize({ width, height: 860 });
     assert(await fits(), "gallery at " + width);
@@ -407,7 +407,7 @@ test("a filtered gallery opens a read-only rehearsal and undo restores the draft
   assert(await search.evaluate(n => n === document.activeElement));
   await search.fill("押金");
   await search.press("Escape");
-  assert.equal(await entries.count(), 10);
+  assert.equal(await entries.count(), 11);
   await button("先演练 · 经纬").click();
   assert.equal(await requirement.inputValue(), "保留这里的手写需求");
   page.once("dialog", dialog => dialog.accept());
@@ -417,5 +417,74 @@ test("a filtered gallery opens a read-only rehearsal and undo restores the draft
   assert.equal(await name.inputValue(), "周末计划");
   assert.equal(await requirement.inputValue(), "保留这里的手写需求");
   assert.equal(await page.locator("#skill-review").isChecked(), false);
+  assert.deepEqual({ errors, submissions }, { errors: [], submissions: [] });
+});
+
+test("cold-chain walkthrough accounts for losses, releases cargo and returns to the exact search", { timeout: 35000 }, async t => {
+  const { page, button, errors, requirement, submissions, fits, evidence } = await openCreator(t);
+  const spec = JSON.parse(await readFile(new URL("../src/templates/dispatch.json", import.meta.url), "utf8"));
+  const gallery = page.getByRole("region", { name: "从模板开始" });
+  const search = gallery.getByRole("searchbox", { name: "搜索模板" });
+  const preview = page.getByRole("region", { name: "流程演练" });
+  const step = title => preview.getByRole("button", { name: title, exact: true });
+  const amounts = async (...values) => assert.deepEqual(await preview.locator("dd").allTextContents(), values.map(String));
+  const loss = kind => preview.getByRole("combobox", { name: kind });
+  await search.fill("货损 /api/trucks");
+  assert.equal(await gallery.getByRole("article").count(), 1);
+  await search.press("Enter");
+  await preview.waitFor();
+  assert.equal(await requirement.inputValue(), "");
+  await amounts(0, 0, 0);
+  await step("收款").click();
+  await amounts(3360, 0, 3360);
+  await step("改派").click();
+  await amounts(3640, 840, 2800);
+  await step("首段收货").click();
+  await amounts(3640, 1740, 1900);
+  const legs = preview.getByRole("list", { name: "各段运费" });
+  assert.deepEqual(await legs.locator("strong").allTextContents(), ["A · 700 分", "C · 640 分", "B · 560 分"]);
+  await step("二段收货").click();
+  await amounts(3640, 2020, 1620);
+  await step("签收").click();
+  await preview.getByText(/送达普货 2 箱、冷货 0 箱/).waitFor();
+  for (const width of [1280, 960, 781, 680, 390, 320]) {
+    await page.setViewportSize({ width, height: 850 });
+    assert(await fits(), "dispatch at " + width);
+    assert(await preview.evaluate(el => [...el.querySelectorAll("button,select,li,fieldset")].every(node =>
+      node.scrollWidth <= node.clientWidth + 1 && node.getBoundingClientRect().right <= innerWidth)));
+    if (width <= 680) assert((await loss("普货").boundingBox()).height >= 44);
+    if (evidence && [1280, 390, 320].includes(width)) {
+      await page.locator("#template-preview").screenshot({ path: join(evidence, "dispatch-preview-" + width + ".png"), animations: "disabled" });
+    }
+  }
+  await loss("普货").selectOption("3");
+  await step("二段收货").click();
+  await amounts(3640, 2620, 1020);
+  assert(await step("签收").isDisabled());
+  await loss("冷货").selectOption("2");
+  await amounts(3640, 2940, 700);
+  assert.equal(await legs.getByText("已释放").count(), 2);
+  assert(await step("二段收货").isDisabled());
+  assert.equal(await step("首段收货").getAttribute("aria-pressed"), "true");
+  await loss("普货").selectOption("0");
+  await loss("冷货").selectOption("0");
+  await amounts(3640, 840, 2800);
+  assert(await step("签收").isEnabled());
+  await step("重置").click();
+  await amounts(0, 0, 0);
+  assert.equal(await loss("普货").inputValue(), "1");
+  await button(/返回模板库/).click();
+  await gallery.waitFor();
+  assert.equal(await search.inputValue(), "货损 /api/trucks");
+  assert(await search.evaluate(el => el === document.activeElement));
+  await button("先演练 · 潮汐").click();
+  await button("使用此模板").click();
+  assert.equal(await requirement.inputValue(), spec.requirement.join("\n"));
+  assert.equal(await page.locator("#project-name").inputValue(), spec.name);
+  await button("收起表单").click();
+  await button("先演练 · 潮汐").click();
+  await button(/返回模板库/).click();
+  await button("继续编辑草稿").click();
+  assert.equal(await requirement.inputValue(), spec.requirement.join("\n"));
   assert.deepEqual({ errors, submissions }, { errors: [], submissions: [] });
 });

@@ -254,6 +254,10 @@ describe("integrated demo with FastAPI, SQLite, Vite and " + browserType.name(),
     });
     await button("创建项目").click();
     await page.getByText(/上次创建尚未确认/).waitFor();
+    page.once("dialog", dialog => dialog.accept());
+    await button("库存台账").click();
+    await button("撤销套用").click();
+    await page.getByText(/上次创建尚未确认/).waitFor();
     await page.reload();
     await page.getByText(/上次创建尚未确认/).waitFor();
     assert.equal(await page.locator("#project-name").inputValue(), "断线重试");

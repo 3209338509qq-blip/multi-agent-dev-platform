@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import Icon from "../components/Icon";
 import { ROLES, TASK_STATUS } from "../components/taskGraph";
 import type { ProjectCategory, ProjectPage, ProjectSummary, ProjectSort } from "../api";
@@ -51,8 +51,9 @@ function highlight(text: string, pattern?: RegExp, excerpt = false) {
   return parts.map((part, i) => i % 2 ? <mark key={i}>{part}</mark> : part);
 }
 
-function ProjectCard({ project: p, onOpen, pattern, nameOnly, term }: {
+function ProjectCard({ project: p, onOpen, pattern, nameOnly, term, directoryTarget }: {
   project: ProjectSummary; onOpen: Props["onOpen"]; pattern?: RegExp; nameOnly: boolean; term: string;
+  directoryTarget: Props["directoryTarget"];
 }) {
   const updated = new Date(p.updated_at);
   const percent = p.task_count ? Math.round(100 * p.completed_tasks / p.task_count) : 0;
@@ -67,9 +68,12 @@ function ProjectCard({ project: p, onOpen, pattern, nameOnly, term }: {
     (view.id === "runs" && p.status !== "planning") ||
     (view.id === "deliveries" && p.status === "completed"));
   return (
-    <article className="project-card" data-state={p.status} aria-label={p.name}>
+    <article className="project-card" data-project={p.id} data-state={p.status} aria-label={p.name}>
       <button type="button" className="project-row" data-state={p.status}
-        onClick={() => onOpen(p.id, matchedRequirement ? term : undefined)}
+        onClick={() => {
+          directoryTarget.current = { id: p.id };
+          onOpen(p.id, matchedRequirement ? term : undefined);
+        }}
         data-matched-requirement={matchedRequirement} data-stages={!!stages.length} aria-describedby={`summary-${p.id}`}
         aria-label={`打开项目 ${p.name} · ${projectStatus(p.status)} · ${p.completed_tasks}/${p.task_count} 任务`}>
         <span className="project-glyph"><Icon name="folder" size={20} /></span>
@@ -89,7 +93,10 @@ function ProjectCard({ project: p, onOpen, pattern, nameOnly, term }: {
         {Number.isFinite(updated.getTime()) ?
           <time dateTime={p.updated_at} title={`更新于 ${updated.toLocaleString("zh-CN")}`}>{dateFormat.format(updated)}</time>
           : <span>时间未知</span>}
-        {links.map(view => <a key={view.id} href={`#/projects/${p.id}/${view.id}`}
+        {links.map(view => <a key={view.id} data-view={view.id} href={`#/projects/${p.id}/${view.id}`}
+          onClick={e => {
+            if (!e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) directoryTarget.current = { id: p.id, view: view.id };
+          }}
           aria-label={`${view.label} · ${p.name}`} title={view.label}>
           <Icon name={view.icon} size={15} />{view.id === "runs" ? "历史" : view.short}
         </a>)}
@@ -98,8 +105,12 @@ function ProjectCard({ project: p, onOpen, pattern, nameOnly, term }: {
   );
 }
 
+export type DirectoryTarget = { id: string; view?: string };
 type Props = {
   brief?: ReusableBrief;
+  directoryTarget: RefObject<DirectoryTarget | null>;
+  collapsed: boolean;
+  onCollapse: (collapsed: boolean) => void;
   onOpen: (id: string, find?: string) => void;
   onDirtyChange: (dirty: boolean) => void;
   supportsSkills: boolean;
@@ -107,7 +118,8 @@ type Props = {
   setFilters: (filters: Filters) => void;
 };
 
-export default function ProjectList({ onOpen, onDirtyChange, supportsSkills, filters, setFilters, brief }: Props) {
+export default function ProjectList({ onOpen, onDirtyChange, supportsSkills, filters, setFilters, brief,
+  directoryTarget, collapsed, onCollapse }: Props) {
   const [composing, setComposing] = useState(false);
   const { stats, results, error, refresh } = useProjectDirectory(filters, setFilters, composing);
   const { query, scope, category, sort, stage } = filters;
@@ -118,6 +130,23 @@ export default function ProjectList({ onOpen, onDirtyChange, supportsSkills, fil
     catch { return "grid"; }
   });
   const toolbar = useRef<HTMLDivElement>(null);
+  const cards = useRef<HTMLElement>(null);
+  const [pending, setPending] = useState(() => brief || !directoryTarget.current ? null
+    : { filters, ...directoryTarget.current });
+  useLayoutEffect(() => {
+    directoryTarget.current = null;
+  }, [directoryTarget]);
+  useLayoutEffect(() => {
+    if (!pending || (!results && !error && pending.filters === filters)) return;
+    setPending(null);
+    // Do this once on return. A new search, dialog or edit always takes precedence.
+    if (!results || pending.filters !== filters || document.activeElement !== document.body) return;
+    const card = cards.current?.querySelector(`[data-project="${CSS.escape(pending.id)}"]`);
+    const link = pending.view && card?.querySelector<HTMLAnchorElement>(`[data-view="${pending.view}"]`);
+    const target = link || card?.querySelector<HTMLButtonElement>(".project-row");
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: "center" });
+  }, [pending, filters, results, error]);
   const pages = Math.ceil((results?.matched ?? 0) / PAGE_SIZE);
   const update = (values: Partial<Filters>) => {
     const next = { ...filters, page: 1, ...values };
@@ -141,9 +170,10 @@ export default function ProjectList({ onOpen, onDirtyChange, supportsSkills, fil
 
   return (
     <div className="page-stack project-overview">
-      <Overview stats={stats} selected={term || stage ? undefined : category}
-        select={category => reveal({ category, query: "", stage: null })} />
-      <ProjectCreator empty={stats?.total === 0} supportsSkills={supportsSkills} onOpen={onOpen} onDirtyChange={onDirtyChange} brief={brief} />
+      {stats?.total !== 0 && <Overview stats={stats} selected={term || stage ? undefined : category}
+        select={category => reveal({ category, query: "", stage: null })} />}
+      <ProjectCreator empty={stats?.total === 0} supportsSkills={supportsSkills} onOpen={onOpen}
+        collapsed={collapsed} onCollapse={onCollapse} returning={!!pending} onDirtyChange={onDirtyChange} brief={brief} />
       {(!!stats?.total || !!query || category !== "all") && (
         <div className="list-toolbar" ref={toolbar}>
           <div className="categories" role="group" aria-label="按状态筛选">
@@ -205,10 +235,10 @@ export default function ProjectList({ onOpen, onDirtyChange, supportsSkills, fil
       </div>}
       {!results && !error && !composing && <p className="empty" role="status">正在读取项目…</p>}
       {results && results.total > 0 && (
-        <section className="project-list" data-layout={layout} aria-label="项目">
+        <section ref={cards} className="project-list" data-layout={layout} aria-label="项目">
           {!results.matched && <p className="panel empty">没有匹配当前筛选条件的项目</p>}
           {results.items.map(project => <ProjectCard key={project.id} project={project} onOpen={onOpen}
-            pattern={pattern} nameOnly={scope === "name"} term={term} />)}
+            pattern={pattern} nameOnly={scope === "name"} term={term} directoryTarget={directoryTarget} />)}
         </section>
       )}
       {results && pages > 1 && <nav className="pagination" aria-label="项目分页">

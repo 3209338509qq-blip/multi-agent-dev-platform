@@ -42,6 +42,15 @@
   line-height: 1.75;
 }
 .template-body p + p { margin-top: 10px; }
+@media (min-width: 941px) {
+  .scenario-columns .template-body {
+    contain: size;
+    max-height: none;
+    min-height: 260px;
+    padding: 0 12px 10px 0;
+  }
+}
+.back-gallery { justify-self: start; }
 #template-preview small { color: var(--muted); font-size: 12px; }
 .creator-editor {
   display: grid;
