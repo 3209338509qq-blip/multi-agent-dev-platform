@@ -99,6 +99,23 @@ try {
     await snapshot("register " + truck.code, () => submit("#create-truck", "trucks", truck));
   }
 
+  const fleet = field("#trucks [data-truck]");
+  if (initial.trucks.length + trucks.length > 6) {
+    assert.equal(await fleet.count(), 6);
+    await press("#more-trucks");
+    assert.equal(await fleet.count(), initial.trucks.length + trucks.length);
+    await press("#more-trucks");
+    const term = initial.trucks.at(-1).code;
+    await fill({ "fleet-search": term.toLowerCase() });
+    const matches = [...initial.trucks, ...trucks].filter(t => t.code.includes(term));
+    assert.equal(await fleet.count(), Math.min(6, matches.length));
+    await fill({ "fleet-search": "ZZNOTFOUND" });
+    await field("#trucks").getByText("没有匹配的车次。").waitFor();
+    await press("#clear-fleet");
+    assert.equal(await fleet.count(), 6);
+    assert(await field("#fleet-search").evaluate(el => el === document.activeElement));
+  }
+
   // Finish an earlier availability read after a more recent one.
   await fill({ "order-ref": sale.ref, dry: sale.dry, cold: sale.cold });
   const delayed = origin + "/api/trucks/" + c + "/space?start=1&end=2";
@@ -148,7 +165,13 @@ try {
   await quote(pending.legs, 600);
   await snapshot("adjacent order", () => submit("#hold", "orders", pending));
   await snapshot("payment", () => submit('[data-pay="' + sale.ref + '"]', "orders/" + sale.ref + "/pay", null));
+  assert.equal(await field("#orders [data-order]").count(), Math.min(8, initial.orders.length + 2));
+  await field("#order-status").selectOption("held");
+  assert.equal(await card.count(), 0);
+  assert.equal(await field('[data-order="' + pending.ref + '"]').count(), 1);
   await fill({ "order-search": sale.ref.toLowerCase() });
+  await field("#orders").getByText("未找到对应运单。").waitFor();
+  await field("#order-status").selectOption("paid");
   assert.equal(await field("#orders [data-order]:visible").count(), 1);
   await fill({ "action-ref": id + "DRAFT", leg: 3, version: 7, truck: a });
   await press(handle);
@@ -158,6 +181,10 @@ try {
   await press(handle);
   await press("#clear-search");
   assert.equal(await field("#orders [data-order]:visible").count(), initial.orders.length + 2);
+  if (initial.orders.length + 2 > 8) {
+    await press("#more-orders");
+    assert.equal(await field("#orders [data-order]").count(), 8);
+  }
 
   // Another operator dispatches leg 1 while this one prepares a cheaper leg 2.
   const move = { ref: id + "MOVE", order: sale.ref, version: 1, kind: "move", leg: 2, truck: c, lost_dry: 0, lost_cold: 0 };
@@ -243,6 +270,24 @@ try {
   await query({ ...legs[1], truck: c }, 5, 1);
   await press(handle);
   await values({ kind: "send", version: 4, leg: 2 });
+  const actionsShown = () => field("#actions [data-action]").evaluateAll(rows => rows.map(n => n.dataset.action));
+  const refs = final.actions.map(a => a.ref);
+  assert.deepEqual(await actionsShown(), refs.slice(0, 20));
+  await press('[data-journal="' + sale.ref + '"]');
+  assert.deepEqual(await actionsShown(), refs.slice(0, 3));
+  assert(await field("#journal-search").evaluate(el => document.activeElement === el));
+  await fill({ "journal-search": move.ref.toLowerCase() });
+  assert.deepEqual(await actionsShown(), [move.ref]);
+  await fill({ "journal-search": "ZZNOTFOUND" });
+  await field("#actions").getByText("没有匹配的流水。").waitFor();
+  await press("#clear-journal");
+  if (refs.length > 20) {
+    await press("#more-actions");
+    assert.deepEqual(await actionsShown(), refs);
+    await press("#more-actions");
+  }
+  await values({ kind: "send", version: 4, leg: 2 });
+  assert.deepEqual(await actionsShown(), refs.slice(0, 20));
   for (const width of widths) {
     await page.setViewportSize({ width, height: width < 768 ? 844 : 1024 });
     const layout = await page.evaluate(() => {
@@ -272,7 +317,7 @@ try {
     engine, widths, writes, initialOrders: initial.orders.length, order: paid, receipts: final.actions.slice(0, 3),
   }, null, 2));
   console.log(engine, "verified cold-chain availability, keyboard drafting, version checks, two lost-response paths,",
-    "cargo loss estimates and responsive controls at", widths.length, "widths");
+    "filtered fleet and receipts, cargo loss estimates and responsive controls at", widths.length, "widths");
 } finally {
   await browser.close();
 }

@@ -109,6 +109,15 @@
     #trucks button { display:flex; align-items:center; flex-wrap:wrap; column-gap:10px; color:var(--ink); background:#f9fbfc; text-align:left }
     #trucks .code { color:var(--blue) }
     #trucks button[aria-pressed=true] { background:var(--wash); border-color:#23648e }
+    .list-filter { display:flex; align-items:end; gap:10px; flex-wrap:wrap }
+    .list-filter label { flex:1 1 152px }
+    .list-filter input,.list-filter select { min-height:44px }
+    .list-filter select { max-width:100% }
+    .list-filter .hint { margin-block:auto; flex:1 0 135px }
+    .list-filter .text { flex:0 0 auto }
+    .list-filter .by-status { flex:0 1 145px }
+    #order-status { width:100% }
+    .history-link { justify-self:start; color:var(--blue) }
     .two { gap:var(--gap); grid-template-columns:minmax(0,1.15fr) minmax(0,1fr) }
     #load > .card { align-self:stretch }
     .lookup { grid-template-columns:minmax(0,1.4fr) repeat(2,minmax(0,.8fr)) auto }
@@ -137,7 +146,6 @@
     .leg-draft button { display:flex; justify-content:space-between; flex-wrap:wrap; gap:3px 10px; text-align:left; background:#f5f9fb; border-color:#e1eaef; font-size:13px; font-weight:500 }
     .leg-draft small { font:500 13px/1.5 var(--mono) }
     #quote { font-size:16px; font-weight:700; color:#164868 }
-    .order-tools input { max-width:200px; width:100%; font-size:14px }
     #orders,#actions { display:grid; gap:12px }
     .order { border:1px solid var(--line); border-radius:12px; padding:14px; display:grid; gap:12px }
     .order.current { border-color:#287597; box-shadow:0 0 0 1px #287597 }
@@ -205,7 +213,6 @@
       .hero dl div { padding-inline:8px }
       .hero dt { font-size:12px }
       .hero dd { font-size:17px }
-      .order-tools input { max-width:none }
       .order { padding:10px; gap:10px }
       .money { gap:6px; padding:9px }
       .money dd { font-size:14px }
@@ -291,6 +298,12 @@
         <label>每站基价 · 分<input id="rate" inputmode="numeric" placeholder="100" required></label>
         <button id="create-truck" class="primary">登记车次</button>
       </form>
+      <div id="fleet-tools" class="list-filter" hidden>
+        <label>查找车次<input id="fleet-search" type="search" placeholder="输入车次编号" autocomplete="off" maxlength="16"></label>
+        <span id="fleet-count" role="status" class="hint"></span>
+        <button type="button" class="text" id="clear-fleet" hidden>清除车次筛选</button>
+        <button type="button" class="text" id="more-trucks" aria-controls="trucks" hidden>展开车次</button>
+      </div>
       <div id="trucks" aria-label="可选车次"></div>
     </section>
     <datalist id="truck-list"></datalist>
@@ -338,11 +351,21 @@
     </div>
     <div class="two">
       <section class="card stack" id="sales">
-        <div class="between order-tools">
-          <h2><span class="num">04</span>运单</h2>
+        <h2><span class="num">04</span>运单</h2>
+        <div class="list-filter">
           <label><small>按运单号查找</small><input type="search" id="order-search" placeholder="输入运单号" autocomplete="off"></label>
+          <label class="by-status">办理状态
+            <select id="order-status">
+              <option value="">全部状态</option><option value="held">已锁舱</option><option value="paid">已收款</option>
+              <option value="moving">运输中</option><option value="cancelled">已取消</option>
+              <option value="delivered">已送达</option><option value="lost">已全损</option>
+            </select>
+          </label>
         </div>
-        <div class="between"><p class="hint" id="count" role="status"></p><button id="clear-search" type="button" class="text" hidden>显示全部</button></div>
+        <div class="between"><p class="hint" id="count" role="status"></p>
+          <button id="clear-search" type="button" class="text" hidden>显示全部</button>
+          <button id="more-orders" type="button" class="text" aria-controls="orders" hidden>展开运单</button>
+        </div>
         <div id="orders"></div>
       </section>
       <div class="stack">
@@ -372,6 +395,14 @@
         </section>
         <section class="card stack" id="journal">
           <h2><span class="num">06</span>调度流水</h2>
+          <div class="list-filter">
+            <label>查找流水<input id="journal-search" type="search" placeholder="输入流水号或运单号" autocomplete="off" maxlength="16"></label>
+            <button type="button" class="text" id="clear-journal" hidden>清除流水筛选</button>
+          </div>
+          <div class="between">
+            <p class="hint" id="journal-count" role="status"></p>
+            <button id="more-actions" type="button" class="text" aria-controls="actions" hidden>展开流水</button>
+          </div>
           <div id="actions"></div>
         </section>
       </div>
@@ -633,7 +664,15 @@ async function submit(path, data, success) {
     await readDesk();
     if (path === "orders") {
       $("order-search").value = "";
+      $("order-status").value = "";
+      expanded.delete("orders");
       renderOrders();
+    } else if (path === "trucks") {
+      $("fleet-search").value = "";
+      expanded.delete("trucks");
+      renderTrucks();
+    } else if (path === "actions" && (linkedOrder || value("journal-search"))) {
+      showReceipts(response.order, false);
     }
     report(success(response));
   } catch {
@@ -861,15 +900,35 @@ function orderCard(o) {
     next.setAttribute("aria-label", "带入运单与版本 " + o.ref);
     card.append(next);
   }
+  if (ordersWithActions.has(o.ref)) {
+    const receipts = button("查看本单流水", () => showReceipts(o.ref, true), "text history-link");
+    receipts.dataset.journal = o.ref;
+    receipts.setAttribute("aria-label","查看运单 " + o.ref + " 的流水");
+    card.append(receipts);
+  }
   return card;
+}
+const expanded = new Set();
+const limits = { trucks:6, orders:8, actions:20 };
+let linkedOrder = "", ordersWithActions = new Set();
+function recent(id, rows) {
+  const toggle = $("more-" + id);
+  const open = expanded.has(id);
+  toggle.hidden = rows.length <= limits[id];
+  toggle.setAttribute("aria-expanded", String(open));
+  toggle.textContent = open ? "只看最近 " + limits[id] + " 条" : "展开全部 " + rows.length + " 条";
+  return open ? rows : rows.slice(0, limits[id]);
 }
 function renderOrders() {
   const filter = value("order-search").trim().toUpperCase();
-  const visible = desk.orders.filter(o => o.ref.includes(filter));
-  $("count").textContent = "显示 " + visible.length + " / " + desk.orders.length + " 单 · 按创建时间倒序";
-  $("clear-search").hidden = !filter;
+  const state = value("order-status");
+  const matches = desk.orders.filter(o => o.ref.includes(filter) &&
+    (!state || (state === "moving" ? o.segments.some(s => s.state === "moving") : o.status === state)));
+  const visible = recent("orders", matches);
+  $("count").textContent = "显示 " + visible.length + " / " + matches.length + " 单 · 按创建时间倒序";
+  $("clear-search").hidden = !filter && !state;
   $("orders").replaceChildren(...visible.map(orderCard));
-  if (!visible.length) $("orders").append(el("p", filter ? "未找到对应运单。" : "锁舱后可在这里收款或取消。", "empty"));
+  if (!visible.length) $("orders").append(el("p", filter || state ? "未找到对应运单。" : "锁舱后可在这里收款或取消。", "empty"));
 }
 function actionCard(a) {
   const row = el("article"), head = el("div", "", "between");
@@ -880,29 +939,60 @@ function actionCard(a) {
   if (a.kind === "receive") row.append(el("p", "货损 · 普货 " + a.lost_dry + " 箱 · 冷货 " + a.lost_cold + " 箱"));
   return row;
 }
-function render() {
-  $("held-count").textContent = desk.orders.filter(o => o.status === "held").length;
-  $("moving-count").textContent = desk.orders.filter(o => o.segments.some(s => s.state === "moving")).length;
-  $("total").textContent = desk.orders.reduce((sum,o) => sum + o.net, 0);
+function renderTrucks() {
+  const filter = value("fleet-search").trim().toUpperCase();
+  const matches = desk.trucks.filter(t => t.code.includes(filter));
+  const visible = recent("trucks", matches);
+  $("fleet-tools").hidden = desk.trucks.length <= limits.trucks && !filter;
+  $("fleet-count").textContent = "显示 " + visible.length + " / " + matches.length + " 个车次";
+  $("clear-fleet").hidden = !filter;
   $("trucks").replaceChildren();
-  $("truck-list").replaceChildren();
-  $("order-list").replaceChildren();
-  for (const t of desk.trucks) {
+  for (const t of visible) {
     const choose = button("", () => {
       $("query-truck").value = t.code;
       clearSpace();
       $("start").focus();
     });
     choose.dataset.truck = t.code;
+    choose.setAttribute("aria-pressed",String(value("query-truck") === t.code));
     choose.title = "选择车次 " + t.code + " 查询余量";
     choose.append(el("b","车次 " + t.code,"code"), el("span","总容量 " + t.capacity + " 箱 · 冷藏 " + t.cold_limit + " 箱 · 基价 " + t.rate + " 分","hint"));
     $("trucks").append(choose);
-    $("truck-list").append(new Option(t.code));
   }
   if (!desk.trucks.length) $("trucks").append(el("p", "尚未登记车次。编号可用 1 至 16 位大写字母或数字。", "hint"));
-  for (const o of desk.orders) $("order-list").append(new Option(o.ref));
-  $("actions").replaceChildren(...desk.actions.map(actionCard));
+  else if (!matches.length) $("trucks").append(el("p", "没有匹配的车次。", "hint"));
+}
+function showReceipts(ref, focus) {
+  linkedOrder = ref;
+  $("journal-search").value = ref;
+  expanded.delete("actions");
+  renderActions();
+  if (focus) {
+    $("journal-search").focus({ preventScroll:true });
+    $("journal").scrollIntoView({ block:"start" });
+  }
+}
+function renderActions() {
+  const filter = value("journal-search").trim().toUpperCase();
+  const matches = desk.actions.filter(a => linkedOrder ? a.order === linkedOrder :
+    a.order.includes(filter) || a.ref.includes(filter));
+  const visible = recent("actions", matches);
+  $("clear-journal").hidden = !filter;
+  $("journal-count").textContent = (linkedOrder ? "仅运单 " + linkedOrder + " · " : "") +
+    "显示 " + visible.length + " / " + matches.length + " 笔";
+  $("actions").replaceChildren(...visible.map(actionCard));
   if (!desk.actions.length) $("actions").append(el("p", "改派、发车与收货的记录将显示在这里。", "empty"));
+  else if (!matches.length) $("actions").append(el("p", "没有匹配的流水。", "empty"));
+}
+function render() {
+  $("held-count").textContent = desk.orders.filter(o => o.status === "held").length;
+  $("moving-count").textContent = desk.orders.filter(o => o.segments.some(s => s.state === "moving")).length;
+  $("total").textContent = desk.orders.reduce((sum,o) => sum + o.net, 0);
+  $("truck-list").replaceChildren(...desk.trucks.map(t => new Option(t.code)));
+  $("order-list").replaceChildren(...desk.orders.map(o => new Option(o.ref)));
+  ordersWithActions = new Set(desk.actions.map(a => a.order));
+  renderTrucks();
+  renderActions();
   renderOrders();
   drawRoute();
   drawDraft();
@@ -942,11 +1032,31 @@ form("action-form", () => {
 $("lookup").addEventListener("input", clearSpace);
 $("manifest").addEventListener("input", drawDraft);
 $("action-form").addEventListener("input", drawEstimate);
-$("order-search").addEventListener("input", renderOrders);
+for (const [id, draw] of Object.entries({trucks:renderTrucks,orders:renderOrders,actions:renderActions})) {
+  $("more-" + id).onclick = () => {
+    if (!expanded.delete(id)) expanded.add(id);
+    draw();
+  };
+}
+$("order-search").oninput = $("order-status").onchange = () => { expanded.delete("orders"); renderOrders(); };
 $("clear-search").onclick = () => {
   $("order-search").value = "";
+  $("order-status").value = "";
+  expanded.add("orders");
   renderOrders();
   $("order-search").focus();
+};
+$("fleet-search").oninput = () => { expanded.delete("trucks"); renderTrucks(); };
+$("clear-fleet").onclick = () => {
+  $("fleet-search").value = "";
+  $("fleet-search").oninput();
+  $("fleet-search").focus();
+};
+$("journal-search").oninput = () => { linkedOrder = ""; expanded.delete("actions"); renderActions(); };
+$("clear-journal").onclick = () => {
+  $("journal-search").value = "";
+  $("journal-search").oninput();
+  $("journal-search").focus();
 };
 $("add-leg").onclick = addLeg;
 $("undo-leg").onclick = () => {
