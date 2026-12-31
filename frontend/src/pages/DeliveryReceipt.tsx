@@ -47,8 +47,8 @@ export function versionFor({ end, number }: ReturnType<typeof runTimeline>[numbe
   return { seq: end.seq, run: number, commit };
 }
 
-function Receipt({ projectId, version, data, onDetails }: {
-  projectId: string; version: DeliveryVersion; data: Evidence; onDetails: () => void;
+function Receipt({ projectId, version, data, hasFrontend, onDetails }: {
+  projectId: string; version: DeliveryVersion; data: Evidence; hasFrontend: boolean; onDetails: () => void;
 }) {
   const { busy, result, download } = useZipDownload(projectId, version);
   return <section className="delivery-receipt" aria-label="本次交付">
@@ -58,9 +58,20 @@ function Receipt({ projectId, version, data, onDetails }: {
       <div className="receipt-evidence">
         {data.tests ? <TestEvidence test={data.tests} /> : <span>未记录测试结果</span>}
         {data.verdict === "APPROVE" ? <span>{data.review_reused ? "沿用上次审查" : "审查通过"}</span>
-          : data.verdict === "REQUEST_CHANGES" ? <span data-kind="failed">审查要求修改</span> : <span>未记录审查结论</span>}
+          : data.verdict === "REQUEST_CHANGES" ? <span data-kind="failed">审查要求修改</span>
+          : <span>{data.verdict === "FILES_CHECKED" ? "仅核对示例文件" : "未记录审查结论"}</span>}
         {Array.isArray(data.files) && <span>{data.files.length ? data.files.length + " 个文件变更" : "源码未变更"}</span>}
       </div>
+      {hasFrontend && data.tests?.report_valid && !data.tests.smoke_only &&
+        <details className="receipt-scope">
+          <summary>仅统计后端用例 · 查看网页自检步骤</summary>
+          <ol>
+            <li>先核对本次 ZIP 的提交号。在隔离环境中打开可信的交付版本。</li>
+            <li>不刷新页面，连续提交两笔不同的数据，检查按钮能否再次使用。</li>
+            <li>在慢网下交替操作两个表单。等所有请求结束，确认最新状态仍在，已完成的操作不会重新出现。</li>
+            <li>检查错误提示和恢复操作。刷新页面后核对结果，确认没有漏记或重复写入。</li>
+          </ol>
+        </details>}
     </div>
     <div className="receipt-controls">
       <button type="button" onClick={onDetails}>版本详情 <Icon name="arrow" size={15} /></button>
@@ -72,13 +83,13 @@ function Receipt({ projectId, version, data, onDetails }: {
   </section>;
 }
 
-export default function DeliveryReceipt({ projectId, events, onDetails }: {
-  projectId: string; events: Event[]; onDetails: () => void;
+export default function DeliveryReceipt({ projectId, events, hasFrontend, onDetails }: {
+  projectId: string; events: Event[]; hasFrontend: boolean; onDetails: () => void;
 }) {
   // Never fall back to a prior commit when the latest run is missing its own snapshot.
   const latest = runTimeline(events)[0];
   const version = latest && versionFor(latest);
   if (!version) return null;
   return <Receipt key={version.seq + ":" + version.commit} projectId={projectId} version={version}
-    data={latest.end!.payload!.delivery as Evidence} onDetails={onDetails} />;
+    data={latest.end!.payload!.delivery as Evidence} hasFrontend={hasFrontend} onDetails={onDetails} />;
 }

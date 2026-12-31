@@ -29,7 +29,8 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-if [[ ! -x "$platform_python" || ! -x "$words_python" || ! -f "$runtime/ready" ]]; then
+if [[ ! -x "$platform_python" || ! -x "$words_python" || ! -f "$runtime/ready" ||
+      "$root/backend/uv.lock" -nt "$runtime/ready" || "$words_backend/requirements.txt" -nt "$runtime/ready" ]]; then
   command -v uv >/dev/null || { echo '首次准备需要 uv 和 Python 3.12。'; exit 1; }
   echo '正在准备 Python 运行环境…'
   UV_PROJECT_ENVIRONMENT="$runtime/platform" uv sync --frozen --project "$root/backend"
@@ -67,7 +68,7 @@ if demo_ready; then
 fi
 
 mkdir -p "$data"
-data="$(cd -- "$data" && pwd)"
+data="$(cd -- "$data" && pwd -P)"
 # Keep a shared lock on this data directory while both servers belong to this launcher.
 exec 9>"$data/.launcher.lock"
 if ! "$platform_python" -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)' 2>/dev/null; then
@@ -94,13 +95,19 @@ for port in ports:
             raise SystemExit(f"演示端口 {port} 已被占用，请关闭占用该端口的窗口后再启动。") from None
 PYTHON
 
-export PYTHONDONTWRITEBYTECODE=1
-DATABASE_URL="sqlite+aiosqlite:///$data/platform.db" WORKSPACE_ROOT="$data/workspace" \
+# Neither service needs the caller's API keys, GitHub tokens or regular .env.
+runtime_env=(env -i PATH="$PATH" HOME="$HOME" LANG="${LANG:-en_US.UTF-8}"
+  TMPDIR="${TMPDIR:-/tmp}" PYTHONDONTWRITEBYTECODE=1 UV_OFFLINE=1)
+"${runtime_env[@]}" MADP_OFFLINE_DEMO=1 DATABASE_URL="sqlite+aiosqlite:///$data/platform.db" \
+  WORKSPACE_ROOT="$data/workspace" MADP_DEMO_WORDS_PORT="$words_port" \
   MADP_WORDS_PYTHON="$words_python" "$platform_python" -m uvicorn offline_demo:app \
   --app-dir "$root/scripts" --host 127.0.0.1 --port "$platform_port" >"$data/平台日志.txt" 2>&1 &
 platform_pid="$!"
-DATABASE_URL="sqlite:///$data/dailywords.db" "$words_python" -m uvicorn app.main:app \
-  --app-dir "$words_backend" --host 127.0.0.1 --port "$words_port" >"$data/单词应用日志.txt" 2>&1 &
+(
+  cd "$data"
+  exec "${runtime_env[@]}" DATABASE_URL="sqlite:///$data/dailywords.db" "$words_python" -m uvicorn app.main:app \
+    --app-dir "$words_backend" --host 127.0.0.1 --port "$words_port"
+) >"$data/单词应用日志.txt" 2>&1 &
 words_pid="$!"
 
 check_children() {

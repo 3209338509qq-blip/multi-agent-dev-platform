@@ -51,6 +51,8 @@ async def test_two_generations_charge_one_meter_publish_after_both_succeed(tmp_p
     assert all("临时数据库，独立验收" in messages[1] for messages in llm.requests)
     assert "from fastapi import FastAPI" not in llm.requests[0][1]
     assert "from fastapi import FastAPI" in llm.requests[1][1]
+    assert "对象按字段名读取" in llm.requests[1][0]
+    assert llm.requests[1][1].index("测试辅助函数的返回类型") > llm.requests[1][1].index("from fastapi import FastAPI")
 
 
 @pytest.mark.parametrize("code", [[], CODE[:1], CODE[1:], CODE + TESTS,

@@ -275,24 +275,21 @@ async def download_delivery(client, path, seq, head):
     return data, checksum.hexdigest()
 
 
-def completed_backend_stages(events, task_id):
+def completed_backend_stages(events, task_id, run_id):
     """Only a single successful attempt may supply the two stages, never a prior retry."""
-    pending = None
+    timeline = []
     for event in events:
         payload = event.get("payload") or {}
-        if not task_id or event.get("task_id") != task_id or payload.get("role") != "backend":
+        if (not task_id or not run_id or event.get("task_id") != task_id
+                or event.get("run_id") != run_id or payload.get("role") != "backend"):
             continue
-        if event["type"] == "agent_started":
-            pending = []
-        elif event["type"] == "agent_failed":
-            pending = None
-        elif event["type"] == "agent_stage" and pending is not None:
-            pending.append(payload.get("stage"))
-        elif event["type"] == "agent_completed":
-            if pending == ["implementation", "tests"]:
-                return pending
-            break
-    raise RuntimeError("Expected implementation and tests in the successful backend attempt")
+        kind = event["type"]
+        if kind in ("agent_started", "agent_stage", "agent_completed", "agent_failed"):
+            timeline.append((kind, payload.get("stage") if kind == "agent_stage" else None))
+    if timeline != [("agent_started", None), ("agent_stage", "implementation"),
+                    ("agent_stage", "tests"), ("agent_completed", None)]:
+        raise RuntimeError("Expected implementation and tests in the successful backend attempt")
+    return [stage for kind, stage in timeline if kind == "agent_stage"]
 
 
 async def verify(client, root, path, seq, payload, head, *, sandbox, scenario=DISCOUNT):
@@ -349,7 +346,8 @@ async def verify(client, root, path, seq, payload, head, *, sandbox, scenario=DI
         evidence["fresh_run"] = payload["fresh_run"]
     if scenario is RAIL:
         events = (await client.get(path + "/events")).raise_for_status().json()
-        evidence["backend_stages"] = completed_backend_stages(events, successful["backend"]["task_id"])
+        backend = successful["backend"]
+        evidence["backend_stages"] = completed_backend_stages(events, backend["task_id"], backend["id"])
     (root / "evidence.json").write_text(json.dumps(evidence, ensure_ascii=False, indent=2))
     print("Verified:", head, tests, root / "delivery.zip", flush=True)
     return evidence

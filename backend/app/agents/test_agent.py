@@ -70,6 +70,15 @@ def _build_env() -> dict[str, str]:
     return {k: v for k, v in os.environ.items() if k in allowed}
 
 
+def _local_diagnostics(output: str, root: Path) -> str:
+    """Map the known disposable copy to workspace paths, never arbitrary absolute paths."""
+    # On macOS the process may see /private/var while pytest reports /var.
+    for directory in {root, root.resolve()}:
+        output = output.replace(str(directory / "src" / "backend") + os.sep, "src/backend/")
+        output = output.replace(str(directory) + os.sep, "<test>/")
+    return output
+
+
 async def _prepare_local_sources(workspace: Path, temp: Path) -> Path:
     # Relative SQLite paths and pytest writes must not touch the user's project.
     backend = temp / "src/backend"
@@ -180,14 +189,16 @@ class TestAgent(BaseAgent):
                         and old_smoke.stat().st_size == len(SMOKE_TEST.encode())
                         and old_smoke.read_bytes() == SMOKE_TEST.encode()):
                     # 之前的版本会把诊断文件留在工作区，重跑时仍不能算作业务测试。
-                    ignore.append(f"--ignore={old_smoke}")
+                    ignore.append("--ignore=tests/test_smoke.py")
                 smoke_only = not any(
                     file != old_smoke or not ignore
                     for pattern in ("test_*.py", "*_test.py") for file in tests_dir.rglob(pattern)
                 )
 
                 report_path = Path(temp_dir) / "report.xml"
-                target = tests_dir
+                # Use the same cwd-relative selection as Docker. An absolute
+                # target through a symlink can yield ../../.../temp/... node IDs.
+                target = Path("tests")
                 if smoke_only:
                     target = Path(temp_dir) / "test_smoke.py"
                     target.write_text(
@@ -203,8 +214,7 @@ class TestAgent(BaseAgent):
                         docker, backend_dir, Path(temp_dir),
                         "/out/test_smoke.py" if smoke_only else "tests", name=name, image=image,
                     )
-                    if ignore:
-                        args.append("--ignore=tests/test_smoke.py")
+                    args.extend(ignore)
                     try:
                         code, output = await _run_command(args, backend_dir)
                     except (asyncio.CancelledError, asyncio.TimeoutError):
@@ -212,9 +222,14 @@ class TestAgent(BaseAgent):
                         with suppress(OSError, asyncio.TimeoutError):
                             await _run_command([docker, "rm", "-f", name], backend_dir, timeout=5)
                         raise
+                    if code == 125 and "mount" in output.lower():
+                        return self._environment_error(
+                            "Docker 无法挂载源码或报告目录。请确认项目工作区已共享给当前 Docker 环境，且允许写入测试报告。",
+                            output, code,
+                        )
                     if code in (125, 126, 127) or not report_path.exists():
                         return self._environment_error(
-                            "Docker 测试未生成报告，请检查 Docker 并执行 make sandbox-image", output, code,
+                            "Docker 测试未生成报告，请检查工作区共享与写权限，并确认已执行 make sandbox-image", output, code,
                         )
                 elif self._sandbox == "local":
                     environment = {"runtime_revision": self._local_revision()}
@@ -228,7 +243,7 @@ class TestAgent(BaseAgent):
                         backend_dir, env=_build_env(),
                     )
                     if code != 0:
-                        return self._environment_error("无法创建项目测试环境", output, code)
+                        return self._environment_error("无法创建项目测试环境", _local_diagnostics(output, Path(temp_dir)), code)
 
                     scripts = venv / ("Scripts" if os.name == "nt" else "bin")
                     python_cmd = str(scripts / ("python.exe" if os.name == "nt" else "python"))
@@ -241,6 +256,7 @@ class TestAgent(BaseAgent):
                         install, backend_dir, timeout=240, env=_build_env(),
                     )
                     if code != 0:
+                        output = _local_diagnostics(output, Path(temp_dir))
                         return AgentResult(
                             status=TaskStatus.FAILED, error="依赖安装失败，测试未执行",
                             output_data={"output": output[-4000:], "exit_code": code, "phase": "install", "sandbox": self._sandbox},
@@ -261,6 +277,7 @@ class TestAgent(BaseAgent):
                         [python_cmd, "-m", "pytest", str(target), *ignore, "-v", "--tb=short",
                          "-p", "no:cacheprovider", f"--junitxml={report_path}"], backend_dir, env=env,
                     )
+                    output = _local_diagnostics(output, Path(temp_dir))
                 else:
                     return self._environment_error("未知的测试沙箱配置")
                 result = self._report(report_path, code, output, smoke_only)

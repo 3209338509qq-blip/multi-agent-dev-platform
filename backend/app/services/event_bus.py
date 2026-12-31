@@ -15,6 +15,8 @@ from app.models import Event as StoredEvent
 
 logger = logging.getLogger("madp.event_bus")
 EVENT_PAGE_SIZE = 500
+# The REST and browser socket protocols both use exact JS integer cursors.
+MAX_EVENT_CURSOR = (1 << 53) - 1
 
 
 @dataclass

@@ -101,7 +101,8 @@ def _history_row(row: Any) -> str:
             test += f" `{image}`"
     elif isinstance(checks, dict) and checks.get("sandbox") == "local":
         test += " · 本地"
-    verdict = {"APPROVE": "通过", "REQUEST_CHANGES": "要求修改"}.get(str(delivery.get("verdict")), "—")
+    verdict = {"APPROVE": "通过", "REQUEST_CHANGES": "要求修改",
+               "FILES_CHECKED": "仅核对示例文件"}.get(str(delivery.get("verdict")), "—")
     if delivery.get("review_reused") and verdict != "—":
         verdict = "沿用上次结果 · " + verdict
     commit = delivery.get("commit")
@@ -176,6 +177,8 @@ def build_project_report(
     test_tasks = [t for t in tasks if (t.agent_role.value if hasattr(t.agent_role, "value") else str(t.agent_role)) == "test"]
     if test_tasks:
         lines.extend(["", "## 四、自动测试结果", ""])
+        if any(getattr(t.agent_role, "value", t.agent_role) == "frontend" for t in tasks):
+            lines.extend(["本节统计后端 pytest 用例。网页交互需另行验证，请用交付版本检查连续操作、错误恢复和刷新后的结果。", ""])
         for t in test_tasks:
             data = t.output_data or {}
             if all(isinstance(data.get(k), int) for k in ("passed", "failed", "skipped", "total")):
@@ -196,7 +199,8 @@ def build_project_report(
         for t in review_tasks:
             data = t.output_data or {}
             verdict = data.get("verdict")
-            verdict_text = "审查通过 (APPROVE)" if verdict == "APPROVE" else ("需要修改 (REQUEST_CHANGES)" if verdict == "REQUEST_CHANGES" else "暂无结论")
+            verdict_text = {"APPROVE": "审查通过 (APPROVE)", "REQUEST_CHANGES": "需要修改 (REQUEST_CHANGES)",
+                            "FILES_CHECKED": "仅核对示例文件"}.get(str(verdict), "暂无结论")
             lines.append(f"- **结论**：{verdict_text}")
             if isinstance(data.get("summary"), str) and data["summary"].strip():
                 lines.append(f"- **总结**：{data['summary'].strip()}")

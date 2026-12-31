@@ -1,3 +1,5 @@
+import { projectDetail, projectMetrics, runPage, savedProject, type ProjectChanges } from "./projectResponses";
+
 const BASE = "/api";
 
 export interface Project {
@@ -23,19 +25,28 @@ export function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : "请检查网络后重试。";
 }
 
+export class ApiError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
 async function checkedFetch(path: string, expected: string, options: RequestInit): Promise<Response> {
   const response = await fetch(BASE + path, options);
   if (!response.ok) {
     const body = await response.json().catch(() => null);
     const detail = body?.detail;
     if (Array.isArray(detail)) {
-      throw new Error(detail.map(item => [item.loc?.at(-1), item.msg].filter(Boolean).join(" · ")).join("，"));
+      throw new ApiError(response.status, detail.map(item => [item?.loc?.at?.(-1), item?.msg].filter(Boolean).join(" · ")).join("，"));
     }
-    if (typeof detail === "string") throw new Error(detail);
+    if (typeof detail === "string") throw new ApiError(response.status, detail);
     if ([502, 503, 504].includes(response.status)) {
-      throw new Error(`后端暂时不可用（HTTP ${response.status}），请稍后重试。`);
+      throw new ApiError(response.status, `后端暂时不可用（HTTP ${response.status}），请稍后重试。`);
     }
-    throw new Error(`请求失败 (${response.status})`);
+    throw new ApiError(response.status, `请求失败 (${response.status})`);
   }
   // A misconfigured SPA fallback can return 200 and the workbench HTML for any endpoint.
   const type = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
@@ -63,8 +74,14 @@ export interface AgentSkillDetail extends AgentSkill {
   instructions: string;
 }
 
-export function listSkills(): Promise<AgentSkill[]> {
-  return request("/skills", { cache: "no-store" });
+export async function listSkills(): Promise<AgentSkill[]> {
+  const skills = await request<AgentSkill[]>("/skills", { cache: "no-store" });
+  if (!Array.isArray(skills) || !skills.every(skill => typeof skill?.name === "string" &&
+      typeof skill.title === "string" && typeof skill.description === "string" &&
+      (skill.roles === undefined || (Array.isArray(skill.roles) && skill.roles.every(role => typeof role === "string"))))) {
+    throw new Error("技能目录数据不完整，请重试。");
+  }
+  return skills.map(skill => ({ ...skill, roles: skill.roles ?? [] }));
 }
 
 export function getSkillDetail(name: string): Promise<AgentSkillDetail> {
@@ -130,19 +147,34 @@ function projectRead<T>(path: string, lifetime?: AbortSignal): Promise<T> {
   return request(path, { cache: "no-store", signal: lifetime ? AbortSignal.any([lifetime, signal]) : signal });
 }
 
-export function getProject(id: string, lifetime?: AbortSignal): Promise<Project & { tasks: Task[] }> {
-  return projectRead("/projects/" + encodeURIComponent(id), lifetime);
+export async function getProject(id: string, lifetime?: AbortSignal): Promise<Project & { tasks: Task[] }> {
+  return projectDetail(id, await projectRead("/projects/" + encodeURIComponent(id) + "?include_inputs=false", lifetime));
 }
 
-export function createProject(data: { name: string; requirement: string; description?: string; config?: { skill_ids: string[] } }): Promise<Project> {
-  return request("/projects", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) });
+export function newSubmissionKey() {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, n => n.toString(16).padStart(2, "0")).join("");
 }
 
-export function forkDelivery(id: string, seq: number, name: string, requirement: string): Promise<Project> {
-  return request(`/projects/${encodeURIComponent(id)}/deliveries/${seq}/fork`, {
-    method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name, requirement }),
+type ProjectInput = { name: string; requirement: string; description?: string; config?: { skill_ids: string[] } };
+
+async function submitProject(path: string, data: ProjectInput, submission: string): Promise<Project> {
+  const project = await request<Project>(path, {
+    method: "POST", headers: { "Content-Type": "application/json", "Idempotency-Key": submission },
+    body: JSON.stringify(data),
   });
+  if (typeof project?.id !== "string" || !/^[\w-]+$/.test(project.id)) {
+    throw new Error("没有收到有效的项目编号。");
+  }
+  return project;
+}
+
+export function createProject(data: ProjectInput, submission: string): Promise<Project> {
+  return submitProject("/projects", data, submission);
+}
+
+export function forkDelivery(id: string, seq: number, name: string, requirement: string, submission: string) {
+  return submitProject(`/projects/${encodeURIComponent(id)}/deliveries/${seq}/fork`, { name, requirement }, submission);
 }
 
 // Keep the original precision and timezone. JavaScript Date would drop microseconds.
@@ -154,8 +186,8 @@ export function runProject(id: string, updatedAt: string): Promise<{ status: str
   return request(projectAction(id, "/run", updatedAt), { method: "POST" });
 }
 
-export function cancelProject(id: string): Promise<{ status: string }> {
-  return request("/projects/" + encodeURIComponent(id) + "/cancel", { method: "POST" });
+export function cancelProject(id: string, updatedAt: string): Promise<{ status: string }> {
+  return request(projectAction(id, "/cancel", updatedAt), { method: "POST" });
 }
 
 export interface SystemStatus {
@@ -203,11 +235,18 @@ export interface ProjectMetrics {
   runs: AgentRun[];
 }
 
-export function getSystemStatus(): Promise<SystemStatus> {
-  return request("/system/status");
+export async function getSystemStatus(): Promise<SystemStatus> {
+  const status = await request<SystemStatus>("/system/status", { cache: "no-store" });
+  if (typeof status?.llm?.configured !== "boolean" ||
+      (status.llm.configured && typeof status.llm.model !== "string") ||
+      (status.llm.error != null && typeof status.llm.error !== "string")) {
+    throw new Error("模型状态暂时不可用。");
+  }
+  return status;
 }
 
 export interface SystemConfig {
+  revision?: string;
   compose_mode?: boolean;
   backend_split_tests?: boolean;
   llm_provider: string;
@@ -228,8 +267,21 @@ export interface LLMTestResult {
   error?: string;
 }
 
+async function systemConfig(path: string, options: RequestInit) {
+  const config = await request<SystemConfig>(path, { cache: "no-store", ...options });
+  if (typeof config?.llm_base_url !== "string" || typeof config.llm_model !== "string" ||
+      typeof config.has_api_key !== "boolean" || (config.revision !== undefined && typeof config.revision !== "string")) {
+    throw new Error("模型配置响应不完整，请重新读取。");
+  }
+  return config;
+}
+
 export function getSystemConfig(): Promise<SystemConfig> {
-  return request("/system/config");
+  return systemConfig("/system/config", {});
+}
+
+export function clearModelKey(revision: string): Promise<SystemConfig> {
+  return systemConfig("/system/config/api-key?expected_revision=" + encodeURIComponent(revision), { method: "DELETE" });
 }
 
 export function updateSystemConfig(data: {
@@ -237,12 +289,13 @@ export function updateSystemConfig(data: {
   llm_base_url: string;
   llm_model: string;
   llm_api_key?: string;
+  expected_revision?: string;
   sandbox_backend?: string;
   debug_max_rounds: number;
   project_token_budget: number;
   max_parallel_tasks: number;
 }): Promise<SystemConfig> {
-  return request("/system/config", {
+  return systemConfig("/system/config", {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(data),
@@ -250,6 +303,7 @@ export function updateSystemConfig(data: {
 }
 
 export function testLLMConnection(data?: {
+  expected_revision?: string;
   llm_base_url?: string;
   llm_model?: string;
   llm_api_key?: string;
@@ -286,20 +340,30 @@ export function stopPreview(id: string): Promise<PreviewStatus> {
   });
 }
 
-export function getProjectMetrics(id: string, lifetime?: AbortSignal): Promise<ProjectMetrics> {
-  return projectRead("/projects/" + encodeURIComponent(id) + "/metrics", lifetime);
+export async function getProjectMetrics(id: string, lifetime?: AbortSignal): Promise<ProjectMetrics> {
+  return projectMetrics(id, await projectRead("/projects/" + encodeURIComponent(id) + "/metrics", lifetime));
 }
 
-export function deleteProject(id: string, updatedAt: string): Promise<{ status: string; project_id: string }> {
-  return request(projectAction(id, "", updatedAt), { method: "DELETE" });
+export async function deleteProject(id: string, updatedAt: string) {
+  const result = await request<{ status: string; project_id: string }>(
+    projectAction(id, "", updatedAt), { method: "DELETE" });
+  if (result?.status !== "deleted" || result.project_id !== id) {
+    throw new Error("无法确认项目是否已删除，请核对项目列表。");
+  }
+  return result;
 }
 
-export function iterateProject(id: string, feedback: string, updatedAt: string): Promise<{ status: string; project_id: string; iteration: number }> {
-  return request(projectAction(id, "/iterate", updatedAt), {
+export async function iterateProject(id: string, feedback: string, updatedAt: string) {
+  const result = await request<{ status: string; project_id: string; iteration: number }>(projectAction(id, "/iterate", updatedAt), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ feedback }),
   });
+  if (result?.status !== "started" || result.project_id !== id ||
+      !Number.isSafeInteger(result.iteration) || result.iteration < 1) {
+    throw new Error("无法确认迭代是否启动，需求已保留。请先核对运行记录。");
+  }
+  return result;
 }
 
 export function publishToGitHub(
@@ -313,15 +377,15 @@ export function publishToGitHub(
   });
 }
 
-export function updateProject(
+export async function updateProject(
   id: string, updatedAt: string,
-  data: { name?: string; description?: string; requirement?: string; skill_ids?: string[] },
+  data: ProjectChanges,
 ): Promise<Project> {
-  return request(projectAction(id, "", updatedAt), {
+  return savedProject(id, data, await request(projectAction(id, "", updatedAt), {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(data),
-  });
+  }));
 }
 
 export function saveArtifactFile(id: string, path: string, content: string, revision: string): Promise<ArtifactPreview> {
@@ -332,17 +396,21 @@ export function saveArtifactFile(id: string, path: string, content: string, revi
   });
 }
 
-export function restoreDeliveryFile(
+export async function restoreDeliveryFile(
   id: string,
   seq: number,
   path: string,
   revision: string,
 ): Promise<{ status: string; path: string; size: number; seq: number }> {
-  return request(`/projects/${encodeURIComponent(id)}/deliveries/${seq}/restore-file`, {
+  const result = await request<{ status: string; path: string; size: number; seq: number }>(`/projects/${encodeURIComponent(id)}/deliveries/${seq}/restore-file`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ path, expected_revision: revision }),
   });
+  if (result?.path !== path || result.seq !== seq || !["restored", "ok"].includes(result.status)) {
+    throw new Error("无法确认恢复结果，请刷新差异并核对工作区文件。");
+  }
+  return result;
 }
 
 export function getEvents(id: string, afterSeq = 0, lifetime?: AbortSignal): Promise<Event[]> {
@@ -367,91 +435,6 @@ export async function downloadProjectReport(id: string): Promise<void> {
 }
 
 export type Connection = "connecting" | "live" | "polling" | "offline";
-
-export function connectWS(
-  projectId: string, onEvent: (event: Event) => void,
-  onReconnect?: () => void, onStatus?: (status: Connection) => void,
-): () => void {
-  const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-  const url = protocol + "//" + window.location.host + "/ws/projects/" + encodeURIComponent(projectId);
-  let socket: WebSocket | undefined;
-  let timer: number | undefined;
-  let fallback: number | undefined;
-  let nextSeq = 0;
-  let retryDelay = 500;
-  let closed = false;
-  let online = false;
-  let polling = false;
-  const replay = new AbortController();
-
-  function accept(event: Event) {
-    if (closed || !event || !Number.isSafeInteger(event.seq) || event.seq < nextSeq ||
-        typeof event.type !== "string" || typeof event.ts !== "string") return;
-    nextSeq = event.seq + 1;
-    onEvent(event);
-  }
-
-  // 与 WebSocket 共用包含起点的游标。迟到的分页结果只补充尚未显示的事件。
-  async function poll() {
-    if (closed || online || polling) return;
-    polling = true;
-    try {
-      while (!closed && !online) {
-        const from = nextSeq;
-        const page = await getEvents(projectId, from, replay.signal);
-        if (closed || online) return;
-        page.forEach(accept);
-        onStatus?.("polling");
-        if (page.length < 500 || nextSeq === from) break;
-      }
-    } catch {
-      if (!closed && !online) onStatus?.("offline");
-    } finally {
-      polling = false;
-    }
-  }
-
-  function disconnected() {
-    if (closed) return;
-    online = false;
-    onStatus?.("connecting");
-    timer = window.setTimeout(() => connect(true), retryDelay);
-    retryDelay = Math.min(retryDelay * 2, 10000);
-  }
-
-  function connect(reconnecting = false) {
-    if (closed) return;
-    try {
-      socket = new WebSocket(url + "?after_seq=" + nextSeq);
-    } catch {
-      disconnected();
-      return;
-    }
-    socket.onopen = () => {
-      if (closed) return;
-      online = true;
-      onStatus?.("live");
-      if (reconnecting) onReconnect?.();
-    };
-    socket.onmessage = (message) => {
-      let event: Event;
-      try { event = JSON.parse(message.data); } catch { return; }
-      retryDelay = 500;
-      accept(event);
-    };
-    socket.onclose = disconnected;
-  }
-
-  connect();
-  fallback = window.setInterval(poll, 3000);
-  return () => {
-    closed = true;
-    window.clearTimeout(timer);
-    window.clearInterval(fallback);
-    replay.abort();
-    socket?.close();
-  };
-}
 
 export interface Artifact { path: string; size: number }
 export interface ArtifactPreview extends Artifact { content: string; revision?: string }
@@ -508,7 +491,7 @@ export async function downloadArtifacts(id: string, version?: DeliveryVersion, p
   return check;
 }
 
-export function listRuns(id: string, filters: {
+export async function listRuns(id: string, filters: {
   taskId: string; offset: number; limit: number; status: string; startSeq?: number; sort?: "latest" | "duration";
 }, lifetime?: AbortSignal) {
   const { taskId, offset, limit, status, startSeq } = filters;
@@ -517,5 +500,5 @@ export function listRuns(id: string, filters: {
   if (taskId) params.set("task_id", taskId);
   if (status) params.set("status", status);
   if (filters.sort === "duration") params.set("sort", filters.sort);
-  return projectRead<{ total: number; items: AgentRun[] }>(`/projects/${encodeURIComponent(id)}/runs?${params}`, lifetime);
+  return runPage(await projectRead(`/projects/${encodeURIComponent(id)}/runs?${params}`, lifetime));
 }

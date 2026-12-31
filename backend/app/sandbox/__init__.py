@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+import csv
+import io
 import os
 from contextlib import suppress
 from pathlib import Path
@@ -32,6 +34,17 @@ async def is_docker_available() -> bool:
         return False
 
 
+def _bind_mount(source: Path, target: str, *, readonly: bool = False) -> str:
+    # Docker parses --mount as CSV. Unlike -v, an unavailable host path
+    # must fail rather than silently creating an empty directory in the VM.
+    output = io.StringIO()
+    fields = ["type=bind", f"source={source.resolve()}", f"target={target}"]
+    if readonly:
+        fields.append("readonly")
+    csv.writer(output).writerow(fields)
+    return output.getvalue().removesuffix("\r\n")
+
+
 def build_docker_pytest_command(
     docker_bin: str,
     backend_dir: Path,
@@ -53,8 +66,8 @@ def build_docker_pytest_command(
         "--memory", "512m",
         "--cpus", "1.0",
         "--pids-limit", "128",
-        "-v", f"{backend_dir.resolve()}:/work:ro",
-        "-v", f"{report_dir.resolve()}:/out:rw",
+        "--mount", _bind_mount(backend_dir, "/work", readonly=True),
+        "--mount", _bind_mount(report_dir, "/out"),
         "-w", "/tmp",
         image,
         # SQLite 和测试夹具可写入临时副本，原始挂载始终只读。

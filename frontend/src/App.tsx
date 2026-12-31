@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState, useEffect, useCallback } from "react";
+import { lazy, Suspense, useState, useEffect, useCallback, useRef } from "react";
 import { getSystemStatus, type SystemStatus } from "./api";
 import ProjectList from "./pages/ProjectList";
 import { defaultFilters } from "./pages/useProjectDirectory";
@@ -8,6 +8,7 @@ import CommandPalette from "./components/CommandPalette";
 import { modalTrigger } from "./components/useModalDialog";
 import useHashRoute from "./useHashRoute";
 import Icon from "./components/Icon";
+import { offlineDemo as demo, demoWordsUrl } from "./workbenchMode";
 
 const ProjectDetail = lazy(() => import("./pages/ProjectDetail").catch(() => ({
   default: () => <div role="alert" className="error-note">无法载入项目详情，请检查网络后
@@ -18,8 +19,8 @@ const ProjectDetail = lazy(() => import("./pages/ProjectDetail").catch(() => ({
 export default function App() {
   const { page, navigate, selectView, dirty, setDirty } = useHashRoute();
   const [filters, setFilters] = useState(defaultFilters);
-  const demo = document.querySelector('meta[name="madp-mode"][content="offline-demo"]') !== null;
   const [sysStatus, setSysStatus] = useState<SystemStatus | null>(null);
+  const statusRequest = useRef(0);
   const [showSettings, setShowSettings] = useState(false);
   const [showSkills, setShowSkills] = useState(false);
   const [showPalette, setShowPalette] = useState(false);
@@ -36,9 +37,10 @@ export default function App() {
 
   const refreshSystemStatus = useCallback(() => {
     if (demo) return;
+    const id = ++statusRequest.current;
     getSystemStatus().then(
-      status => setSysStatus(status),
-      () => { /* optional status pill */ },
+      status => { if (id === statusRequest.current) setSysStatus(status?.llm ? status : null); },
+      () => { if (id === statusRequest.current) setSysStatus(null); },
     );
   }, [demo]);
 
@@ -91,15 +93,15 @@ export default function App() {
                 <Icon name="layers" /><span>技能管理</span>
               </button>
             )}
-            {!demo && sysStatus && (
+            {!demo && (
               <button
                 type="button"
                 className="status-pill status-pill-btn"
-                data-status={sysStatus.llm.configured ? "success" : "blocked"}
+                data-status={sysStatus?.llm.configured ? "success" : sysStatus ? "blocked" : undefined}
                 onClick={modalTrigger(() => setShowSettings(true))} aria-haspopup="dialog"
-                title={sysStatus.llm.configured ? `点击修改模型设置 · ${sysStatus.llm.model} (${sysStatus.llm.base_url_host || ""})` : (sysStatus.llm.error || "点击配置模型参数")}
+                title={sysStatus?.llm.configured ? `点击修改模型设置 · ${sysStatus.llm.model} (${sysStatus.llm.base_url_host || ""})` : (sysStatus?.llm.error || "点击配置模型参数")}
               >
-                {sysStatus.llm.configured ? <>模型就绪<span> · {sysStatus.llm.model}</span></> : "配置模型密钥"}
+                {!sysStatus ? "模型设置" : sysStatus.llm.configured ? <>模型就绪<span> · {sysStatus.llm.model}</span></> : "配置模型密钥"}
               </button>
             )}
             <div className="theme-picker">
@@ -114,6 +116,16 @@ export default function App() {
         </div>
       </header>
       <main className="workspace">
+        {demo && <aside className="panel demo-guide" aria-label="离线演示说明">
+          <div>
+            <strong>{page.type === "home" ? "六级单词学习助手" : "体验独立运行的词汇应用"}</strong>
+            <p className="subtle">演示使用固定代码，不调用在线模型。工作区的编辑不会同步到词汇应用。</p>
+          </div>
+          {demoWordsUrl &&
+            <a className="button" href={demoWordsUrl} target="_blank" rel="noopener noreferrer">
+              打开词汇应用 ↗
+            </a>}
+        </aside>}
         {page.type === "home" && <ProjectList supportsSkills={!demo} filters={filters} setFilters={setFilters} onDirtyChange={setDirty} brief={page.brief}
           onOpen={(id, find) => navigate({ type: "project", id, find })} />}
         {page.type === "project" && <Suspense fallback={<p className="empty" role="status">正在载入项目…</p>}>

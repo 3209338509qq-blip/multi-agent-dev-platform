@@ -98,6 +98,7 @@ try {
       const text = await result.innerText();
       assert.deepEqual(text.match(/[AB][1-3]/g) ?? [], available, "Visible seat availability");
       if (!available.length) assert.match(text, /无余座/);
+      else assert.doesNotMatch(text, /无余座/, "Stale sold-out message");
     }
     async function hold(ref, legs, reason) {
       current = "锁座 " + ref;
@@ -174,6 +175,13 @@ try {
     await page.reload();
     await verify("重新打开核对票款、验票与退程");
     await page.screenshot({ path: join(root, filename + ".png"), fullPage: true });
+    // Drive a real sell-out through the UI. The six holds also belong to
+    // the offline replay, so every frame can be checked without API fixtures.
+    for (const seat of seats) await hold(id + "FULL" + seat, [leg(slow, seat, 1, 2)]);
+    await query(slow, 1, 3, seats);
+    await query(slow, 2, 3);
+    await finish(id + "FULLB2", "cancel");
+    await query(slow, 1, 3, seats.filter(seat => seat !== "B2"));
   }
   try {
     await journey(1280, 850, "L", "desktop");

@@ -10,7 +10,7 @@ from delivery_bundle import write_bundle
 from delivery_stack import ROOT, check_browser_origin, deployment, read_delivery, together
 from ledger_checks import matches, require
 from live_delivery import RAIL
-from rail_ledger import SEATS, validate_desk
+from rail_ledger import FIELDS, SEATS, validate_desk
 
 TRAINS, ORDERS, ACTIONS = "/api/trains", "/api/orders", "/api/actions"
 BUSY = "区间已占用"
@@ -61,6 +61,23 @@ class RailChecks:
         result = self.client.get(f"{TRAINS}/{code}/seats", params=dict(start=start, end=end))
         expected = [s for s in SEATS if s not in blocked] if status == 200 else None
         expect(result, status, expected)
+
+    def check_allocations(self, name):
+        """Test the live availability index independently of the order history."""
+        occupied = {row["code"]: [] for row in self.expected["trains"]}
+        for sale in self.expected["orders"]:
+            for ticket in sale["tickets"]:
+                if ticket["state"] in ("locked", "valid", "used"):
+                    occupied[ticket["train"]].append(ticket)
+        for code, tickets in occupied.items():
+            for start in range(1, 5):
+                for end in range(start + 1, 6):
+                    blocked = {t["seat"] for t in tickets if start < t["end"] and t["start"] < end}
+                    self.seats(code, start, end, blocked)
+        # A read-only projection may still be correct after the actual lock
+        # records disappear. Try a fresh write on the paid/used first leg.
+        self.reject(ORDERS, hold("AFTERRESTART", leg("G2", "B3", 2, 3)), BUSY)
+        self.check(name)
 
     def post(self, path, body=None, status=201, expected=None):
         response = self.client.post(path, json=body) if body is not None else self.client.post(path)
@@ -148,13 +165,22 @@ class RailChecks:
             for key in ("start", "end"):
                 self.post(ORDERS, hold("O", {**trip, key: bad}), 422)
             self.check(f"strict integers {bad!r}")
+        # A permissive parser would still reject end=1 after coercion because
+        # start=1. Use an otherwise valid interval to test each field's type.
+        for end in ("3", 3.0):
+            self.post(ORDERS, hold("O", dict(trip, end=end)), 422)
+        self.check("strict end station type even when the coerced interval would be valid")
         for start, end in [(1, 1), (0, 2), (4, 3), (1, 6), (2, 0)]:
             self.post(ORDERS, hold("O", dict(trip, start=start, end=end)), 422)
         for legs in ([], [trip, trip], [trip, dict(trip, start=4, end=5)],
                      [leg("T1", "B2", i, i + 1) for i in range(1, 5)]):
             self.post(ORDERS, hold("O", *legs), 422)
         self.check("empty, reversed, overlapping, disconnected and overlong itineraries")
-        for path, obj in [(TRAINS, train), (ORDERS, hold("O", trip)), (ACTIONS, change)]:
+        for key in trip:
+            self.post(ORDERS, hold("O", {k: v for k, v in trip.items() if k != key}), 422)
+        for path, obj in [(TRAINS, train), (ORDERS, hold("O", trip)), (ACTIONS, change),
+                          (ACTIONS, action("B", "O", 1, "board", 1)),
+                          (ACTIONS, action("R", "O", 1, "refund", 1))]:
             for key in obj:
                 self.post(path, {k: v for k, v in obj.items() if k != key}, 422)
         for bad in (dict(leg=0), dict(leg=4), dict(kind="swap"), dict(kind="board"),
@@ -240,14 +266,20 @@ class RailChecks:
         self.seats("G2", 1, 3, ["B3"])
         self.check("change first leg and add 600")
         recreate()
-        self.check("sale and receipts survive first API replacement")
+        self.check_allocations("sale, seats and receipts survive first API replacement")
         self.post(ACTIONS, edit, 200, receipt)
-        self.post(ACTIONS, dict(edit, leg=1), 409)
+        for change in (dict(leg=1), dict(version=3), dict(train="G2"), dict(seat="A3"), dict(order="X")):
+            self.post(ACTIONS, dict(edit, **change), 409)
+        changed = [{key: ticket[key] for key in FIELDS} for ticket in sale["tickets"]]
+        self.post(ORDERS, hold("G1", *changed), 409)
         self.post(ORDERS, original, 200, sale)
         self.post(pay, status=200, expected=sale)
         self.reject(ACTIONS, action("R", "G1", 2, "refund", 2), STALE)
         self.check("replay precedes version check, returns original receipt and current order")
-        self.accept(ACTIONS, action("CHECK", "G1", 3, "board", 1))
+        board = action("CHECK", "G1", 3, "board", 1)
+        boarded = self.accept(ACTIONS, board)
+        self.post(ACTIONS, dict(board, kind="refund"), 409)
+        self.post(ACTIONS, board, 200, boarded)
         self.reject(ACTIONS, action("R", "G1", 4, "refund", 1), CLOSED)
         self.reject(ORDERS, hold("LATE", leg("G2", "B3", 2, 3)), BUSY)
         self.check("used seats stay allocated")
@@ -418,7 +450,7 @@ def verify_application(client, recreate, root):
                    cwd=ROOT, check=True, timeout=180)
     races = checks.contention()
     recreate()
-    checks.check("all allocations, original requests and receipts survive second API replacement")
+    checks.check_allocations("all allocations, original requests and receipts survive second API replacement")
     print("Rail races passed:", races, flush=True)
     return checks.passed, races
 

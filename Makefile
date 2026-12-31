@@ -23,6 +23,16 @@ test: test-backend ## 运行后端回归测试
 
 check: test-backend build test-frontend ## 后端回归、生产构建和 Chromium 验收
 
+MADP_DOCKER_TMPDIR ?= $(CURDIR)/dist/live
+ifeq ($(MADP_DOCKER_TEST),1)
+test-backend: export TMPDIR := $(MADP_DOCKER_TMPDIR)
+test-backend: docker-test-dir
+endif
+
+.PHONY: docker-test-dir
+docker-test-dir:
+	mkdir -p "$(MADP_DOCKER_TMPDIR)"
+
 test-backend: ## 后端 pytest
 	cd backend && uv run --frozen python -m pytest -v
 
@@ -32,7 +42,15 @@ test-model: ## 用当前终端显式提供的临时配置测试真实模型
 test-live: ## 真实模型 + 本机 Docker 全流程验收（会调用模型）
 	cd backend && uv run --frozen python ../scripts/live_delivery.py
 
-.PHONY: test-rail-live verify-rail compare-rail rail-example test-rail-example
+.PHONY: test-rail-live verify-rail compare-rail rail-example test-rail-example test-delivery-package test-rail-refresh
+test-rail-refresh: ## 模拟联程页面旧请求晚到（RAIL_PAGE 指定可信的 index.html，默认使用内置示例）
+	MADP_RAIL_PAGE="$$RAIL_PAGE" node --test frontend/e2e/rail-refresh.test.mjs
+
+test-delivery-package: ## 从已验收的 Compose ZIP 重新构建并测试（指定 RUN_DIR，SCENARIO 默认 rail）
+	@test -n "$$RUN_DIR" || { echo '请指定 RUN_DIR=dist/live/compose-rail-...'; exit 2; }
+	@case "$$RUN_DIR" in /*) ;; *) RUN_DIR="$$PWD/$$RUN_DIR" ;; esac; \
+	cd backend && COMPOSE="$(COMPOSE)" uv run --frozen python -u ../scripts/delivery_example.py "$${SCENARIO:-rail}" --delivery "$$RUN_DIR"
+
 rail-example: ## 打包可独立试用的城际联程示例（不调用模型）
 	cd backend && uv run --frozen python ../scripts/delivery_example.py rail
 
@@ -130,9 +148,8 @@ verify-inventory: ## 重新部署库存台账并验收已有 ZIP（指定 RUN_DI
 test-compose-live: ## 真实模型 + Compose 完整交付与独立 Docker 验收（会调用模型）
 	cd backend && COMPOSE="$(COMPOSE)" uv run --frozen python -u ../scripts/live_compose.py
 
-test-docker: sandbox-image ## 构建镜像并运行真实 Docker 验收
-	mkdir -p dist/live
-	cd backend && TMPDIR="$(CURDIR)/dist/live" MADP_DOCKER_TEST=1 uv run --frozen python -m pytest -q tests/test_sandbox.py
+test-docker: sandbox-image docker-test-dir ## 构建镜像并运行真实 Docker 验收
+	cd backend && TMPDIR="$(MADP_DOCKER_TMPDIR)" MADP_DOCKER_TEST=1 uv run --frozen python -m pytest -q tests/test_sandbox.py
 
 .PHONY: test-webkit
 test-frontend: ## 运行 Chromium 端到端测试（需先安装浏览器）
@@ -168,6 +185,11 @@ macos-app: ## 打包 macOS 桌面应用 dist/MADP.app
 
 demo: ## 启动离线示例工作台（无需模型密钥）
 	./scripts/run-offline-demo.command
+
+.PHONY: test-demo
+test-demo: ## 从空目录验收离线演示、真实词汇测试与重启恢复
+	./scripts/run-offline-demo.command --prepare
+	node --test frontend/scripts/check-offline-demo.mjs
 
 clean: ## 清理构建产物（保留 workspace 与源码）
 	rm -rf backend/.venv frontend/node_modules frontend/dist backend/.pytest_cache

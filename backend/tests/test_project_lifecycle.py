@@ -12,7 +12,7 @@ from app.agents import registry as registry_module
 from app.config import get_settings
 from app.main import app
 from app.models import (
-    AgentRole, AgentRun, Event as StoredEvent, Project, ProjectStatus,
+    AgentRole, AgentRun, Event as StoredEvent, Project, ProjectCreation, ProjectStatus,
     RunStatus, Task, TaskDependency, TaskStatus,
 )
 from app.orchestrator import AgentRegistry
@@ -46,6 +46,101 @@ async def project_path(client):
     response = await client.post("/api/projects", json={"name": "fixture", "requirement": "fixture"})
     assert response.status_code == 201, response.text
     return f"/api/projects/{response.json()['id']}"
+
+
+async def test_concurrent_project_create_and_lost_response_reuse_one_workspace(client):
+    headers = {"Idempotency-Key": "a" * 32}
+    payload = {"name": "订单", "requirement": "保留首份需求", "config": {"a": 1, "b": 2}}
+
+    async def submit(body):
+        return await client.post("/api/projects", headers=headers, json=body)
+
+    responses = await asyncio.gather(*(submit(payload) for _ in range(4)))
+    assert [r.status_code for r in responses] == [201] * 4
+    assert len({r.json()["id"] for r in responses}) == 1
+    path = "/api/projects/" + responses[0].json()["id"]
+    assert (await client.patch(path, json={"name": "更新名称"})).status_code == 200
+    # A new session must find the original receipt, even after a later edit.
+    await database.engine.dispose()
+    replay = await submit({**payload, "config": {"b": 2, "a": 1}})
+    assert replay.status_code == 201 and replay.json()["name"] == "更新名称"
+    assert (await submit({**payload, "requirement": "另一笔"})).status_code == 409
+    assert len((await client.get(path + "/tasks")).json()) == 1
+    assert len((await client.get(path + "/events")).json()) == 1
+    assert len((await client.get("/api/projects")).json()) == 1
+    assert (await client.delete(path)).status_code == 200
+    async with database.async_session_factory() as db:
+        assert await db.get(ProjectCreation, headers["Idempotency-Key"]) is None
+
+
+async def test_existing_database_adds_receipts_without_changing_old_projects(client):
+    path = await project_path(client)
+    original = (await client.get(path)).json()
+    events = (await client.get(path + "/events")).json()
+    # Match a pre-upgrade file in this test's temporary SQLite database.
+    async with database.engine.begin() as conn:
+        await conn.run_sync(ProjectCreation.__table__.drop)
+    await database.engine.dispose()
+    await database.init_db()
+    await database.init_db()
+    assert (await client.get(path)).json() == original
+    assert (await client.get(path + "/events")).json() == events
+    headers = {"Idempotency-Key": "c" * 32}
+    payload = {"name": "新项目", "requirement": "升级后创建"}
+    first = await client.post("/api/projects", headers=headers, json=payload)
+    second = await client.post("/api/projects", headers=headers, json=payload)
+    assert first.status_code == second.status_code == 201
+    assert first.json()["id"] == second.json()["id"] != original["id"]
+    assert len((await client.get("/api/projects")).json()) == 2
+
+
+async def test_workbench_detail_avoids_reloading_task_inputs(client):
+    requirement = ("验收退款、拆单和库存回滚。\n" * 2000).strip()
+    created = await client.post("/api/projects", json={"name": "长需求", "requirement": requirement})
+    project_id = created.json()["id"]
+    path = "/api/projects/" + project_id
+    async with database.async_session_factory() as db:
+        for role in (AgentRole.ARCHITECT, AgentRole.BACKEND, AgentRole.FRONTEND, AgentRole.TEST, AgentRole.REVIEW, AgentRole.GIT):
+            db.add(Task(
+                project_id=project_id, title=role.value, agent_role=role,
+                input_data={"requirement": requirement}, output_data={"detail": "核验结果"},
+            ))
+        await db.commit()
+    full = await client.get(path)
+    assert all(task["input_data"]["requirement"] == requirement for task in full.json()["tasks"])
+    light = await client.get(path, params={"include_inputs": False})
+    expected = full.json()
+    for task in expected["tasks"]:
+        task["input_data"] = None
+    assert light.json() == expected
+    assert light.headers["cache-control"] == "no-store"
+    assert len(light.content) < len(full.content) // 4
+    assert (await client.get(path + "/tasks")).json() == full.json()["tasks"]
+    print(f"project detail bytes: {len(full.content)} -> {len(light.content)}")
+
+
+async def test_private_api_responses_are_not_cacheable_including_errors(client):
+    path = await project_path(client)
+    for endpoint in ("/api/projects", path, path + "/tasks", path + "/events", path + "/metrics",
+                     path + "/runs", "/api/skills", "/api/system/config", "/api/projects/missing"):
+        response = await client.get(endpoint)
+        assert response.status_code == (404 if endpoint.endswith("/missing") else 200)
+        assert response.headers.get("cache-control") == "no-store", endpoint
+        assert response.headers.get("x-content-type-options") == "nosniff", endpoint
+
+
+async def test_failed_creation_does_not_consume_retry_key(client, fault_terminal_event):
+    payload = {"name": "retry", "requirement": "create"}
+    for key in ["invalid", "f" * 33]:
+        r = await client.post("/api/projects", headers={"Idempotency-Key": key}, json=payload)
+        assert r.status_code == 422
+    headers = {"Idempotency-Key": "b" * 32}
+    fault_terminal_event.add("project_created")
+    assert (await client.post("/api/projects", headers=headers, json=payload)).status_code == 503
+    fault_terminal_event.clear()
+    assert (await client.post("/api/projects", headers=headers, json=payload)).status_code == 201
+    assert (await client.post("/api/projects", json=payload)).status_code == 201
+    assert len((await client.get("/api/projects")).json()) == 2
 
 
 async def test_compose_does_not_advertise_unreachable_preview_ports(client, monkeypatch):
@@ -168,6 +263,27 @@ async def test_cancel_unstarted_rolls_back_status_and_events(client, fault_termi
     assert [response.status_code for response in results] == [200, 200, 200]
     history = (await client.get(path + "/events")).json()
     assert [event["type"] for event in history] == ["project_created", "task_cancelled", "project_cancelled"]
+
+
+async def test_cancel_from_an_old_window_cannot_stop_a_new_run(client, isolated_project_db):
+    path = await project_path(client)
+    first = PausedPM()
+    isolated_project_db.register(first)
+    assert (await client.post(path + "/run")).status_code == 200
+    await asyncio.wait_for(first.started.wait(), 2)
+    old = {"expected_updated_at": (await client.get(path)).json()["updated_at"]}
+    for _ in range(2):
+        assert (await client.post(path + "/cancel", params=old)).status_code == 200
+
+    second = PausedPM()
+    isolated_project_db.register(second)
+    assert (await client.post(path + "/run")).status_code == 200
+    await asyncio.wait_for(second.started.wait(), 2)
+    current = {"expected_updated_at": (await client.get(path)).json()["updated_at"]}
+    assert (await client.post(path + "/cancel", params=old)).status_code == 409
+    assert not second.stopped.is_set()
+    assert (await client.post(path + "/cancel", params=current)).status_code == 200
+    assert second.stopped.is_set()
 
 
 async def test_duplicate_run_and_cancellation(client, isolated_project_db):
@@ -473,6 +589,8 @@ def test_websocket_replays_old_rows_and_unsubscribes(isolated_project_db):
         first = client.post("/api/projects", json={"name": "fixture", "requirement": "old project"})
         assert first.status_code == 201
         project_id = first.json()["id"]
+        for invalid in (-1, 2**63):
+            assert client.get(f"/api/projects/{project_id}/events?after_seq={invalid}").status_code == 422
 
         async def insert_legacy_event():
             async with database.async_session_factory() as db:
@@ -486,6 +604,9 @@ def test_websocket_replays_old_rows_and_unsubscribes(isolated_project_db):
         with client.websocket_connect(path) as websocket:
             event = websocket.receive_json()
             assert (event["type"], event["seq"], event["payload"]["seq"]) == ("legacy", legacy_id, legacy_id)
+            websocket.send_bytes(b"ignore binary")
+            websocket.send_text("not json")
+            websocket.send_json({"type": "subscribe", "after_seq": 2**63})
             websocket.send_json({"type": "ping"})
             assert websocket.receive_json() == {"type": "pong"}
             assert len(event_bus._subscribers) == before + 1
@@ -584,6 +705,7 @@ async def test_publish_snapshot_is_private_and_excludes_history(client, monkeypa
     calls = []
 
     async def fake_gh(gh, args, cwd, timeout):
+        assert database.engine.sync_engine.pool.checkedout() == 0
         calls.append(args)
         if args[0] == "auth":
             return 0, ""
@@ -742,7 +864,9 @@ async def test_delivery_evidence_distinguishes_retry_from_retest(client, isolate
             if args[1] == "image":
                 return 0, image
             assert args[1] == "run" and image in args
-            out = next(v.removesuffix(":/out:rw") for v in args if v.endswith(":/out:rw"))
+            import csv
+            mount = next(v for v in args if v.endswith(",target=/out"))
+            out = next(csv.reader([mount]))[1].removeprefix("source=")
             (Path(out) / "report.xml").write_text("<testsuite><testcase/></testsuite>")
             return 0, ""
         monkeypatch.setattr(runner, "which", lambda name: "/bin/docker")
@@ -886,3 +1010,22 @@ async def test_change_during_preview_stop_never_claims_stale_input(client, monke
     assert after["name"] == "newer" and after["status"] == before["status"]
     assert after["config"] == before["config"] and after["requirement"] == before["requirement"]
     assert after["id"] not in app.state.project_runs
+
+
+@pytest.mark.parametrize("action", ["start", "stop"])
+async def test_preview_releases_database_connection_before_process_work(client, monkeypatch, action):
+    from app.services.preview_runner import preview_runner
+
+    monkeypatch.setattr(config, "IN_COMPOSE", False)
+    path = await project_path(client)
+    checked_out = []
+
+    async def observe_preview(project_id, *args, **kwargs):
+        checked_out.append(database.engine.pool.checkedout())
+        return {"running": action == "start"}
+
+    monkeypatch.setattr(preview_runner, action, observe_preview)
+    assert (await client.post(f"/api/projects/missing/preview/{action}")).status_code == 404
+    response = await client.post(f"{path}/preview/{action}")
+    assert response.status_code == 200
+    assert checked_out == [0]

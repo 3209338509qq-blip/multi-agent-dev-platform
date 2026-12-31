@@ -43,6 +43,38 @@ test("project navigation, diagnostics and draft protection", { timeout: 45000 },
     return { page, nav, tab, send: event => socket.send(JSON.stringify(event)) };
   }
 
+  await t.test("unsaved code is never silently excluded from an iteration or rerun", async s => {
+    const { page } = await open(s, { status: "failed" }, "/files");
+    const click = name => page.getByRole("button", { name, exact: true }).click();
+    const writes = [], messages = [];
+    await page.route("**/api/projects/a/**", route => {
+      if (route.request().method() !== "POST") return route.fallback();
+      writes.push(route.request().url());
+      return route.fulfill({ json: { status: "started", project_id: "different", iteration: 2 } });
+    });
+    page.on("dialog", dialog => {
+      messages.push(dialog.message());
+      return messages.length <= 2 ? dialog.dismiss() : dialog.accept();
+    });
+    await click(path);
+    await click("编辑文件");
+    const draft = page.getByLabel("编辑文件内容");
+    await draft.fill("新代码，尚未保存");
+    await click("重新运行");
+    await click("继续迭代");
+    const feedback = page.locator("#iterate-feedback");
+    await feedback.fill("保留迭代需求");
+    await click("提交迭代并运行");
+    assert.equal(messages.length, 2);
+    for (const message of messages) assert.match(message, /未保存的文件/);
+    assert.deepEqual(writes, []);
+    await click("提交迭代并运行");
+    await page.getByText(/无法确认迭代是否启动/).waitFor();
+    assert.equal(await feedback.inputValue(), "保留迭代需求");
+    assert.equal(await draft.inputValue(), "新代码，尚未保存");
+    assert.equal(writes.length, 1);
+  });
+
   await t.test("file links and browser history retain edits, only leaving the project prompts", async s => {
     const { page, tab } = await open(s, {}, "/files");
     assert.equal(await tab("成果文件").getAttribute("aria-current"), "page");
@@ -76,6 +108,34 @@ test("project navigation, diagnostics and draft protection", { timeout: 45000 },
   });
 
   const task = { id: "t1", agent_role: "test", title: "业务测试", dependency_ids: [] };
+  await t.test("pytest locations are bounded, deduplicated and opened only through the file inventory", async s => {
+    const output = [
+      "tests/test_app.py:194: in test_board", "E   KeyError: 5", "src/backend/tests/test_app.py:194: KeyError",
+      "  ./app.py:2: in read_state", "/tmp/private.py:3: in test", "C:\\user\\a.py:4: in main",
+      "../escape.py:5: in main", "tests/%2e%2e/private.py:6: in main", "src/frontend/app.py:7: in main",
+      "tests/index.py:0: in test", "https://example.invalid/test.py:9: in forge", "tests/file.py:12345678: too big",
+    ].join("\r\n");
+    const { page, tab } = await open(s, { status: "failed", tasks: [
+      { ...task, status: "failed", output_data: { passed: 59, failed: 2, skipped: 0, total: 61, report_valid: true, output } },
+    ] }, "/quality", "开始\r\n读取票据状态\r\n完成");
+    const reads = [];
+    page.on("request", req => {
+      if (req.url().includes("/artifacts/file?")) reads.push(new URL(req.url()).searchParams.get("path"));
+    });
+    const group = page.getByRole("group", { name: "测试报错位置" });
+    await group.getByText(/核对对象的字段名和数组下标/).waitFor();
+    assert.equal(await group.getByRole("button").count(), 2);
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await group.getByRole("button", { name: /test_app.py:194/ }).click();
+    await page.getByText(/找不到测试报错指向的文件/).waitFor();
+    assert.deepEqual(reads, []);
+    await tab("测试与审查").click();
+    await group.getByRole("button", { name: "定位报错 · app.py:2", exact: true }).press("Enter");
+    await page.getByText(/测试报错位置 · 第 2 行/).waitFor();
+    await page.getByLabel("文件源码").locator("mark", { hasText: "读取票据状态" }).waitFor();
+    assert.deepEqual(reads, [path]);
+  });
+
   await t.test("review issues navigate only to indexed sources, keeping drafts and CRLF line numbers", async s => {
     const issues = [
       { file: "backend/app.py", line: "L122-L127" }, { file: path, line: 800 },

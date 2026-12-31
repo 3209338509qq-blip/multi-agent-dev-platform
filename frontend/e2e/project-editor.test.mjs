@@ -71,6 +71,51 @@ test("project draft review", { timeout: 35000 }, async t => {
       merge: form.getByRole("button", { name: "合并到草稿" }) };
   }
 
+  await t.test("invalid refreshes and mismatched save receipts never discard a project draft", async s => {
+    const { page, name, form, refresh, server, save, patches } = await open(s);
+    await name.fill("只存在于本地的修改");
+    let response;
+    await page.route("**/api/projects/a*", route => {
+      if (new URL(route.request().url()).pathname !== "/api/projects/a") return route.fallback();
+      return response ? route.fulfill({ json: response }) : route.fallback();
+    });
+    const warning = page.getByRole("alert").filter({ hasText: "项目状态刷新失败" });
+    for (const bad of [{ ...server, id: "other", name: "不同项目" }, { ...server, tasks: [null] }]) {
+      response = bad;
+      await refresh();
+      await warning.waitFor();
+      assert.equal(await name.inputValue(), "只存在于本地的修改");
+      assert.equal(await page.locator("h1").textContent(), server.name);
+      response = undefined;
+      await warning.getByRole("button", { name: "重新加载" }).click();
+      await warning.waitFor({ state: "hidden" });
+    }
+    for (const bad of [{ ...server, id: "other" }, { ...server }]) {
+      response = bad;
+      const answered = page.waitForResponse(r => r.request().method() === "PATCH");
+      await save.click();
+      await answered;
+      await form.getByText(/无法确认项目信息已保存/).waitFor();
+      assert.equal(await name.inputValue(), "只存在于本地的修改");
+    }
+    response = undefined;
+    await save.click();
+    await page.getByRole("heading", { name: "只存在于本地的修改" }).waitFor();
+    assert.equal(patches.length, 1);
+  });
+
+  await t.test("wrong project delete acknowledgement keeps the editor and draft open", async s => {
+    const { page, name } = await open(s);
+    await name.fill("未提交的名称");
+    await page.route("**/api/projects/a?expected_updated_at=*", route =>
+      route.fulfill({ json: { status: "deleted", project_id: "other" } }));
+    await page.getByRole("button", { name: "删除项目", exact: true }).click();
+    await page.getByRole("button", { name: "确认删除" }).click();
+    await page.getByText(/无法确认项目是否已删除/).waitFor();
+    assert.equal(await name.inputValue(), "未提交的名称");
+    await checkUnsaved(page, true);
+  });
+
   await t.test("overlapping edits require a fresh choice for each field and preserve independent skill changes", async s => {
     const { page, form, refresh, server, name, req, merge, save, patches } = await open(s);
     await name.fill("本地订单");

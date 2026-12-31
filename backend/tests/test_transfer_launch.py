@@ -295,24 +295,86 @@ def scenario_evidence(scenario):
     return evidence
 
 
-def backend_events(*stages):
+@pytest.mark.parametrize("scenario", ["rail", "ticket", "rental", "fulfillment"])
+def test_portable_verification_requires_exact_rebuild_without_mutating_delivery(live, tmp_path, monkeypatch, scenario):
+    import delivery_example as packages
+
+    source = BytesIO()
+    with ZipFile(source, "w") as archive:
+        for name in sorted(packages.SOURCES):
+            archive.writestr(name, "delivered " + name)
+    data = source.getvalue()
+    (tmp_path / "delivery.zip").write_bytes(data)
+    package = tmp_path / f"{scenario}-compose.zip"
+    digest = packages.write_bundle(tmp_path, data, scenario)
+    evidence = scenario_evidence(live.SCENARIOS[scenario])
+    evidence.update(scenario=scenario, delivery_sha256=sha256(data).hexdigest(), portable_sha256=digest)
+    receipt = tmp_path / "evidence.json"
+    calls = []
+
+    @contextmanager
+    def gateway(command, folder, env, index, health, *, build):
+        assert build and env[scenario.upper() + "_PORT"] == "0"
+        assert folder.parent.parent == tmp_path and index == b"delivered src/frontend/index.html"
+        assert (folder / "src/backend/app.py").read_bytes() == b"delivered src/backend/app.py"
+        assert command[-2:] == ["-f", "compose.yaml"]
+        yield None, None, lambda *args: calls.append(args)
+
+    def check(client, recreate, proof):
+        assert packages.PACKAGE_TESTS in calls[-1] and proof.name == "webkit"
+        assert calls[-1][calls[-1].index("-c") + 2] == str(evidence["delivery"]["tests"]["passed"])
+        return ["passed"], {"waves": 1}
+
+    monkeypatch.setattr(packages, "gateway", gateway)
+    monkeypatch.setitem(packages.EXAMPLES, scenario, ("/health", check))
+    receipt.write_text(json.dumps(evidence))
+    with pytest.raises(SystemExit, match="before testing"):
+        packages.verify_delivery_package(tmp_path, scenario, "webkit")
+    evidence["browser_verified"] = True
+    receipt.write_text(json.dumps(evidence))
+    original = package.read_bytes()
+    package.write_bytes(original + b"changed")
+    with pytest.raises(ValueError, match="changed"):
+        packages.verify_delivery_package(tmp_path, scenario, "webkit")
+    # A replacement package and a matching replacement digest are still
+    # rejected before Docker sees any configuration from that archive.
+    receipt.write_text(json.dumps(dict(evidence, portable_sha256=sha256(package.read_bytes()).hexdigest())))
+    with pytest.raises(SystemExit, match="current runtime"):
+        packages.verify_delivery_package(tmp_path, scenario, "webkit")
+    assert not calls and not list(tmp_path.rglob("verified.json"))
+    receipt.write_text(json.dumps(evidence))
+    package.write_bytes(original)
+    proof = packages.verify_delivery_package(tmp_path, scenario, "webkit")
+    assert len(calls) == 1 and json.loads(receipt.read_bytes()) == evidence and package.read_bytes() == original
+    result = json.loads((proof / "verified.json").read_bytes())
+    assert result == {"delivery_sha256": evidence["delivery_sha256"], "portable_sha256": digest,
+                      "browser": "webkit", "checks": ["passed"], "concurrency": {"waves": 1},
+                      "tests_passed": evidence["delivery"]["tests"]["passed"]}
+
+
+def backend_events(*stages, run_id="backend-run"):
     events = [("agent_started", None), *(("agent_stage", stage) for stage in stages), ("agent_completed", None)]
-    return [dict(type=kind, task_id="impl", payload=dict(role="backend", stage=stage))
+    return [dict(type=kind, task_id="impl", run_id=run_id, payload=dict(role="backend", stage=stage))
             for kind, stage in events]
 
 
 def test_successful_backend_attempt_owns_both_stages(live):
     from live_delivery import completed_backend_stages
 
-    failed = backend_events("implementation", "tests")
+    failed = backend_events("implementation", "tests", run_id="prior-run")
     failed[-1]["type"] = "agent_failed"
     valid = backend_events("implementation", "tests")
-    assert completed_backend_stages(failed + valid, "impl") == ["implementation", "tests"]
+    assert completed_backend_stages(failed + valid, "impl", "backend-run") == ["implementation", "tests"]
     for events in (failed, valid[1:], valid[:-1], backend_events("tests", "implementation"),
                    failed + backend_events("tests"), backend_events("implementation", "tests", "tests"),
-                   [valid[0], dict(valid[1], task_id="other"), *valid[2:]]):
+                   [valid[0], dict(valid[1], task_id="other"), *valid[2:]],
+                   [*valid[:2], dict(valid[2], run_id="prior-run"), valid[-1]],
+                   [*valid[:-1], dict(valid[-1], run_id=None)],
+                   valid + valid, backend_events("implementation", "tests", run_id="prior-run")):
         with pytest.raises(RuntimeError, match="successful backend attempt"):
-            completed_backend_stages(events, "impl")
+            completed_backend_stages(events, "impl", "backend-run")
+    with pytest.raises(RuntimeError, match="successful backend attempt"):
+        completed_backend_stages(backend_events("implementation", "tests", run_id=None), "impl", None)
 
 
 def test_rail_replay_requires_two_stages_and_an_extra_successful_request(live):
@@ -377,7 +439,7 @@ async def test_rail_launch_receipt_replays_the_same_snapshot_after_export_is_edi
             })
         if endpoint == "/report":
             return httpx.Response(200, text=f"{head} APPROVE **执行环境**：本地隔离虚拟环境\n| 项目启动次数 | 1 |")
-        runs = [dict(row, task_id="impl" if row["agent_role"] == "backend" else row["agent_role"],
+        runs = [dict(row, id=row["agent_role"] + "-run", task_id="impl" if row["agent_role"] == "backend" else row["agent_role"],
                      duration_ms=10) for row in expected["runs"]] if "run" in actions else []
         return httpx.Response(200, json={
             "/api/projects": [], "/artifacts": {"files": []}, "/runs": {"items": runs, "total": len(runs)},

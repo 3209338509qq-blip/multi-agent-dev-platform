@@ -1,5 +1,6 @@
 """TestAgent must enforce the selected backend, including failure and cancellation."""
 import asyncio
+import csv
 import os
 from pathlib import Path
 
@@ -58,7 +59,8 @@ async def test_registry_uses_configured_sandbox(ctx, monkeypatch):
         calls.append(args)
         if args[1] == "image":
             return 0, IMAGE + "\n"
-        report = next(v.removesuffix(":/out:rw") for v in args if v.endswith(":/out:rw"))
+        mount = next(v for v in args if v.endswith(",target=/out"))
+        report = next(csv.reader([mount]))[1].removeprefix("source=")
         assert Path(report).parent == ctx.workspace_path.resolve()
         assert Path(report).name.startswith(".madp-pytest-")
         (Path(report) / "report.xml").write_text("<testsuite><testcase/></testsuite>")
@@ -74,6 +76,32 @@ async def test_registry_uses_configured_sandbox(ctx, monkeypatch):
     assert cmd[:2] == ["/bin/docker", "run"]
     assert cmd[cmd.index("--network") + 1] == "none"
     assert {"--pull=never", "--read-only", IMAGE, "--cap-drop=ALL"} <= set(cmd)
+
+
+def test_mounts_preserve_paths_with_commas_and_quotes(tmp_path):
+    from app.sandbox import build_docker_pytest_command
+
+    root = tmp_path / '订单, "复验"'
+    cmd = build_docker_pytest_command("docker", root / "src", root / "out", "tests")
+    fields = [next(csv.reader([cmd[i + 1]])) for i, arg in enumerate(cmd) if arg == "--mount"]
+    assert fields == [
+        ["type=bind", f"source={root.resolve() / 'src'}", "target=/work", "readonly"],
+        ["type=bind", f"source={root.resolve() / 'out'}", "target=/out"],
+    ]
+    assert "-v" not in cmd[:cmd.index("sh")]  # pytest itself still uses verbose output
+
+
+async def test_unshared_bind_mount_is_non_retryable_and_explains_the_fix(ctx, monkeypatch):
+    async def command(args, cwd, **kwargs):
+        if args[1] == "image":
+            return 0, IMAGE
+        return 125, "invalid mount config for type bind: bind source path does not exist"
+
+    monkeypatch.setattr(runner, "which", lambda _: "docker")
+    monkeypatch.setattr(runner, "_run_command", command)
+    result = await runner.TestAgent(sandbox_backend="docker").run(ctx)
+    assert result.status == TaskStatus.FAILED and not result.retryable
+    assert result.output_data["phase"] == "environment" and "工作区已共享" in result.error
 
 
 async def test_timeout_cleans_only_own_container(ctx, monkeypatch):

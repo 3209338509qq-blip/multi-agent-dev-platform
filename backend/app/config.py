@@ -3,8 +3,9 @@
 所有可调参数在此定义，.env 覆盖默认值（见 .env.example）。
 """
 import os
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from pathlib import Path
+from uuid import uuid4
 
 from dotenv import dotenv_values
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -60,9 +61,19 @@ class Settings(BaseSettings):
     def cors_origin_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
 
+    @cached_property
+    def revision(self) -> str:
+        # Deliberately independent of the secret. A save or restart replaces
+        # the cached settings object and invalidates open settings dialogs.
+        return uuid4().hex
+
 
 @lru_cache
 def get_settings() -> Settings:
+    if os.environ.get("MADP_OFFLINE_DEMO") == "1":
+        # The bundled demo has its own database, workspace and fixed agents.
+        # Loading the regular .env can import credentials or break offline startup.
+        return Settings(_env_file=None, llm_api_key="", redis_url="", sandbox_backend="local")
     if not IN_COMPOSE:
         return Settings(_env_file=str(ENV_FILE))
 
@@ -75,7 +86,10 @@ def get_settings() -> Settings:
     }
     bootstrap = Settings(_env_file=None)
     if "llm_base_url" not in saved:
-        saved.pop("llm_api_key", None)
+        # An explicit empty value disables a bootstrap key, even if no
+        # endpoint override has ever been saved in the Compose volume.
+        if saved.get("llm_api_key"):
+            saved.pop("llm_api_key")
     elif saved["llm_base_url"].rstrip("/") != bootstrap.llm_base_url.strip().rstrip("/"):
         # A newly injected key must never follow a previous endpoint.
         saved.setdefault("llm_api_key", "")

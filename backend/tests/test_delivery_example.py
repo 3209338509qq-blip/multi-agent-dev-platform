@@ -63,6 +63,24 @@ def test_example_rejects_linked_files_and_parent_directories(example, symlink):
         demo.source_zip(root)
 
 
+@pytest.mark.parametrize("body, expected, ok", [
+    ("pass", 1, True),
+    ("pass", 2, False),
+    ("pass\n\ndef test_skipped(): pytest.skip('dependency missing')", 1, False),
+    ("assert False", 1, False),
+])
+def test_packaged_test_count_checks_the_actual_outcomes(tmp_path, monkeypatch, body, expected, ok):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "scripts"))
+    from delivery_example import PACKAGE_TESTS
+
+    (tmp_path / "test_app.py").write_text(f"import pytest\n\ndef test_feature(): {body}\n", encoding="utf-8")
+    run = subprocess.run([sys.executable, "-c", PACKAGE_TESTS, str(expected), "-q"], cwd=tmp_path,
+                         capture_output=True, text=True, timeout=30)
+    assert (run.returncode == 0) == ok, run.stdout + run.stderr
+    if not ok and body != "assert False":
+        assert "Packaged tests differ" in run.stderr
+
+
 def test_checked_in_example_works_in_a_clean_backend(example):
     # Start a separate interpreter: the sample and platform both import 'app'.
     _, root, _ = example

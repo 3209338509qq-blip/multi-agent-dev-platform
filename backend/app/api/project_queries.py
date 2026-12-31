@@ -4,9 +4,9 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
-from sqlalchemy import and_, case, func, select, true
+from sqlalchemy import and_, case, func, null, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import selectinload, with_expression
 
 from app.api.project_access import require_project
 from app.database import get_db
@@ -15,7 +15,7 @@ from app.schemas import (
     AgentRunOut, AgentRunPage, EventOut, ProjectDetailOut, ProjectMetricsOut, ProjectOut,
     ProjectPage, ProjectSearch, TaskOut,
 )
-from app.services.event_bus import read_project_events
+from app.services.event_bus import MAX_EVENT_CURSOR, read_project_events
 from app.services.event_types import (
     AGENT_COMPLETED, AGENT_FAILED, AGENT_STARTED, PROJECT_CANCELLED, PROJECT_COMPLETED, PROJECT_FAILED, PROJECT_STARTED,
 )
@@ -109,11 +109,13 @@ async def search_projects(body: ProjectSearch, db: AsyncSession = Depends(get_db
     return dict(counts, page=page, items=items)
 
 
-async def _tasks(db: AsyncSession, project_id: str) -> list[TaskOut]:
-    tasks = await db.scalars(
-        select(Task).where(Task.project_id == project_id).order_by(Task.created_at, Task.id)
-        .options(selectinload(Task.dependencies))
-    )
+async def _tasks(db: AsyncSession, project_id: str, *, include_inputs: bool = True) -> list[TaskOut]:
+    query = select(Task).where(Task.project_id == project_id).order_by(Task.created_at, Task.id)
+    if not include_inputs:
+        # Every agent may carry the whole brief. Keep the public schema while
+        # skipping the repeated JSON at the DB boundary on workbench refreshes.
+        query = query.options(with_expression(Task.input_data, null()))
+    tasks = await db.scalars(query.options(selectinload(Task.dependencies)))
     result = []
     for task in tasks:
         item = TaskOut.model_validate(task)
@@ -123,10 +125,11 @@ async def _tasks(db: AsyncSession, project_id: str) -> list[TaskOut]:
 
 
 @router.get("/{project_id}", response_model=ProjectDetailOut)
-async def get_project(project_id: str, db: AsyncSession = Depends(get_db)):
+async def get_project(project_id: str, db: AsyncSession = Depends(get_db), include_inputs: bool = True):
     project = await require_project(db, project_id)
     # Validate the scalar fields separately to avoid lazy loading Project.tasks.
-    return ProjectDetailOut(**ProjectOut.model_validate(project).model_dump(), tasks=await _tasks(db, project_id))
+    return ProjectDetailOut(**ProjectOut.model_validate(project).model_dump(),
+                            tasks=await _tasks(db, project_id, include_inputs=include_inputs))
 
 
 @router.get("/{project_id}/tasks", response_model=list[TaskOut])
@@ -234,7 +237,9 @@ async def list_runs(
 
 
 @router.get("/{project_id}/events", response_model=list[EventOut])
-async def list_events(project_id: str, after_seq: int = 0, db: AsyncSession = Depends(get_db)):
+async def list_events(
+    project_id: str, after_seq: int = Query(0, ge=0, le=MAX_EVENT_CURSOR), db: AsyncSession = Depends(get_db),
+):
     await require_project(db, project_id)
     events = await read_project_events(db, project_id, after_seq)
     return [event.to_dict() for event in events]

@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import "./DeliveryHistory.css";
 import { runTimeline } from "./runTimeline";
-import { errorMessage, request, forkDelivery, restoreDeliveryFile, type DeliveryVersion as Version, type Event, type Project } from "../api";
+import { errorMessage, request, forkDelivery, newSubmissionKey, restoreDeliveryFile, type DeliveryVersion as Version, type Event, type Project } from "../api";
 import { TestEvidence, versionFor, type Evidence } from "./DeliveryReceipt";
 import { useZipDownload } from "./ZipDownload";
 import { projectStatus } from "../status";
@@ -182,58 +182,84 @@ function Comparison({ url, onRestored, ...sides }: Sides & { url: string; onRest
   </>;
 }
 
-function ForkForm({ project, version }: { project: Project; version: Version }) {
-  const [name, setName] = useState(project.name.slice(0, 235) + " · 版本 " + version.run + " 副本");
-  const [goal, setGoal] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+export type ForkDraft = {
+  name: string; goal: string; submission?: string; busy?: boolean; error?: string; copyId?: string;
+};
+type Forks = {
+  forks: ReadonlyMap<number, ForkDraft>;
+  onForkChange: (seq: number, draft?: ForkDraft) => void;
+};
+
+function ForkForm({ project, version, draft, onChange }: {
+  project: Project; version: Version; draft?: ForkDraft; onChange: (next?: ForkDraft) => void;
+}) {
+  const suggested = project.name.slice(0, 235) + " · 版本 " + version.run + " 副本";
+  const { name, goal, busy, error, copyId } = draft ?? { name: suggested, goal: "" };
+  const form = useRef<HTMLFormElement>(null);
+  const openAfterCommit = useRef(false);
+
+  useEffect(() => {
+    // Leave navigation to the user if they changed views while copying.
+    // The parent has already removed this submission from its dirty drafts.
+    if (!openAfterCommit.current || !copyId) return;
+    openAfterCommit.current = false;
+    if (form.current?.getClientRects().length) window.location.hash = "/projects/" + copyId;
+  }, [copyId]);
+
+  function edit(name: string, goal: string) {
+    onChange(name === suggested && !goal ? undefined : { name, goal });
+  }
 
   async function submit() {
-    if (busy || !name.trim() || !goal.trim()) return;
-    setBusy(true);
-    setError("");
-    const source = window.location.hash;
+    if (busy || copyId || !name.trim() || !goal.trim()) return;
+    const submission = draft?.submission ?? newSubmissionKey();
+    onChange({ name, goal, busy: true, submission });
     try {
-      const copy = await forkDelivery(project.id, version.seq, name.trim(), goal.trim());
-      if (window.location.hash === source) window.location.hash = "/projects/" + copy.id;
+      const copy = await forkDelivery(project.id, version.seq, name.trim(), goal.trim(), submission);
+      openAfterCommit.current = true;
+      onChange({ name, goal, copyId: copy.id });
     } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setBusy(false);
+      onChange({ name, goal, submission, error: errorMessage(err) });
     }
   }
 
-  return <form className="form-panel delivery-compare" aria-label="从交付新建项目"
+  return <form ref={form} className="form-panel delivery-compare" aria-label="从交付新建项目"
     onSubmit={event => { event.preventDefault(); void submit(); }}>
     <strong>从第 {version.run} 次运行新建项目</strong>
     <p>只复制此版本可下载的文件。原项目保持不变，新项目需手动启动，运行记录和 GitHub 关联独立。</p>
     <label>新项目名称<input required maxLength={255} value={name} disabled={busy}
-      onChange={e => setName(e.target.value)} /></label>
+      onChange={e => edit(e.target.value, goal)} /></label>
     <label>新项目需求<textarea rows={4} required value={goal} disabled={busy}
-      placeholder="说明要保留的功能，以及下一步想做的改动" onChange={e => setGoal(e.target.value)} /></label>
-    {error && <p className="task-error" role="alert">{error}</p>}
-    <button className="button primary" disabled={busy || !name.trim() || !goal.trim()}>
-      {busy ? "正在复制…" : "创建并打开副本"}
-    </button>
+      placeholder="说明要保留的功能，以及下一步想做的改动" onChange={e => edit(name, e.target.value)} /></label>
+    {error && <p className="task-error" role="alert">{error} 保留原内容重试，可避免重复创建副本。</p>}
+    <div className="actions">
+      {copyId ? <a className="button primary" href={"#/projects/" + copyId}>打开已创建的副本</a> :
+        <button className="button primary" disabled={busy || !name.trim() || !goal.trim()}>
+          {busy ? "正在复制…" : "创建并打开副本"}
+        </button>}
+      {draft && !busy && !copyId && <button type="button" className="button compact" onClick={() => {
+        if (window.confirm("放弃此版本的新项目草稿？")) onChange();
+      }}>放弃副本草稿</button>}
+    </div>
   </form>;
 }
 
-type WorkspaceSync = { workspaceRevision: number; onRestore: () => void };
+type WorkspaceSync = Forks & { workspaceRevision: number; onRestore: () => void };
 
-function VersionTools({ project, version, versions, visible, workspaceRevision, onRestore }: WorkspaceSync & {
+function VersionTools({ project, version, versions, visible, workspaceRevision, onRestore, forks, onForkChange }: WorkspaceSync & {
   project: Project; version: Version; versions: Version[]; visible: boolean;
 }) {
   const projectId = project.id;
-  const [forkStarted, setForkStarted] = useState(false);
+  const draft = forks.get(version.seq);
   const [base, setBase] = useState<string>();
-  const [mode, setMode] = useState<"history" | "workspace" | "files" | "fork" | null>(null);
+  const [mode, setMode] = useState<"history" | "workspace" | "files" | "fork" | null>(draft ? "fork" : null);
   const [refresh, setRefresh] = useState(0);
   const [restored, setRestored] = useState("");
   const { download, busy, result } = useZipDownload(projectId, version);
-  if (!visible && !forkStarted) return null;
+  if (!visible) return null;
   const root = `/projects/${encodeURIComponent(projectId)}/deliveries/${version.seq}`;
-  // Keep the fork draft mounted. Hiding a comparison must discard its restore
-  // confirmation and fetch the latest workspace revision when opened again.
+  // Fork drafts live with the project. Hiding a comparison discards its
+  // restore confirmation and fetches the latest revision when opened again.
   const previous = visible && mode === "history" ? versions.filter(v => v.seq < version.seq) : [];
   const selected = base === "" || previous.some(v => String(v.seq) === base) ? base : String(previous[0]?.seq ?? "");
   const url = root + "/diff" + (selected ? "?base_seq=" + selected : "");
@@ -251,11 +277,12 @@ function VersionTools({ project, version, versions, visible, workspaceRevision, 
         {busy ? "正在打包…" : "下载此版本 ZIP"}
       </button>
       <button type="button" className="button compact" aria-expanded={mode === "fork"}
-        onClick={() => { setForkStarted(true); setMode(mode === "fork" ? null : "fork"); }}>
+        onClick={() => setMode(mode === "fork" ? null : "fork")}>
         {mode === "fork" ? "收起新建表单" : "从此版本新建项目"}
       </button>
     </div>
-    {forkStarted && <div hidden={mode !== "fork"}><ForkForm project={project} version={version} /></div>}
+    {mode === "fork" && <ForkForm project={project} version={version} draft={draft}
+      onChange={next => onForkChange(version.seq, next)} />}
     {result}
     {visible && mode === "files" && <ProjectArtifacts key={version.seq} projectId={projectId} version={version} />}
     {visible && mode === "workspace" && <div className="delivery-compare">
@@ -285,12 +312,18 @@ function VersionTools({ project, version, versions, visible, workspaceRevision, 
 
 const results = [["all", "全部"], ["snapshot", "有快照"], ["failed", "失败"], ["cancelled", "已取消"]] as const;
 
-export default function DeliveryHistory({ events, project, onInspect, ...sync }: WorkspaceSync & {
-  events: Event[]; project: Project; onInspect: (seq: number) => void;
+export default function DeliveryHistory({ events, project, inspection, onInspect, ...sync }: WorkspaceSync & {
+  events: Event[]; project: Project; inspection: number; onInspect: (seq: number) => void;
 }) {
   const [filter, setFilter] = useState<typeof results[number][0]>("all");
   const [query, setQuery] = useState("");
   const search = useRef<HTMLInputElement>(null);
+  // The current receipt must reveal its version even if this view is already
+  // open. Keep comparison panels, fork drafts and in-flight actions mounted.
+  useLayoutEffect(() => {
+    setFilter("all");
+    setQuery("");
+  }, [inspection]);
   // Number runs and resolve comparison bases against the entire timeline,
   // including runs hidden by the current filters.
   const rows = useMemo(() => runTimeline(events).map(row => {
@@ -373,6 +406,7 @@ export default function DeliveryHistory({ events, project, onInspect, ...sync }:
           </span>}
           {test?.sandbox === "local" && <span>本地 Python</span>}
           {summary?.verdict === "APPROVE" && <span>{summary.review_reused && "沿用上次结果 · "}审查通过</span>}
+          {summary?.verdict === "FILES_CHECKED" && <span>仅核对示例文件</span>}
           {summary?.verdict === "REQUEST_CHANGES" && <span>审查要求修改</span>}
           {version && <code title={version.commit}>Git {version.commit.slice(0, 10)}</code>}
         </div>

@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  connectWS, getProject, getProjectMetrics,
+  ApiError, errorMessage, getProject, getProjectMetrics,
   type Connection, type Event, type ProjectMetrics,
 } from "../api";
+import { connectWS } from "../projectEvents";
 
 // A live socket may stay silent after the final project event. Give a transient
 // read failure a bounded chance to recover without replaying the user's action.
@@ -58,6 +59,8 @@ export default function useProjectSync(projectId: string) {
   const [events, setEvents] = useState<Event[]>([]);
   const [loadError, setLoadError] = useState("");
   const reload = useRef<() => Promise<void>>(null);
+  const [metricsFailed, setMetricsFailed] = useState(false);
+  const reloadMetrics = useRef<() => Promise<void>>(null);
 
   useEffect(() => {
     const reads = new AbortController();
@@ -68,9 +71,17 @@ export default function useProjectSync(projectId: string) {
       setProject(result);
     }, error => {
       failed = true;
-      setLoadError(String(error));
+      setLoadError(errorMessage(error));
     });
-    const stats = createReader(() => getProjectMetrics(projectId, reads.signal), setMetrics, () => setMetrics(null));
+    const stats = createReader(() => getProjectMetrics(projectId, reads.signal), result => {
+      setMetrics(result);
+      setMetricsFailed(false);
+    }, error => {
+      // Never display stale usage or retry counts as the current run's.
+      setMetrics(null);
+      setMetricsFailed(!(error instanceof ApiError && error.status === 404));
+    });
+    reloadMetrics.current = () => stats.refresh(true);
     let timer: number | undefined;
     function refresh(urgent = false) {
       window.clearTimeout(timer);
@@ -118,6 +129,7 @@ export default function useProjectSync(projectId: string) {
     return () => {
       disposed = true;
       reload.current = null;
+      reloadMetrics.current = null;
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("online", schedule);
       close?.();
@@ -130,7 +142,8 @@ export default function useProjectSync(projectId: string) {
   }, [projectId]);
 
   return {
-    project, setProject, metrics, connection, events, loadError,
+    project, setProject, metrics, metricsFailed, connection, events, loadError,
+    retryMetrics: () => reloadMetrics.current?.(),
     load: () => reload.current?.(),
     isCurrent: () => reload.current !== null,
   };

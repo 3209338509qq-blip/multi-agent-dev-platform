@@ -17,7 +17,7 @@ type Mode = typeof modes[number];
 const labels: Record<Mode, string> = { fullstack: "全栈", frontend: "前端", backend: "后端 API" };
 
 type Props = { projectId: string; projectStatus?: string; version?: DeliveryVersion };
-type ReviewLocation = { path: string; line?: number; request: number };
+export type SourceLocation = { path: string; line?: number; request: number; origin: "review" | "test" };
 
 function LocalPreview({ projectId, projectStatus, revision }: Props & { revision: number }) {
   const [status, setStatus] = useState<PreviewStatus>();
@@ -240,7 +240,38 @@ export function FileDownload({ projectId, path, version, label = "下载文件" 
   </>;
 }
 
-type Draft = { base: ArtifactPreview; text: string; saving?: boolean; error?: string };
+type Draft = {
+  base: ArtifactPreview;
+  text: string;
+  saving?: boolean;
+  unconfirmed?: { text: string; bytes: number; error: string };
+};
+
+function isArtifact(file: Artifact) {
+  return typeof file?.path === "string" && !!file.path && Number.isSafeInteger(file.size) && file.size >= 0;
+}
+
+async function readFiles(projectId: string, version?: DeliveryVersion) {
+  const result = await listArtifacts(projectId, version);
+  if (!Array.isArray(result?.files) || !result.files.every(isArtifact)) {
+    throw new Error("服务器返回的文件列表不完整。");
+  }
+  return result.files;
+}
+
+async function readPreview(projectId: string, path: string, version?: DeliveryVersion) {
+  const file = await previewArtifact(projectId, path, version);
+  if (!isArtifact(file) || file.path !== path || typeof file.content !== "string" ||
+      (file.revision != null && typeof file.revision !== "string")) {
+    throw new Error("服务器返回的文件信息与所选文件不符。");
+  }
+  return file;
+}
+
+function matchesSubmission(file: ArtifactPreview, path: string, text: string, bytes: number) {
+  return file?.path === path && file.content === text && file.size === bytes &&
+    typeof file.revision === "string" && !!file.revision;
+}
 
 function downloadDraft(path: string, text: string) {
   const link = document.createElement("a");
@@ -253,7 +284,7 @@ function downloadDraft(path: string, text: string) {
 function FilePreview({
   projectId, path, version, canEdit, onSaved, draft, updateDraft, location, focusReview, onBack,
 }: Props & {
-  location?: ReviewLocation;
+  location?: SourceLocation;
   focusReview: (node: HTMLParagraphElement | null) => void;
   onBack: () => void;
   path: string; canEdit: boolean; onSaved: (updated: ArtifactPreview) => void;
@@ -268,9 +299,9 @@ function FilePreview({
   const [wrap, setWrap] = useState(true);
   const [showChanges, setShowChanges] = useState(false);
   const conflict = draft && preview && draft.base.revision !== preview.revision;
-  const bytes = draft ? new TextEncoder().encode(draft.text).byteLength : 0;
+  const bytes = useMemo(() => new TextEncoder().encode(draft?.text ?? "").byteLength, [draft?.text]);
   const tooLarge = bytes > 256 * 1024;
-  const [saveState, setSaveState] = useState<"idle" | "saved">("idle");
+  const [saveState, setSaveState] = useState<"idle" | "saved" | "verified">("idle");
   // A previous instance can still be saving this path after A → B → A.
   // Until it settles a GET might return old bytes and a stale revision.
   const waitForWrite = !!draft?.saving && !preview;
@@ -280,12 +311,23 @@ function FilePreview({
     setError("");
     setPreview(undefined);
     setSaveState("idle");
-    previewArtifact(projectId, path, version).then(
+    readPreview(projectId, path, version).then(
       result => { if (active) setPreview(result); },
       e => { if (active) setError(message(e)); },
     );
     return () => { active = false; };
   }, [projectId, path, version?.seq, attempt, waitForWrite]);
+
+  // A lost response can follow a successful write. Only a fresh read of the
+  // submitted bytes confirms it. Keep edits made while that read was pending.
+  useLayoutEffect(() => {
+    if (!draft?.unconfirmed || !preview) return;
+    const { text, bytes } = draft.unconfirmed;
+    if (!matchesSubmission(preview, path, text, bytes)) return;
+    updateDraft(draft.text === text ? undefined : { base: preview, text: draft.text });
+    setSaveState("verified");
+    onSaved(preview);
+  }, [draft, preview, path, updateDraft, onSaved]);
 
   useEffect(() => {
     if (copyState !== "copied") return;
@@ -294,7 +336,7 @@ function FilePreview({
   }, [copyState]);
 
   useEffect(() => {
-    if (saveState !== "saved") return;
+    if (saveState === "idle") return;
     const timer = window.setTimeout(() => setSaveState("idle"), 2500);
     return () => window.clearTimeout(timer);
   }, [saveState]);
@@ -327,15 +369,20 @@ function FilePreview({
 
   async function save() {
     if (!canEdit || !draft || draft.saving || !preview?.revision || conflict || tooLarge) return;
-    updateDraft({ ...draft, saving: true, error: "" });
+    setSaveState("idle");
+    updateDraft({ base: draft.base, text: draft.text, saving: true });
     try {
       const updated = await saveArtifactFile(projectId, path, draft.text, preview.revision);
+      if (!matchesSubmission(updated, path, draft.text, bytes)) {
+        throw new Error("保存回执与提交的文件不符。");
+      }
       setPreview(updated);
       updateDraft();
       setSaveState("saved");
       onSaved(updated);
     } catch (e) {
-      updateDraft({ ...draft, error: "保存失败。" + message(e) });
+      setPreview(undefined);
+      updateDraft({ ...draft, unconfirmed: { text: draft.text, bytes, error: message(e) } });
       setAttempt(n => n + 1);
     }
   }
@@ -348,8 +395,9 @@ function FilePreview({
   return (
     <div className="file-preview">
       {location && <p className="review-pointer" ref={focusReview} tabIndex={-1}>
-        审查位置{location.line && " · 第 " + location.line + " 行"}　
-        {draft ? "已保留编辑中的草稿，行号可能已变化。" : "显示当前工作区，内容可能与审查时不同。"}
+        {location.origin === "test" ? "测试报错位置" : "审查位置"}{location.line && " · 第 " + location.line + " 行"}。
+        {draft ? "已保留编辑中的草稿，行号可能已变化。" :
+          location.origin === "test" ? "显示当前工作区，内容可能与测试时不同。" : "显示当前工作区，内容可能与审查时不同。"}
       </p>}
       <div className="preview-bar" onKeyDown={event => {
         if (event.key === "Escape" && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
@@ -364,6 +412,9 @@ function FilePreview({
             <Icon name="list" size={15} />返回文件列表
           </button>
           {saveState === "saved" && <span className="subtle" role="status">已保存修改</span>}
+          {saveState === "verified" && <span className="subtle" role="status">
+            工作区已包含上次提交的内容。{draft && "后续修改尚未保存。"}
+          </span>}
           {!draft && <FileDownload projectId={projectId} path={path} version={version} />}
           {preview && !draft && <>
             {/\.html?$/i.test(path) && (
@@ -409,9 +460,13 @@ function FilePreview({
           无法预览此文件。{error} <button type="button" className="button compact" onClick={() => setAttempt(n => n + 1)}>重新读取</button>
         </div>
       )}
-      {!preview && !error && <p className="empty" role="status">读取中…</p>}
+      {!preview && !error && <p className="empty" role="status">
+        {draft?.unconfirmed ? "正在核对工作区中的文件…" : "读取中…"}
+      </p>}
       {draft && <>
-        {draft.error && !conflict && <p className="error-note" role="alert">{draft.error}</p>}
+        {draft.unconfirmed && !conflict && (preview || error) && <p className="error-note" role="alert">
+          未能确认保存，草稿已保留。{draft.unconfirmed.error}
+        </p>}
         {conflict && preview && <div className="artifact-conflict">
           <strong role="alert">工作区文件已变化，草稿仍保留。</strong>
           <p>请将需要保留的内容合并到下方草稿。确认后仍需点击「保存文件」才会写入。</p>
@@ -442,7 +497,7 @@ function FilePreview({
             const text = event.target.value;
             // Textareas normalize newlines to LF. Keep CRLF for Windows sources.
             const crlf = draft.base.content.includes("\r\n") && !/(^|[^\r])\n/.test(draft.base.content);
-            updateDraft({ base: draft.base, text: crlf ? text.replace(/\n/g, "\r\n") : text });
+            updateDraft({ ...draft, text: crlf ? text.replace(/\n/g, "\r\n") : text });
           }}
           spellCheck={false}
           disabled={draft.saving}
@@ -467,7 +522,7 @@ function FilePreview({
 
 export default function ProjectArtifacts({ projectId, projectStatus, version, restored, onSave, onDirtyChange, location, focusLocation }: Props & {
   restored?: number; onSave?: () => void; onDirtyChange?: (dirty: boolean) => void;
-  location?: ReviewLocation;
+  location?: SourceLocation;
   focusLocation?: boolean;
 }) {
   // Keep source code in this project's component only, never in browser storage.
@@ -476,7 +531,7 @@ export default function ProjectArtifacts({ projectId, projectStatus, version, re
   useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
 
   const [files, setFiles] = useState<Artifact[]>([]);
-  const [opened, setOpened] = useState<{ path: string; review?: ReviewLocation }>({ path: "" });
+  const [opened, setOpened] = useState<{ path: string; review?: SourceLocation }>({ path: "" });
   const { path: selected, review } = opened;
   const [fileQuery, setFileQuery] = useState("");
   const grid = useRef<HTMLDivElement>(null);
@@ -518,8 +573,8 @@ export default function ProjectArtifacts({ projectId, projectStatus, version, re
     let active = true;
     setLoading(true);
     setError("");
-    listArtifacts(projectId, version).then(
-      ({ files }) => {
+    readFiles(projectId, version).then(
+      files => {
         if (!active) return;
         setFiles(files);
         setLoading(false);
@@ -555,7 +610,7 @@ export default function ProjectArtifacts({ projectId, projectStatus, version, re
       {!version && zip.result}
       {error && <p role="alert" className="error-note artifact-note">文件列表加载失败，请刷新文件。{error}</p>}
       {review && !activePath && !loading && !error && <p role="alert" className="error-note artifact-note">
-        当前成果文件中找不到审查指向的文件 <code>{review.path}</code>。请核对路径或刷新文件。
+        当前成果文件中找不到{review.origin === "test" ? "测试报错" : "审查"}指向的文件 <code>{review.path}</code>。请核对路径或刷新文件。
       </p>}
       {drafts.size > 0 && <div className="artifact-drafts" role="group" aria-label="编辑中的文件">
         <span>编辑中 · 仅当前页面保留</span>

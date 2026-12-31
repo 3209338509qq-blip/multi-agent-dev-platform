@@ -237,6 +237,34 @@ describe("integrated demo with FastAPI, SQLite, Vite and " + browserType.name(),
     await page.getByText("第 1 / 2 页").waitFor();
     await page.reload();
     await page.locator('.project-list[data-layout="list"]').waitFor();
+
+    // A committed create can lose its response on the way back to the browser.
+    // Reload the draft and retry against the real API, not a stubbed receipt.
+    await button("新建项目").click();
+    await page.locator("#project-name").fill("断线重试");
+    await page.locator("#project-requirement").fill("验收创建时断线");
+    let created;
+    const keys = [];
+    await page.route("**/api/projects", async route => {
+      keys.push(route.request().headers()["idempotency-key"]);
+      if (keys.length > 1) return route.continue();
+      const result = await route.fetch();
+      created = await json(result, 201);
+      return route.abort();
+    });
+    await button("创建项目").click();
+    await page.getByText(/上次创建尚未确认/).waitFor();
+    await page.reload();
+    await page.getByText(/上次创建尚未确认/).waitFor();
+    assert.equal(await page.locator("#project-name").inputValue(), "断线重试");
+    await button("创建项目").click();
+    await page.getByRole("heading", { name: "断线重试" }).waitFor();
+    assert.equal(new URL(page.url()).hash, "#/projects/" + created.id);
+    assert.match(keys[0], /^[a-f0-9]{32}$/);
+    assert.deepEqual(keys, [keys[0], keys[0]]);
+    assert.equal(await page.evaluate(() => sessionStorage.getItem("madp:project-draft:v1")), null);
+    const projects = await json(await page.request.get("/api/projects"));
+    assert.equal(projects.filter(p => p.name === "断线重试").length, 1);
   });
 
   scenario("concurrent project edits merge selected fields without losing the latest plan", async s => {
@@ -320,7 +348,7 @@ describe("integrated demo with FastAPI, SQLite, Vite and " + browserType.name(),
     s.after(() => page.context().close());
     const { id, name } = await createProject(page, "详情恢复验收", "等待网络恢复");
     let offline = true;
-    await page.route("**" + projectAPI(id), (route) => offline
+    await page.route("**" + projectAPI(id) + "?include_inputs=false", (route) => offline
       ? route.fulfill({ status: 503, json: { detail: "详情暂不可用" } })
       : route.continue());
     await page.routeWebSocket(/\/ws\/projects\//, (socket) => {
@@ -470,6 +498,15 @@ describe("integrated demo with FastAPI, SQLite, Vite and " + browserType.name(),
     await evidence(page, "05-mobile-iteration.png");
     const receipt = page.getByRole("region", { name: "本次交付" });
     await receipt.getByText("测试通过 1 / 1", { exact: true }).waitFor();
+    const scopeHint = receipt.getByText("仅统计后端用例 · 查看网页自检步骤");
+    assert(await scopeHint.evaluate(node => node.getBoundingClientRect().height >= 44));
+    await scopeHint.press("Enter");
+    await receipt.getByText(/连续提交两笔不同的数据/).waitFor();
+    await receipt.getByText(/慢网下交替操作两个表单/).waitFor();
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    const scopeReport = await (await page.request.get(projectAPI(id) + "/report")).text();
+    assert.match(scopeReport, /本节统计后端 pytest 用例。网页交互需另行验证/);
+    await scopeHint.press("Enter");
     // The scripted review in browser_fixture succeeds without recording a verdict.
     await receipt.getByText("未记录审查结论", { exact: true }).waitFor();
     assert.equal(await receipt.getByText("审查通过", { exact: true }).count(), 0);
@@ -481,6 +518,13 @@ describe("integrated demo with FastAPI, SQLite, Vite and " + browserType.name(),
     assert.equal(await deliveries.getByText("测试通过 1 / 1", { exact: true }).count(), 2);
     const starts = rest.filter(e => e.type === "project_started");
     assert.equal(starts.length, 2);
+    const searchDeliveries = deliveries.getByRole("searchbox", { name: "搜索交付记录" });
+    await searchDeliveries.fill("#1");
+    await deliveries.getByRole("button", { name: /失败 0/ }).click();
+    await deliveries.getByText(/没有符合条件的记录/).waitFor();
+    await receipt.getByRole("button", { name: "版本详情" }).click();
+    assert.equal(await searchDeliveries.inputValue(), "");
+    assert.equal(await deliveries.getByRole("article").count(), 2);
     await deliveries.getByRole("button", { name: "查看第 2 次运行的执行记录" }).click();
     const runs = page.getByRole("region", { name: "运行记录" });
     const scope = runs.getByRole("combobox", { name: "运行轮次" });
@@ -488,6 +532,13 @@ describe("integrated demo with FastAPI, SQLite, Vite and " + browserType.name(),
     assert.equal(await scope.inputValue(), String(starts[1].seq));
     assert.ok(page.url().endsWith("/runs?start=" + starts[1].seq));
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await runs.getByRole("button", { name: "失败", exact: true }).click();
+    await runs.getByRole("heading", { name: "Agent 执行记录 · 0 次" }).waitFor();
+    await budget.locator("summary").click();
+    await inspect.click();
+    await runs.getByRole("heading", { name: "Agent 执行记录 · 5 次" }).waitFor();
+    assert.equal(await scope.inputValue(), String(starts[1].seq));
+    assert(await page.getByRole("button", { name: "运行历史", exact: true }).evaluate(el => el === document.activeElement));
     await evidence(page, "run-iteration.png");
     await page.reload();
     await runs.getByRole("heading", { name: "Agent 执行记录 · 5 次" }).waitFor();
@@ -654,6 +705,10 @@ describe("integrated demo with FastAPI, SQLite, Vite and " + browserType.name(),
     await page.getByRole("button", { name: "测试与审查" }).click();
     await page.getByText("失败 1", { exact: true }).waitFor();
     await page.getByText("已阻塞", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "定位报错 · tests/test_demo.py:2", exact: true }).click();
+    await page.getByText(/测试报错位置 · 第 2 行/).waitFor();
+    await page.getByLabel("文件源码").locator("mark", { hasText: "fixture assertion failed" }).waitFor();
+    await evidence(page, "pytest-source-location.png");
     await page.getByRole("button", { name: "任务协作" }).click();
     const project = await getProject(page, id);
     assert.equal(byRole(project, "test").output_data.failed, 1);

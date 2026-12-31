@@ -360,6 +360,15 @@ async def save_diagnostics(client, root, calls):
                 ]
             except (httpx.HTTPError, KeyError, ValueError, TypeError):
                 pass  # A missing history must not prevent saving the task summary or sources.
+            # Capture counters before teardown, including failed attempts. Never
+            # persist the raw metrics response, which also carries run details.
+            try:
+                metrics = (await client.get(path + "/metrics", timeout=2)).raise_for_status().json()
+                reported, estimated = metrics["total_tokens"], metrics["estimated_tokens"]
+                if all(type(value) is int and value >= 0 for value in (reported, estimated)):
+                    report["observed_usage"] = {"reported_tokens": reported, "estimated_tokens": estimated}
+            except (httpx.HTTPError, KeyError, ValueError, TypeError):
+                pass
             (root / "failure.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
             data = (await client.get(path + "/artifacts/download")).raise_for_status()
             if data.headers.get("content-type") == "application/zip":
