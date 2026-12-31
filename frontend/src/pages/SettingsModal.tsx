@@ -195,6 +195,8 @@ export default function SettingsModal({ onClose, onSaved }: {
     clearFeedback();
     try {
       acceptConfig(await getSystemConfig(), "已读取最新设置。请核对后再操作。");
+      // The saved key is never returned, even when the endpoint and model match.
+      setTestResult(null);
     } catch (err) {
       setError("读取失败，当前输入仍保留。" + redact(messageOf(err)));
     } finally {
@@ -370,7 +372,7 @@ export default function SettingsModal({ onClose, onSaved }: {
               ))}
             </div>
 
-            <small className="subtle" id="cfg-budget-note">{draft.budget === "0"
+            <small className="subtle" id="cfg-budget-note">{draft.budget.trim() !== "" && Number(draft.budget) === 0
               ? "当前不限制单次运行用量。并行请求和自动重试都可能增加费用。"
               : "Token 预算是单次运行的软上限。达到后停止新请求，已发出的请求仍可能让总量超出预算。服务商未上报时使用估算值。"}</small>
             <div className="cfg-footer">

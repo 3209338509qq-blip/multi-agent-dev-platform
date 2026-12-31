@@ -298,6 +298,33 @@ test("project synchronization", { timeout: 30000 }, async t => {
     assert.deepEqual(errors, []);
   });
 
+  await t.test("missing task dependencies keep the last usable project and support reload", async s => {
+    const page = await open(s);
+    const errors = [];
+    page.on("pageerror", error => errors.push(error.message));
+    await page.routeWebSocket(/\/ws\/projects\//, () => {});
+    let broken = false;
+    const task = { id: "pm", agent_role: "pm", title: "整理联程需求", status: "pending" };
+    await page.route(detailsUrl, route => route.fulfill({ json: {
+      ...project("a", broken ? "不完整的项目" : "联程项目"),
+      tasks: [broken ? task : { ...task, dependency_ids: [] }],
+    } }));
+    await page.goto(url);
+    const row = page.locator(".task-row").filter({ hasText: task.title });
+    await row.waitFor();
+    broken = true;
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    const alert = page.getByRole("alert").filter({ hasText: "数据不完整" });
+    await alert.waitFor();
+    assert(await row.isVisible());
+    assert(await page.getByRole("heading", { name: "联程项目", exact: true }).isVisible());
+    broken = false;
+    await alert.getByRole("button", { name: "重新加载" }).click();
+    await alert.waitFor({ state: "hidden" });
+    assert(await row.isVisible());
+    assert.deepEqual(errors, []);
+  });
+
   await t.test("persistent failures stop retrying and leave manual reload available", async s => {
     const page = await open(s);
     await page.clock.install();

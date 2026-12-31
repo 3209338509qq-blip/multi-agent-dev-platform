@@ -312,12 +312,18 @@ function VersionTools({ project, version, versions, visible, workspaceRevision, 
 
 const results = [["all", "全部"], ["snapshot", "有快照"], ["failed", "失败"], ["cancelled", "已取消"]] as const;
 
-export default function DeliveryHistory({ events, project, onInspect, ...sync }: WorkspaceSync & {
-  events: Event[]; project: Project; onInspect: (seq: number) => void;
+export default function DeliveryHistory({ events, project, inspection, onInspect, ...sync }: WorkspaceSync & {
+  events: Event[]; project: Project; inspection: number; onInspect: (seq: number) => void;
 }) {
   const [filter, setFilter] = useState<typeof results[number][0]>("all");
   const [query, setQuery] = useState("");
   const search = useRef<HTMLInputElement>(null);
+  // The current receipt must reveal its version even if this view is already
+  // open. Keep comparison panels, fork drafts and in-flight actions mounted.
+  useLayoutEffect(() => {
+    setFilter("all");
+    setQuery("");
+  }, [inspection]);
   // Number runs and resolve comparison bases against the entire timeline,
   // including runs hidden by the current filters.
   const rows = useMemo(() => runTimeline(events).map(row => {

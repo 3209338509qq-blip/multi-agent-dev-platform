@@ -293,7 +293,8 @@ export default function ProjectDetail({ projectId, find, view, viewRequest, star
               </a>
             </p>
           )}
-          {usage && <RunBudget key={usage.startSeq} {...usage} onInspect={seq => onView("runs", seq)}
+          {usage && <RunBudget key={usage.startSeq} {...usage}
+            onInspect={seq => { setInspection(n => n + 1); onView("runs", seq); }}
             onSettings={onSettings} />}
         </div>
         <div className="actions">
@@ -444,7 +445,7 @@ export default function ProjectDetail({ projectId, find, view, viewRequest, star
         {view === "runs" && startSeq !== null && <RunHistory key={inspection} projectId={projectId} tasks={tasks}
           initialTask={startSeq ? "" : selected?.id ?? ""} events={events}
           startSeq={startSeq} onScope={seq => onView("runs", seq)} />}
-        {view === "deliveries" && <DeliveryHistory events={events} project={project}
+        {view === "deliveries" && <DeliveryHistory events={events} project={project} inspection={inspection}
           forks={forks} onForkChange={onForkChange}
           onInspect={seq => onView("runs", seq)}
           workspaceRevision={saved + restored} onRestore={() => { setRestored(n => n + 1); void load(); }} />}

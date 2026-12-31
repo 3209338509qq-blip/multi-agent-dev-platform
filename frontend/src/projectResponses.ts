@@ -19,8 +19,7 @@ function validTask(task: Task) {
   return typeof task?.id === "string" && typeof task.title === "string" &&
     typeof task.agent_role === "string" && typeof task.status === "string" &&
     text(task.error) && text(task.description) &&
-    (task.dependency_ids === undefined || (Array.isArray(task.dependency_ids) &&
-      task.dependency_ids.every(id => typeof id === "string")));
+    Array.isArray(task.dependency_ids) && task.dependency_ids.every(id => typeof id === "string");
 }
 
 export function projectDetail(id: string, data: Project & { tasks: Task[] }) {

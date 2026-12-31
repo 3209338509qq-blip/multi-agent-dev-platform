@@ -509,6 +509,13 @@ describe("integrated demo with FastAPI, SQLite, Vite and " + browserType.name(),
     assert.equal(await deliveries.getByText("测试通过 1 / 1", { exact: true }).count(), 2);
     const starts = rest.filter(e => e.type === "project_started");
     assert.equal(starts.length, 2);
+    const searchDeliveries = deliveries.getByRole("searchbox", { name: "搜索交付记录" });
+    await searchDeliveries.fill("#1");
+    await deliveries.getByRole("button", { name: /失败 0/ }).click();
+    await deliveries.getByText(/没有符合条件的记录/).waitFor();
+    await receipt.getByRole("button", { name: "版本详情" }).click();
+    assert.equal(await searchDeliveries.inputValue(), "");
+    assert.equal(await deliveries.getByRole("article").count(), 2);
     await deliveries.getByRole("button", { name: "查看第 2 次运行的执行记录" }).click();
     const runs = page.getByRole("region", { name: "运行记录" });
     const scope = runs.getByRole("combobox", { name: "运行轮次" });
@@ -516,6 +523,13 @@ describe("integrated demo with FastAPI, SQLite, Vite and " + browserType.name(),
     assert.equal(await scope.inputValue(), String(starts[1].seq));
     assert.ok(page.url().endsWith("/runs?start=" + starts[1].seq));
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await runs.getByRole("button", { name: "失败", exact: true }).click();
+    await runs.getByRole("heading", { name: "Agent 执行记录 · 0 次" }).waitFor();
+    await budget.locator("summary").click();
+    await inspect.click();
+    await runs.getByRole("heading", { name: "Agent 执行记录 · 5 次" }).waitFor();
+    assert.equal(await scope.inputValue(), String(starts[1].seq));
+    assert(await page.getByRole("button", { name: "运行历史", exact: true }).evaluate(el => el === document.activeElement));
     await evidence(page, "run-iteration.png");
     await page.reload();
     await runs.getByRole("heading", { name: "Agent 执行记录 · 5 次" }).waitFor();

@@ -91,6 +91,42 @@ test("settings remain reachable after a status failure and reject writes from st
     assert.deepEqual(errors, []);
   });
 
+test("reloading after an unsuccessful save discards connectivity results for the unsaved key",
+  { timeout: 30000 }, async t => {
+    const { page, errors, origin, config } = await setup(t);
+    await page.route("**/api/**", route => {
+      const request = route.request();
+      switch (new URL(request.url()).pathname) {
+        case "/api/system/status":
+          return route.fulfill({ json: { llm: { model: config.llm_model, configured: true } } });
+        case "/api/projects/search":
+          return route.fulfill({ json: { items: [], page: 1, total: 0, matched: 0, active: 0, completed: 0, failed: 0 } });
+        case "/api/system/config":
+          return request.method() === "GET" ? route.fulfill({ json: config })
+            : route.fulfill({ status: 503, json: { detail: "暂时无法写入" } });
+        case "/api/system/test-llm":
+          assert.equal(request.postDataJSON().llm_api_key, "unsaved-fixture");
+          return route.fulfill({ json: { ok: true, model: config.llm_model, latency_ms: 8 } });
+        default: return route.abort();
+      }
+    });
+    await page.goto(origin);
+    const button = name => page.getByRole("button", { name });
+    await button(/模型就绪/).click();
+    const key = page.locator("#cfg-api-key");
+    await key.fill("unsaved-fixture");
+    await button("测试连通性").click();
+    await page.getByText(/连通成功/).waitFor();
+    await button("保存并热生效").click();
+    await page.getByText(/暂时无法写入/).waitFor();
+    page.once("dialog", popup => popup.accept());
+    await button("重新读取设置").click();
+    await page.getByText(/已读取最新设置/).waitFor();
+    assert.equal(await key.inputValue(), "");
+    assert.equal(await page.locator("#cfg-result").count(), 0);
+    assert.deepEqual(errors, []);
+  });
+
 test("settings bind credentials to endpoints and skill changes preserve a project draft", { timeout: 30000 }, async t => {
   const { origin, page, errors, config } = await setup(t);
   const builtIn = { name: "webapp-testing", title: "可测性", roles: ["backend"], description: "验证", builtin: true };
@@ -297,7 +333,12 @@ test("settings protect unsaved values, validate before spending and keep only re
       await save();
       await expectInvalid(id);
       await field(id).fill(good);
-      if (id === "budget") await dialog.getByText(/当前不限制单次运行用量/).waitFor();
+      if (id === "budget") {
+        for (const zero of ["00", "0.0", "0"]) {
+          await field(id).fill(zero);
+          assert.match(await field("budget-note").innerText(), /当前不限制单次运行用量/);
+        }
+      }
       assert(await success.isVisible());
     }
     assert.deepEqual(saves, []);
