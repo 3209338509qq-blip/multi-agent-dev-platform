@@ -40,6 +40,26 @@ function field(value: unknown) {
   return JSON.stringify(value) ?? "未说明";
 }
 
+const dataTypes = new Map([
+  ["integer", "整数"], ["number", "数字"], ["boolean", "布尔值"], ["string", "字符串"],
+  ["object", "对象"], ["array", "数组"], ["object[]", "对象数组"], ["string[]", "字符串数组"],
+  ["integer[]", "整数数组"], ["number[]", "数字数组"], ["boolean[]", "布尔数组"],
+]);
+
+function RequestExample({ types }: { types: unknown }) {
+  if (!types || typeof types !== "object" || Array.isArray(types)) return null;
+  const entries = Object.entries(types).filter(([field, type]) =>
+    /^[a-zA-Z_][\w-]{0,63}$/.test(field) && typeof type === "string" && dataTypes.has(type)).slice(0, 64);
+  if (!entries.length) return null;
+  return <div className="compare-types">
+    <strong>需求示例中的请求字段</strong>
+    <ul aria-label="需求示例字段类型">{entries.map(([name, type]) =>
+      <li key={name}><code>{name}</code> {dataTypes.get(type)}</li>)}</ul>
+    {entries.some(([, type]) => type === "array" || type.endsWith("[]")) &&
+      <p>核对前端实际发送的 JSON。表单中的分隔文本需要先转为数组。</p>}
+  </div>;
+}
+
 function excerpt(text: string, original: Endpoint) {
   // A short literal excerpt, with query strings and fragments left in the original reader.
   const tail = text.slice(original.start + original.source.length, original.start + original.source.length + 321);
@@ -104,6 +124,7 @@ export default function EndpointComparison({ text, endpoints, design, onLocate, 
     {row.designs.map((item, i) => <div className="compare-design" key={i}>
       {row.designs.length > 1 && <strong>设计 {i + 1}</strong>}
       {typeof item.description === "string" && <div>{item.description}</div>}
+      {original && <RequestExample types={item.request_example_types} />}
       <dl>
         <div><dt>请求</dt><dd>{field(item.request)}</dd></div>
         <div><dt>响应</dt><dd>{field(item.response)}</dd></div>

@@ -126,6 +126,13 @@ try {
     assert.equal(await page.locator("#project-brief mark").textContent(), query);
     assert.equal(await select.inputValue(), query);
     await page.locator(".project-heading").screenshot({ path: join(root, "workbench-contract.png") });
+    if (scenario === "dispatch") {
+      await select.selectOption("POST /api/orders");
+      const fields = panel.getByRole("list", { name: "需求示例字段类型" });
+      await fields.getByRole("listitem").filter({ hasText: /legs\s*对象数组/ }).waitFor();
+      assert.match(await fields.innerText(), /legs\s*对象数组/);
+      await panel.screenshot({ path: join(root, "workbench-order-types.png") });
+    }
     await compare.click();
     console.log("Architecture comparison and requirement jump passed");
   }

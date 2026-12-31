@@ -11,6 +11,7 @@ from pathlib import Path
 from app.services.workspace_files import write_text
 from app.agents import AgentContext, AgentResult, BaseAgent
 from app.agents.generated_files import WORKSPACE_GUIDE
+from app.agents.request_examples import bind_examples, request_examples
 from app.llm import ChatMessage, LLMProvider, SchemaValidationError
 from app.models import AgentRole, TaskStatus
 
@@ -76,6 +77,11 @@ class ArchitectAgent(BaseAgent):
             brief = {key: pm_output[key] for key in ("description", "requirements", "acceptance_criteria")
                      if key in pm_output}
             requirement = pm_output.get("requirement", ctx.description)
+            examples = request_examples(requirement) if isinstance(requirement, str) else {}
+            contract = ""
+            if examples:
+                contract = ("\n从原始请求体示例提取的字段类型（仅用于接口核对）" + json.dumps(examples, ensure_ascii=False)
+                            + "\n保留数组和对象的 JSON 层级，字段名后注明具体类型和子字段。输入框内的格式由前端转换。")
             if ctx.description and ctx.description not in (requirement, brief.get("description")):
                 brief["architecture_task"] = ctx.description
             correction = ""
@@ -94,7 +100,7 @@ class ArchitectAgent(BaseAgent):
                     f"项目名称：{pm_output.get('project_name', 'unknown')}\n"
                     f"原始需求：{requirement}\n"
                     f"需求分析结果：\n{json.dumps(brief, ensure_ascii=False)}\n\n"
-                    f"请设计技术架构。以原始需求中的接口约定为准。{correction}"
+                    f"请设计技术架构。以原始需求中的接口约定为准。{contract}{correction}"
                 )),
             ]
 
@@ -106,6 +112,9 @@ class ArchitectAgent(BaseAgent):
                 invalid.append("architecture_doc")
             if invalid:
                 raise SchemaValidationError("架构字段为空或格式错误：" + "、".join(invalid), fields=tuple(invalid))
+            conflicts = bind_examples(result["api_design"], examples)
+            if conflicts:
+                raise SchemaValidationError("接口设计与请求体示例不符。" + "。".join(conflicts[:4]), fields=("api_design",))
 
             # 写 architecture.md 到工作区
             ws_path = Path(ctx.workspace_path)

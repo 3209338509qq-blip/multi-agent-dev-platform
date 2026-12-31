@@ -163,7 +163,8 @@ test("compare the latest architecture to the literal requirement without calling
   const design = [
     { method: " get ", path: route + "#ignored", description: "查询区间余座",
       request: "start, end", response: "200: seats: string[]" },
-    { method: "POST", path: "/api/trains?key=hidden", request: { code: "string" }, response: "201" },
+    { method: "POST", path: "/api/trains?key=hidden", request: { code: "string" }, response: "201",
+      request_example_types: { code: "string", legs: "object[]", internal: "invalid", amount: [], bad: "constructor", "<script>": "number" } },
     { method: "POST", path: "/api/trains", request: "code, rate", response: "201 或 200" },
     { method: "GET", path: "/api/desk", request: null, response: "<img src='/api/injected'>" },
     { method: "DELETE", path: extra, response: "x".repeat(1024) },
@@ -203,6 +204,10 @@ test("compare the latest architecture to the literal requirement without calling
   assert.equal(await select.inputValue(), "POST /api/trains");
   assert.equal(await mark.textContent(), "POST /api/trains");
   assert.match(await current.innerText(), /设计重复/);
+  const fields = panel.getByRole("list", { name: "需求示例字段类型" });
+  assert.deepEqual(await fields.locator("li").allTextContents(), ["code 字符串", "legs 对象数组"]);
+  await fields.getByRole("listitem").filter({ hasText: /legs\s*对象数组/ }).waitFor();
+  assert.match(await fields.innerText(), /legs\s*对象数组/);
   assert.deepEqual(await panel.locator("dd").allTextContents(), ['{"code":"string"}', "201", "code, rate", "201 或 200"]);
   await button("下一个对照接口").press("Enter");
   assert(await button("下一个对照接口").evaluate(node => node === document.activeElement));

@@ -186,6 +186,7 @@ class DispatchChecks:
         for patch in [dict(capacity=0), dict(capacity=1001), dict(cold_limit=9), dict(rate=0), dict(rate=100001)]:
             self.post(TRUCKS, dict(truck("BAD"), **patch), 422)
         for patch in [dict(dry=0, cold=0), dict(dry=1000), dict(legs=[]), dict(legs=[route] * 2),
+                      dict(legs="X,1,2;Y,2,3"), dict(legs=["X,1,3"]), dict(legs=[["X", 1, 3]]),
                       dict(legs=[route, leg("Y", 4, 5)]), dict(legs=[leg("X", 2, 2)]),
                       dict(legs=[leg("X", 0, 2)]), dict(legs=[dict(route, extra="x")])]:
             self.post(ORDERS, dict(order, **patch), 422)
