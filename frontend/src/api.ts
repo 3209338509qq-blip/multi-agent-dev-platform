@@ -366,15 +366,25 @@ export async function iterateProject(id: string, feedback: string, updatedAt: st
   return result;
 }
 
-export function publishToGitHub(
+export function githubRepository(value: unknown, name?: string): value is string {
+  if (typeof value !== "string") return false;
+  const match = /^https:\/\/github\.com\/[\w][\w-]*\/([\w][\w.-]{0,99})\/?$/i.exec(value);
+  return !!match && (!name || match[1].toLowerCase() === name.toLowerCase());
+}
+
+export async function publishToGitHub(
   id: string, updatedAt: string,
   data: { repo_name: string; private: boolean; description?: string },
 ): Promise<{ repo_url: string; repo_name: string; private: boolean }> {
-  return request(projectAction(id, "/publish-github", updatedAt), {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(data),
-  });
+  const result = await request<{ repo_url: string; repo_name: string; private: boolean }>(
+    projectAction(id, "/publish-github", updatedAt), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(data),
+    });
+  if (!githubRepository(result?.repo_url, data.repo_name) || result.repo_name !== data.repo_name ||
+      result.private !== data.private) throw new Error("推送回执与仓库设置不一致。");
+  return result;
 }
 
 export async function updateProject(

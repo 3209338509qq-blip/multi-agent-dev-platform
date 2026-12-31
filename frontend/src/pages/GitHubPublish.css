@@ -1,0 +1,17 @@
+.github-publish { overflow-wrap: anywhere; }
+.github-publish .github-target {
+  display: grid;
+  gap: 6px;
+  padding: 12px 15px;
+  border-inline-start: 3px solid var(--accent);
+  background: var(--glass-recessed);
+  border-radius: var(--radius-sm);
+  line-height: 1.65;
+}
+.github-target[data-public="true"] { border-color: var(--danger, #b64d26); }
+.github-publish .checkbox-inline { display: flex; align-items: center; min-height: 42px; gap: 10px; cursor: pointer; }
+.github-publish .checkbox-inline input[type=checkbox] { width: 18px; height: 18px; flex: none; }
+.github-publish :is(input, .form-head, .project-conflict, .github-target) { min-width: 0; }
+.github-publish .project-conflict { flex-wrap: wrap; }
+.github-publish .project-conflict p { flex: 1 1 320px; }
+.github-publish > small { color: var(--fg-secondary); }

@@ -152,8 +152,9 @@ class ProjectIterateRequest(BaseModel):
 
 
 class GitHubPublishRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     repo_name: str = Field(..., min_length=1, max_length=100, pattern=r"^[A-Za-z0-9_][A-Za-z0-9._-]*$")
-    private: bool = Field(default=True)
+    private: bool = Field(default=True, strict=True)
     description: str = Field(default="", max_length=350)
 
 
