@@ -9,6 +9,7 @@ import logging
 from pathlib import Path
 
 from app.agents import AgentContext, AgentResult, BaseAgent
+from app.agents.client_fixture import bind_client
 from app.agents.generated_files import (
     SourceConflict, generation_guide, iteration_context, plan_generated_files, write_generated_files,
 )
@@ -67,6 +68,7 @@ TEST_PROMPT = """你是后端测试工程师，负责两阶段交付的第二阶
 只输出严格 JSON，格式为 {"files":[{"path":"tests/test_app.py","content":"完整测试"}]}。
 根据原始业务规则独立计算预期。核对接口、字段、错误、状态与重放，禁止跳过测试、替换实现或把实际返回值作为预期。
 复用短小的请求辅助函数和参数化测试，覆盖要求的全部场景和数量。每个用例独立设置临时数据库，再用 with TestClient(app) 启动应用。
+所有需要客户端的用例使用同一个 pytest 夹具名。若定义 def client(...)，用例必须写 def test_x(client)，不能把夹具内部的临时变量名用作用例参数。
 优先覆盖不同的业务分支。复用创建数据的夹具，按字段分别断言，避免重复整段流程、完整对象字面量和难以核对的嵌套表达式。满足用户明确约定的数量和覆盖范围后，单文件测试尽量控制在 12000 字符以内。
 """ + TEST_RULES
 
@@ -115,9 +117,17 @@ class BackendAgent(BaseAgent):
                 or not any((p.match("test_*.py") or p.match("*_test.py")) and content.strip()
                            for p, (content, _) in test_plan.items())):
             raise ValueError("第二阶段仅接受 tests/ 下的 Python 测试，需要非空的 pytest 用例文件。")
+        summary = "已分别生成后端实现与测试。"
+        if len(test_plan) == 1 and set(sources) <= {"app.py", "main.py", "requirements.txt"}:
+            file = tests["files"][0]
+            binding = bind_client(file["content"])
+            if binding:
+                content, message = binding
+                tests = {"files": [{**file, "content": content}]}
+                summary += message
         # Final validation covers both phases, including conflicting paths
         # and any user edits made while the second response was in flight.
-        return {"files": [*result["files"], *tests["files"]], "summary": "已分别生成后端实现与测试。"}
+        return {"files": [*result["files"], *tests["files"]], "summary": summary}
 
     async def run(self, ctx: AgentContext) -> AgentResult:
         try:
