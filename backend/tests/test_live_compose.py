@@ -398,7 +398,8 @@ async def test_diagnostic_failure_preserves_original_exception(live, monkeypatch
 
 
 @pytest.mark.parametrize("status", [200, 404])
-async def test_failure_preserves_task_summary_separately_from_delivery(live, tmp_path, status):
+@pytest.mark.parametrize("estimated", [37, None, True, -1, "37"])
+async def test_failure_preserves_task_summary_separately_from_delivery(live, tmp_path, status, estimated):
     def response(request):
         if request.url.path == "/api/projects":
             return httpx.Response(200, json=[{"id": "p"}])
@@ -411,6 +412,9 @@ async def test_failure_preserves_task_summary_separately_from_delivery(live, tmp
                 {"agent_role": "pm", "status": "success"},
                 {"agent_role": "test", "status": "timeout", "error": "deadline", "prompt": "private"},
             ]})
+        if request.url.path == "/api/projects/p/metrics":
+            return httpx.Response(status, json={"total_tokens": 91, "estimated_tokens": estimated,
+                                                "runs": [{"prompt": "private"}]})
         assert request.url.path == "/api/projects/p/artifacts/download"
         return httpx.Response(status, content=b"example", headers={"content-type": "application/zip"})
 
@@ -419,6 +423,8 @@ async def test_failure_preserves_task_summary_separately_from_delivery(live, tmp
     report = json.loads((tmp_path / "failure.json").read_text())
     if status == 200:
         assert report.pop("failed_attempts") == [{"role": "test", "status": "timeout", "error": "deadline"}]
+        if estimated == 37:
+            assert report.pop("observed_usage") == {"reported_tokens": 91, "estimated_tokens": 37}
     assert report == {
         "model_calls": [502, 200], "tasks": [{"role": "test", "status": "failed", "error": "failed"}],
     }
