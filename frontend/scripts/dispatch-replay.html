@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>潮汐 · 冷链联运记录回放</title>
+<style>
+:root{--ink:#142f43;--soft:#496777;--blue:#145478;--line:#c9d8dc;--paper:#f2f6f6;--sea:#087a71;--warm:#ffbc65;--orange:#974104;--white:#fff}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;font-variant-numeric:tabular-nums}
+main{width:min(1120px,95%);margin:24px auto}
+h1,h2,h3,p,dl,dd{margin:0}
+h1{font-size:clamp(23px,3vw,35px);letter-spacing:.015em;line-height:1.35;margin:.22em 0}
+h2{font-size:19px} h3{font-size:15px}
+p,small,dt{color:var(--soft);font-size:14px}
+b,strong{font-weight:650}
+button,input,select{font:inherit;color:inherit;min-height:44px;cursor:pointer}
+button,select{background:var(--white);border-radius:10px;border:1px solid #9ab0b7;padding:6px 12px;max-width:100%}
+button:hover:not(:disabled),select:hover{border-color:var(--blue);color:var(--blue);background:#eaf4fb}
+button:disabled{opacity:.48;cursor:default}
+button:focus-visible,select:focus-visible,input:focus-visible,summary:focus-visible{outline:3px solid #2488da;outline-offset:3px}
+select{min-width:0;appearance:none;padding-right:30px;background-image:linear-gradient(45deg,transparent 50%,currentColor 50%),linear-gradient(135deg,currentColor 50%,transparent 50%);background-position:calc(100% - 15px) center,calc(100% - 10px) center;background-size:5px 5px;background-repeat:no-repeat}
+input[type=range]{width:100%;min-width:0;accent-color:var(--sea);margin:0}
+header,.toolbar,.line,.caption{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+header{background:#10354b;color:white;padding:25px 30px;border-radius:22px;position:relative;overflow:hidden}
+header h1,header div{z-index:1}header p{color:#c6ddec}header strong{color:var(--warm);font-size:13px;letter-spacing:.08em}
+header svg{width:min(43%,400px);position:absolute;right:0;bottom:0;opacity:.95}
+.card{padding:20px 22px;border:1px solid var(--line);border-radius:18px;background:white;margin-top:14px;min-width:0}
+.controls{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;gap:10px;align-items:center}
+#headline{font-size:17px;overflow-wrap:anywhere}
+#progress{color:var(--sea);font-weight:700}
+#steps{width:100%}
+#next{background:#164e69;color:white;border-color:#164e69}
+#conflict{color:var(--orange);border-color:#d5b89f}
+#note{border-radius:10px;background:#eef6f6;padding:10px 14px;margin-top:14px;color:#205966}
+#note[data-rejected="true"]{background:#fff3dc;color:#863f07}
+.content{display:grid;grid-template-columns:minmax(0,1.32fr) minmax(0,1fr);gap:14px}
+.status{color:var(--sea);font-size:14px;background:#e7f4f1;border-radius:8px;padding:3px 7px;display:inline-block}
+#ledger{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:15px 0}
+#ledger>div{padding:12px;background:var(--paper);border-radius:12px}
+#ledger>div:last-child{background:#e4f4ee;color:#046557}
+dd{font-size:clamp(20px,2.4vw,29px);font-weight:680;line-height:1.28}
+#route{list-style:none;padding:0;margin:0}
+#route li{display:grid;grid-template-columns:35px minmax(0,1fr) auto;gap:12px;align-items:center;position:relative;padding:12px 0}
+#route li+li{border-top:1px solid #e1eaed}
+#route li::before{content:attr(data-leg);display:grid;place-items:center;background:#e1edf5;border-radius:50%;width:34px;height:34px;font-weight:700;color:var(--blue)}
+#route li[data-status="received"]::before{background:#dbf2e9;color:var(--sea)}
+#route li[data-status="moving"]::before{background:var(--warm);color:var(--ink)}
+li b,li small{display:block} li>div:last-child{text-align:right}
+.caption{margin:14px 0;font-size:14px;color:var(--soft)}
+.dot::before{content:"";display:inline-block;height:.75em;width:.75em;border-radius:3px;background:var(--ink);margin-right:5px}
+.dot.cool::before{background:var(--sea)}
+.slot{padding:10px 0;border-top:1px solid #e1eaed}
+.bars{display:grid;grid-template-columns:40px minmax(0,1fr) minmax(54px,auto);gap:5px 10px;align-items:center;margin-top:6px}
+.bars i{height:8px;display:block;background:#e2e9ed;border-radius:6px;overflow:hidden}
+.bars i::before{content:"";display:block;background:var(--ink);width:var(--value);height:100%}
+.bars i:nth-of-type(2)::before{background:var(--sea)}
+.bars small{text-align:right;font-size:13px}
+details{margin-top:12px;border-top:1px solid var(--line);padding-top:10px}
+summary{cursor:pointer;font-size:14px;color:var(--soft);padding:8px 0}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}
+footer{padding:15px 6px;color:var(--soft);font-size:13px}
+@media(max-width:850px){.content{grid-template-columns:minmax(0,1fr);gap:0}header svg{opacity:.28}.card{padding:16px}}
+@media(max-width:620px){
+  main{width:calc(100% - 22px);margin:12px auto}
+  header{padding:20px 16px}header svg{display:none}
+  .controls{grid-template-columns:1fr 1fr;gap:7px}
+  #steps{grid-row:1;grid-column:1/-1}
+  #conflict{grid-column:1/-1}h2{font-size:17px}
+  #route li{grid-template-columns:25px minmax(0,1fr) auto;gap:6px}
+  #route li::before{height:24px;width:24px;font-size:13px}
+  #route small,#route b{font-size:13px}
+  #ledger{gap:5px}#ledger>div{padding:9px}dt{font-size:12px}
+  select{font-size:16px}#headline{font-size:16px}header p{font-size:13px}
+}
+@media(max-width:360px){.card{padding:12px}.line{gap:6px}.line select{width:100%}#ledger>div{padding:7px}}
+</style>
+</head>
+<body><main>
+<header><div><strong id="engine"></strong><h1>潮汐 · 冷链联运</h1>
+<p>浏览器验收回放　金额单位为分，货量单位为箱</p></div>
+<svg viewBox="0 0 410 150" fill="none" aria-hidden="true">
+<path stroke="#5894a9" d="M0 121H410M25 131H343M140 139H402M106 80V55H62V98H130V35H180V48H205V77M357 89L389 58L410 72"/>
+<path stroke="#afdcea" stroke-width="2.5" fill="#164961" d="M166 110V48H289V110ZM294 110V64H331L356 91V110Z"/>
+<path fill="#ffbc65" d="M298 68H329L347 87H298Z"/>
+<path stroke="#ffbc65" stroke-width="2.5" stroke-linecap="round" d="M227 60V96M211 69L243 87M211 87L243 69M217 62L227 71L237 62M217 94L227 85L237 94M118 90H183M132 100H149M91 100H119"/>
+<g stroke="#bae1ef" stroke-width="3" fill="#0f334a"><circle cx="192" cy="112" r="9"/><circle cx="215" cy="112" r="9"/><circle cx="332" cy="112" r="9"/></g>
+</svg></header>
+<section class="card" aria-label="回放控制">
+<div class="toolbar" aria-live="polite"><h2 id="headline"></h2><span id="progress"></span></div>
+<input type="range" min="0" value="0" step="1" id="position" aria-label="回放进度">
+<div class="controls">
+  <button id="prev">上一步</button><select id="steps" aria-label="选择操作"></select>
+  <button id="next">下一步</button><button id="conflict">下一个冲突</button>
+</div>
+<p id="note" role="status"></p>
+</section>
+<div class="content">
+<section class="card" aria-labelledby="order-title"><div class="line"><h2 id="order-title">运单与收支</h2>
+<select id="order" aria-label="查看运单"></select></div>
+<div class="caption"><span id="state" class="status"></span><span id="version"></span></div>
+<dl id="ledger"><div><dt>累计收款</dt><dd id="charged"></dd></div>
+<div><dt>累计退款</dt><dd id="refunded"></dd></div><div><dt>净收</dt><dd id="net"></dd></div></dl>
+<ol id="route" aria-label="分段货量与费用"></ol>
+<p id="explanation"></p>
+<details><summary>本步请求与返回的账本</summary><pre id="raw"></pre></details>
+</section>
+<section class="card" aria-labelledby="vehicle-title"><div class="line"><h2 id="vehicle-title">区间余量</h2>
+<select id="truck" aria-label="查看车次"></select></div>
+<div class="caption"><span class="dot">可用总量</span><span class="dot cool">其中可装冷货</span></div>
+<div id="lanes"></div>
+<p>冷货同时占用两类容量。接货后只释放后续路段的货损占用。</p>
+</section>
+</div>
+<footer>离线只读回放 · 每一步由交付页操作后重新读取，切换运单和车次只查看该步数据。全程不发送请求。</footer>
+</main>
+<script id="data" type="application/json">__DISPATCH__</script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const { engine, steps } = JSON.parse($("data").textContent);
+const labels = { held:"已锁舱",paid:"已收款",cancelled:"已取消",delivered:"已送达",lost:"已全损",
+  moving:"在途",received:"已收货",released:"已释放",locked:"已锁定",ready:"待发车" };
+const element = (tag, text) => {
+  const el = document.createElement(tag);
+  if (text != null) el.textContent = text;
+  return el;
+};
+const option = (value, label) => new Option(label, value);
+let index = 0;
+function activeOrder() {
+  return steps[index].desk.orders.find(o => o.ref === $("order").value);
+}
+function renderOrder() {
+  const o = activeOrder();
+  $("state").textContent = o ? labels[o.status] : "尚未锁舱";
+  $("version").textContent = o ? "版本 " + o.version + " · 初始普货 " + o.dry + " 箱，冷货 " + o.cold + " 箱" : "";
+  for (const key of ["charged", "refunded", "net"]) $(key).textContent = o ? o[key] : "—";
+  $("route").replaceChildren();
+  (o?.segments ?? []).forEach((s, i) => {
+    const row = element("li"), leg = element("div"), price = element("div");
+    row.dataset.leg = i + 1;
+    row.dataset.status = s.state;
+    leg.append(element("b",s.truck + " · " + s.start + " → " + s.end + " 站"),
+      element("small", "普货 " + s.dry + "　冷货 " + s.cold));
+    price.append(element("b",s.fee + " 分"), element("small",labels[s.state]));
+    row.append(leg,price);
+    $("route").append(row);
+  });
+  $("explanation").textContent = !o ? "第一笔运单锁舱后可查看行程。" :
+    o.status === "held" ? "目前仅锁舱，分段费用是报价，尚未收款。" :
+    o.status === "cancelled" ? "取消后释放全部容量，保留原报价，无收款。" :
+    o.status === "lost" ? "已发生的路段仍计费，全损只退还后续行程的费用。" :
+    "净收等于当前分段费用之和，已发生的路段仍按原装载量计费。";
+}
+function renderTruck() {
+  const { trucks, orders } = steps[index].desk;
+  const t = trucks.find(t => t.code === $("truck").value);
+  $("lanes").replaceChildren();
+  if (!t) return;
+  for (let i = 1; i <= 4; ++i) {
+    let total = t.capacity, cold = t.cold_limit;
+    for (const o of orders) for (const s of o.segments) {
+      if (s.truck !== t.code || s.start > i || s.end <= i || s.state === "released") continue;
+      total -= s.dry + s.cold;
+      cold -= s.cold;
+    }
+    cold = Math.min(total, cold);
+    const lane = element("div"), bars = element("div");
+    lane.className = "slot";
+    bars.className = "bars";
+    for (const [name, free, limit] of [["总量", total, t.capacity], ["冷货", cold, t.cold_limit]]) {
+      const mark = element("i");
+      mark.style.setProperty("--value", (limit ? 100 * free / limit : 0) + "%");
+      bars.append(element("small",name),mark,element("small",free + " / " + limit));
+    }
+    lane.append(element("b",i + " → " + (i+1) + " 站"), bars);
+    $("lanes").append(lane);
+  }
+}
+function display(n) {
+  index = n;
+  const s = steps[n], { orders, trucks } = s.desk;
+  $("position").value = $("steps").value = String(n);
+  $("prev").disabled = n === 0;
+  $("next").disabled = n === steps.length - 1;
+  $("progress").textContent = (n+1) + " / " + steps.length;
+  $("headline").textContent = s.label;
+  const ref = s.body?.order || (s.body?.legs ? s.body.ref : s.path?.split("/")[3]);
+  const primary = s.width === 390 ? "NO1" : "O1";
+  const focus = orders.find(o => o.ref === ref) ?? orders.find(o => o.ref === primary) ?? orders[0];
+  $("order").replaceChildren(...orders.map(o => option(o.ref,"运单 " + o.ref)));
+  if (!orders.length) $("order").append(option("","暂无运单"));
+  $("order").disabled = !orders.length;
+  $("order").value = focus?.ref ?? "";
+  const vehicle = s.query?.truck || s.body?.code || (s.error ? "" : s.body?.truck) ||
+    focus?.segments[s.body?.leg ? Math.min(focus.segments.length-1,s.body.leg-1) : 0]?.truck;
+  $("truck").replaceChildren(...trucks.map(t => option(t.code,"车次 " + t.code)));
+  if (trucks.some(t => t.code === vehicle)) $("truck").value = vehicle;
+  $("note").dataset.rejected = String(!!s.error);
+  const lane = s.query;
+  $("note").textContent = s.error ? "请求被拒绝 · " + s.error + "。账本与上一步一致。" :
+    lane ? lane.truck + " 车次 " + lane.start + " → " + lane.end + " 站还可装 " + s.result.free + " 箱，其中冷货最多 " + s.result.cold_free + " 箱。" :
+    s.path === "/api/actions" ? "流水 " + s.body.ref + " 已入账 · 运单 " + s.body.order + " · 本次差价 " +
+      (s.desk.actions[0].delta > 0 ? "+" : "") + s.desk.actions[0].delta + " 分" :
+    "已读取本步记录 · " + trucks.length + " 辆车，" + orders.length + " 张运单，" + s.desk.actions.length + " 笔流水";
+  $("raw").textContent = JSON.stringify(s, null, 2);
+  renderOrder();
+  renderTruck();
+}
+$("engine").textContent = engine + "　/　" + steps.length + " 步浏览器记录";
+$("steps").replaceChildren(...steps.map((s,i) => option(i,(i+1) + " · " + s.width + "px · " + s.label)));
+$("position").max = steps.length - 1;
+$("position").oninput = $("steps").onchange = e => display(Number(e.target.value));
+$("order").onchange = renderOrder;
+$("truck").onchange = renderTruck;
+$("prev").onclick = () => display(index - 1);
+$("next").onclick = () => display(index + 1);
+const errors = steps.flatMap((s,i) => s.error ? [i] : []);
+$("conflict").disabled = !errors.length;
+$("conflict").onclick = () => display(errors.find(i => i > index) ?? errors[0]);
+display(Math.max(0,steps.findIndex(s => s.desk.orders.some(o => o.status === "delivered"))));
+</script>
+</body>
+</html>

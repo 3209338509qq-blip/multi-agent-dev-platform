@@ -7,7 +7,21 @@ import { connectWS } from "../projectEvents";
 
 // A live socket may stay silent after the final project event. Give a transient
 // read failure a bounded chance to recover without replaying the user's action.
-const RETRY_DELAYS = [1000, 3000, 9000];
+export const RETRY_DELAYS = [1000, 3000, 9000] as const;
+const PROJECT_RECONNECTED = "madp:project-reconnected";
+
+// Multiple windows can stay visible at the same time. Metadata edits in one
+// window, and reconnects with an empty replay, need not produce task events.
+export function watchProjectResume(projectId: string, refresh: () => void, signal: AbortSignal) {
+  const visible = () => { if (!document.hidden) refresh(); };
+  window.addEventListener("focus", visible, { signal });
+  window.addEventListener("pageshow", event => { if (event.persisted) visible(); }, { signal });
+  window.addEventListener("online", refresh, { signal });
+  document.addEventListener("visibilitychange", visible, { signal });
+  window.addEventListener(PROJECT_RECONNECTED, event => {
+    if (event instanceof CustomEvent && event.detail === projectId) refresh();
+  }, { signal });
+}
 
 // Background notifications share one read and at most one follow-up. Manual
 // refreshes after a write must supersede any pre-write response, even on error.
@@ -111,27 +125,28 @@ export default function useProjectSync(projectId: string) {
       }
       if (/^(task|project|agent)_/.test(event.type)) schedule();
     }
-    // A different window can edit project metadata without generating a task event.
-    const onVisible = () => { if (!document.hidden) schedule(); };
-    document.addEventListener("visibilitychange", onVisible);
-    window.addEventListener("online", schedule);
+    watchProjectResume(projectId, schedule, reads.signal);
+    const reconnected = () => window.dispatchEvent(new CustomEvent(PROJECT_RECONNECTED, { detail: projectId }));
+    let offline = false;
     let close: (() => void) | undefined;
     let disposed = false;
     queueMicrotask(() => {
       if (disposed) return; // Skip a discarded mount (including React StrictMode).
       void refresh();
-      close = connectWS(projectId, append, schedule, status => {
+      close = connectWS(projectId, append, reconnected, status => {
         setConnection(status);
-        // Polling can be the only available transport, with zero new events.
-        if (status === "polling" && failed) schedule();
+        // A failed poll followed by a successful one also restores a connection.
+        // Ordinary empty polls must not continuously reload healthy pages.
+        if (status === "offline") offline = true;
+        if (status === "polling" && offline) reconnected();
+        else if (status === "polling" && failed) schedule();
+        if (status === "polling" || status === "live") offline = false;
       });
     });
     return () => {
       disposed = true;
       reload.current = null;
       reloadMetrics.current = null;
-      document.removeEventListener("visibilitychange", onVisible);
-      window.removeEventListener("online", schedule);
       close?.();
       window.clearTimeout(timer);
       window.clearTimeout(batchTimer);

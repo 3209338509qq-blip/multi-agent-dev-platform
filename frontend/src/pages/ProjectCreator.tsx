@@ -78,12 +78,13 @@ function revealSelection(field: HTMLTextAreaElement, start: number, end: number)
   field.scrollIntoView({ block: "nearest" });
 }
 
-function TemplatePicker({ current, preferred, initial, disabled, onApply }: {
+function TemplatePicker({ current, preferred, initial, initialQuery, onReturn, disabled, onApply }: {
   initial?: Preset;
+  initialQuery: string; onReturn?: (query: string) => void;
   current?: Preset; preferred?: Preset; disabled: boolean; onApply: (preset: Preset) => boolean;
 }) {
   const [selected, setSelected] = useState<Preset | null>(initial ?? null);
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(initial ? initialQuery : "");
   const matches = matchingTemplates(query);
   const preview = selected && (matches.includes(selected) ? selected : matches[0]);
   function closePreview() {
@@ -129,6 +130,9 @@ function TemplatePicker({ current, preferred, initial, disabled, onApply }: {
         ))}
       </div>
       <section id="template-preview" aria-label="模板预览" hidden={!selected}>
+        {initial && selected && onReturn &&
+          <button type="button" disabled={disabled} className="button compact ghost back-gallery"
+            onClick={() => onReturn(query)}>← 返回模板库</button>}
         {selected && !preview && <span role="status">没有匹配的模板。试试删除一个关键词，或清空搜索。</span>}
         {preview && <>
           <h3 ref={heading} tabIndex={-1} aria-live="polite">{preview.name}</h3>
@@ -155,14 +159,17 @@ const REQUIREMENT_CHECKS = [
   { label: "验收测试", pattern: /验收|测试|pytest|playwright/i, text: "提供覆盖核心流程和异常情况的自动化测试。" },
 ];
 
-export default function ProjectCreator({ onOpen, supportsSkills, empty, onDirtyChange, brief }: {
+export default function ProjectCreator({ onOpen, supportsSkills, empty, onDirtyChange, brief, collapsed, onCollapse, returning }: {
   brief?: ReusableBrief;
+  collapsed: boolean; onCollapse: (collapsed: boolean) => void; returning: boolean;
   onOpen: (id: string) => void; supportsSkills: boolean; empty: boolean; onDirtyChange: (dirty: boolean) => void;
 }) {
   const [initialDraft] = useState(readDraft);
   const [previewEntry, setPreviewEntry] = useState<Preset>();
   const [lastApplied, setLastApplied] = useState<Preset>();
-  const [showCreate, setShowCreate] = useState(!!initialDraft || !!brief);
+  const [showCreate, setShowCreate] = useState((!!initialDraft && !collapsed) || !!brief);
+  const [galleryQuery, setGalleryQuery] = useState("");
+  const [backToGallery, setBackToGallery] = useState(false);
   const [source, setSource] = useState<BriefSource | undefined>(brief);
   // A pending import can contain private text. Keep it in this one-step
   // undo state only, separate from the serialised project draft.
@@ -171,6 +178,8 @@ export default function ProjectCreator({ onOpen, supportsSkills, empty, onDirtyC
   }>();
   const [name, setName] = useState(initialDraft?.name ?? "");
   const [req, setReq] = useState(initialDraft?.requirement ?? "");
+  // Keep one unconfirmed request in memory across reversible edits. Only
+  // attach its key and frozen skills to the matching draft in sessionStorage.
   const [sent, setSent] = useState(initialDraft?.submission ? initialDraft : undefined);
   const retry = sent?.name === name && sent.requirement === req ? sent.submission : undefined;
   const [draftMessage, setDraftMessage] = useState("");
@@ -193,6 +202,10 @@ export default function ProjectCreator({ onOpen, supportsSkills, empty, onDirtyC
   const requirement = useRef<HTMLTextAreaElement>(null);
   const [selection, setSelection] = useState<{ start: number; end: number }>();
 
+  useLayoutEffect(() => {
+    onCollapse(hasDraft && !showCreate);
+  }, [hasDraft, showCreate, onCollapse]);
+
   // Apply the selection in the same commit as the text. A queued animation
   // frame can otherwise overwrite a later click or keyboard selection.
   useLayoutEffect(() => {
@@ -205,10 +218,7 @@ export default function ProjectCreator({ onOpen, supportsSkills, empty, onDirtyC
   }, []);
 
   useEffect(() => {
-    if (!retry) {
-      setSent(undefined);
-      setError("");
-    }
+    if (!retry) setError("");
     if (hasDraft) {
       const { saved, message } = saveDraft({ name, requirement: req, skillIds: selectedSkillIds, submission: retry });
       setDraftMessage(message);
@@ -333,20 +343,32 @@ export default function ProjectCreator({ onOpen, supportsSkills, empty, onDirtyC
 
   return (
     <>
-      <div className="directory-heading">
-        <h1>项目列表</h1>
+      <div className={empty && !showCreate ? "directory-heading first-intro" : "directory-heading"}>
+        {empty && !showCreate ? <div>
+          <span className="intro-label"><Icon name="layers" size={15} />研发工作台</span>
+          <h1 aria-label="项目列表">{hasDraft ? "继续你的项目草稿" : "从一份需求开始"}</h1>
+          <p>写下需求或导入文档，核对后启动 Agent，跟踪开发、测试与交付。</p>
+        </div> : <h1>项目列表</h1>}
         <button ref={toggle} type="button" aria-expanded={showCreate} disabled={loading}
-          onClick={() => { setPreviewEntry(undefined); setShowCreate(open => !open); }} className="button primary">
+          onClick={() => { setBackToGallery(false); setPreviewEntry(undefined); setShowCreate(open => !open); }} className="button primary">
           <Icon name={showCreate ? "close" : "plus"} />
           {showCreate ? "收起表单" : hasDraft ? "继续编辑草稿" : "新建项目"}
         </button>
       </div>
-      {empty && !showCreate && <TemplateGallery hasDraft={hasDraft}
+      {empty && !showCreate && <TemplateGallery hasDraft={hasDraft} query={galleryQuery}
+        setQuery={setGalleryQuery} returning={backToGallery}
         onApply={preset => { setPreviewEntry(undefined); applyPreset(preset); }}
         onPreview={preset => { setPreviewEntry(preset); setShowCreate(true); }} />}
       {showCreate && (
         <form className="panel form-panel create-form" aria-label="新建项目" onSubmit={event => { event.preventDefault(); void handleCreate(); }}>
-          <TemplatePicker initial={previewEntry} current={currentPreset} preferred={lastApplied} disabled={loading} onApply={applyPreset} />
+          <TemplatePicker initial={previewEntry} initialQuery={galleryQuery} current={currentPreset}
+            preferred={lastApplied} disabled={loading} onApply={applyPreset}
+            onReturn={!empty ? undefined : query => {
+              setGalleryQuery(query);
+              setBackToGallery(true);
+              setPreviewEntry(undefined);
+              setShowCreate(false);
+            }} />
           <div className="creator-editor">
             <div className="creator-fields">
               <div>
@@ -355,7 +377,7 @@ export default function ProjectCreator({ onOpen, supportsSkills, empty, onDirtyC
               </div>
               <input disabled={loading} id="project-name" maxLength={255} value={name}
                 onChange={e => { setPrevious(undefined); setName(e.target.value); }}
-                placeholder="项目名称" required autoFocus={!source && !previewEntry} />
+                placeholder="项目名称" required autoFocus={!source && !previewEntry && !returning} />
               <div className="requirement-label">
                 <label htmlFor="project-requirement">软件需求</label>
                 <input hidden type="file" ref={file} aria-label="选择需求文件" accept=".md,.markdown,.txt" disabled={loading}
@@ -437,7 +459,7 @@ export default function ProjectCreator({ onOpen, supportsSkills, empty, onDirtyC
           {error && <p role="alert" className="error-note">{error}</p>}
           {retry && !loading && <div className="actions">
             <p className="subtle" role="status">
-              上次创建尚未确认。重试将沿用上次提交的 {retry.skills.length} 项技能，已创建的项目会直接打开。修改内容后将按新项目提交。
+              上次创建尚未确认。重试将沿用上次提交的 {retry.skills.length} 项技能，已创建的项目会直接打开。提交不同的名称或需求、重新选择技能会新建项目。
             </p>
             <button type="button" className="button compact" onClick={() => {
               if (window.confirm("上次提交可能已创建项目，请先核对项目列表。保留草稿并按当前技能重新提交，可能产生重复项目。继续吗？")) {

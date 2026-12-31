@@ -91,11 +91,14 @@ test("directory shortcuts, search scope and keyboard navigation", { timeout: 300
   await page.goBack();
   await completed.waitFor();
   assert(await nameOnly.isChecked());
+  assert(await runs.evaluate(el => el === document.activeElement), "Back should focus the original run shortcut");
   await completed.getByRole("link", { name: /成果文件/ }).click();
   await page.waitForURL(url => url.hash === "#/projects/a/files");
   await page.getByRole("region", { name: "成果文件" }).waitFor();
   await page.getByRole("button", { name: /返回列表/ }).click();
   await completed.waitFor();
+  assert(await completed.getByRole("link", { name: /成果文件/ }).evaluate(el => el === document.activeElement));
+  assert.equal(await search.inputValue(), "[A+]");
   await button("查看失败 · 1").click();
   await card("排期").waitFor();
   assert.equal(await search.inputValue(), "");

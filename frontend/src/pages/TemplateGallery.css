@@ -70,6 +70,10 @@
 .template-grid .featured-preset[data-template="ticket"] { --ink: light-dark(#354e8d, #aec0ff); }
 .template-grid .featured-preset[data-template="camera"] { --ink: light-dark(#745080, #d6a7e5); }
 .template-grid .featured-preset[data-template="box"] { --ink: light-dark(#a14524, #f9a779); }
+.template-grid .featured-preset[data-template="truck"] {
+  --ink: light-dark(#1b5472, #95d8fd);
+  grid-column: 1 / -1;
+}
 .template-grid article:is(:focus-within, :hover) { border-color: var(--ink); box-shadow: var(--shadow-hover); }
 .template-choice {
   border: 0;
@@ -99,6 +103,17 @@
 .featured-preset .template-choice strong { font-size: 18px; line-height: 1.25; }
 .featured-preset .template-choice span { grid-column: 1 / 3; }
 .template-scene { width: 100%; align-self: center; }
+.dispatch-route { display: none; }
+.template-grid .featured-preset[data-template="truck"] .template-choice {
+  grid-template-columns: auto minmax(0,1fr) clamp(150px, 30vw, 284px);
+}
+@media (min-width: 1001px) {
+  .template-grid .featured-preset[data-template="truck"] .template-choice {
+    grid-template-columns: auto minmax(0, 1fr) minmax(130px, 24%) minmax(220px, 29%);
+  }
+  .template-grid [data-template="truck"] .template-scene { grid-column: 4; }
+  .dispatch-route { display: block; grid-area: 1 / 3 / 3 / 4; width: 100%; opacity: .75; }
+}
 .preset-footer, .rehearse, .preset-flow { display: flex; align-items: center; }
 .preset-footer {
   justify-content: space-between;
@@ -136,6 +151,9 @@
   .gallery-search button { width: 44px; }
   .template-grid { grid-template-columns: minmax(0, 1fr); gap: 10px; }
   .template-grid .featured-preset .template-choice { grid-template-columns: auto minmax(0,1fr) min(27vw, 128px); }
+  .template-grid .featured-preset[data-template="truck"] .template-choice {
+    grid-template-columns: auto minmax(0, 1fr) clamp(90px, 31vw, 182px);
+  }
 }
 @media (max-width: 370px) {
   .template-grid .featured-preset .template-choice { grid-template-columns: auto minmax(0,1fr) 70px; }

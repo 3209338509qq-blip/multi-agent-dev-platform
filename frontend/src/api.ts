@@ -192,6 +192,7 @@ export function cancelProject(id: string, updatedAt: string): Promise<{ status: 
 
 export interface SystemStatus {
   version: string;
+  compose_mode?: boolean;
   sandbox_backend: string;
   debug_max_rounds: number;
   llm: {
@@ -366,15 +367,26 @@ export async function iterateProject(id: string, feedback: string, updatedAt: st
   return result;
 }
 
-export function publishToGitHub(
+export function githubRepository(value: unknown, name?: string, account?: string): value is string {
+  if (typeof value !== "string") return false;
+  const match = /^https:\/\/github\.com\/(\w[\w-]{0,99})\/(\w[\w.-]{0,99})\/?$/i.exec(value);
+  return !!match && (!name || match[2].toLowerCase() === name.toLowerCase())
+    && (!account || match[1].toLowerCase() === account.toLowerCase());
+}
+
+export async function publishToGitHub(
   id: string, updatedAt: string,
-  data: { repo_name: string; private: boolean; description?: string },
+  data: { repo_name: string; private: boolean; description?: string; expected_account: string },
 ): Promise<{ repo_url: string; repo_name: string; private: boolean }> {
-  return request(projectAction(id, "/publish-github", updatedAt), {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(data),
-  });
+  const result = await request<{ repo_url: string; repo_name: string; private: boolean }>(
+    projectAction(id, "/publish-github", updatedAt), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(data),
+    });
+  if (!githubRepository(result?.repo_url, data.repo_name, data.expected_account) || result.repo_name !== data.repo_name ||
+      result.private !== data.private) throw new Error("推送回执与仓库设置不一致。");
+  return result;
 }
 
 export async function updateProject(
@@ -420,11 +432,12 @@ export function getEvents(id: string, afterSeq = 0, lifetime?: AbortSignal): Pro
 export async function fetchProjectReport(id: string): Promise<string> {
   const response = await checkedFetch(`/projects/${encodeURIComponent(id)}/report?format=markdown`, "text/markdown",
     { cache: "no-store", signal: AbortSignal.timeout(60000) });
-  return response.text();
+  const content = await response.text();
+  if (!content.trim()) throw new Error("报告内容为空，请稍后重试。");
+  return content;
 }
 
-export async function downloadProjectReport(id: string): Promise<void> {
-  const content = await fetchProjectReport(id);
+export function downloadProjectReport(id: string, content: string): void {
   const blob = new Blob([content], { type: "text/markdown;charset=utf-8" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -473,13 +486,17 @@ async function checkZip(blob: Blob, headers: Headers, version?: DeliveryVersion)
   return { bytes, sha256: Array.from(hash, b => b.toString(16).padStart(2, "0")).join("") };
 }
 
-export async function downloadArtifacts(id: string, version?: DeliveryVersion, path?: string) {
+export async function downloadArtifacts(id: string, version?: DeliveryVersion, path?: string, lifetime?: AbortSignal) {
   const root = artifactRoot(id, version) + (version ? "" : "/artifacts");
   const query = path === undefined ? "" : "?path=" + encodeURIComponent(path);
   const type = path === undefined ? "application/zip" : "application/octet-stream";
-  const r = await checkedFetch(root + "/download" + query, type, { cache: "no-store", signal: AbortSignal.timeout(60000) });
+  const timeout = AbortSignal.timeout(60000);
+  const signal = lifetime ? AbortSignal.any([lifetime, timeout]) : timeout;
+  const r = await checkedFetch(root + "/download" + query, type, { cache: "no-store", signal });
   const blob = await r.blob();
   const check = path === undefined ? await checkZip(blob, r.headers, version) : undefined;
+  // A workspace write can invalidate the archive while Web Crypto is still hashing it.
+  signal.throwIfAborted();
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;

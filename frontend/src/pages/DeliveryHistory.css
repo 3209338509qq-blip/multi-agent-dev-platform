@@ -21,6 +21,7 @@
 }
 .delivery-controls [aria-expanded="true"] { border-color: var(--accent-border); color: var(--accent); background: var(--accent-soft); }
 .delivery-compare { background: var(--glass-recessed); border: 1px solid var(--line); padding: 14px; border-radius: var(--radius-md); }
+.delivery-compare > :is([role="alert"], [role="status"]) { overflow-wrap: anywhere; }
 .delivery-bases, .delivery-summary, .delivery-changes { font-size: 13px; }
 .delivery-bases select {
   min-width: 0;

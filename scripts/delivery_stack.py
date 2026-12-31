@@ -18,10 +18,11 @@ from zipfile import ZipFile
 import httpx
 
 from live_compose import MAX_CALLS, ROOT, export_entries
-from live_delivery import RAIL, TICKET, check_single_delivery
+from live_delivery import DISPATCH, TICKET, check_single_delivery
 
 HEALTH = {"inventory": "/api/items", "booking": "/api/sessions",
-          "transfer": "/api/stock", "fulfillment": "/api/stock", "rental": "/api/desk", "ticket": "/api/desk", "rail": "/api/desk"}
+          "transfer": "/api/stock", "fulfillment": "/api/stock", "rental": "/api/desk", "ticket": "/api/desk",
+          "rail": "/api/desk", "dispatch": "/api/desk"}
 
 
 def together(count, request):
@@ -46,7 +47,7 @@ def check_browser_origin(evidence, scenario):
             or evidence.get("workbench_verified") is not True):
         raise SystemExit("Expected one Chromium launch from an empty Compose workspace")
     # Earlier scenarios predate checksum-verified, byte-identical downloads.
-    if (scenario in (TICKET, RAIL) or "repeat_download_verified" in evidence) and evidence.get("repeat_download_verified") is not True:
+    if (scenario is TICKET or scenario.split_tests or "repeat_download_verified" in evidence) and evidence.get("repeat_download_verified") is not True:
         raise SystemExit("Missing repeat download verification")
     used, estimated, reported = (evidence.get(name) for name in ("budget_used", "estimated", "reported_tokens"))
     if (not all(type(n) is int and n >= 0 for n in (used, estimated, reported))
@@ -76,7 +77,10 @@ def check_browser_origin(evidence, scenario):
             raise SystemExit("Missing or changed template requirement")
         if delivery["tests"].get("sandbox") != "local":
             raise SystemExit("Expected the complete test suite inside the Compose backend")
-    if scenario is RAIL and (evidence.get("backend_stages") != ["implementation", "tests"]
+    limit = evidence.get("project_token_budget")
+    if scenario is DISPATCH and (type(limit) is not int or limit != scenario.token_budget):
+        raise SystemExit("Missing or inconsistent dispatch budget")
+    if scenario.split_tests and (evidence.get("backend_stages") != ["implementation", "tests"]
                              or sum(200 <= code < 300 for code in calls) < len(roles) + 1):
         raise SystemExit("Missing two-stage backend generation evidence")
 

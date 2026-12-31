@@ -11,7 +11,7 @@ from zipfile import ZipFile
 import pytest
 
 
-@pytest.fixture(params=["fulfillment", "rental", "ticket", "rail"])
+@pytest.fixture(params=["fulfillment", "rental", "ticket", "rail", "dispatch"])
 def example(tmp_path, monkeypatch, request):
     root = Path(__file__).resolve().parents[2]
     monkeypatch.syspath_prepend(str(root / "scripts"))

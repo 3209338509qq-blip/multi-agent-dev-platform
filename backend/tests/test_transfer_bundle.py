@@ -38,6 +38,7 @@ def delivery(files):
     ("rental", 18087, "/api/desk"),
     ("ticket", 18089, "/api/desk"),
     ("rail", 18091, "/api/desk"),
+    ("dispatch", 18093, "/api/desk"),
 ])
 def test_bundle_is_reproducible_and_has_no_host_bind_mounts(tmp_path, shared, scenario, port, health, monkeypatch):
     data = delivery(shared.SOURCES)
@@ -81,6 +82,11 @@ def test_bundle_is_reproducible_and_has_no_host_bind_mounts(tmp_path, shared, sc
                 "退 600", "补 600", "退 1500", "版本 5", "累计收款 3700", "累计退款 2100", "净收 1600",
                 "车次、联程订单和办理流水",
             ))
+        if scenario == "dispatch":
+            assert all(label in manual for label in (
+                "潮汐 · 冷链联运", "A,1,2;B,2,4;A,4,5", "收款 3360", "退 840", "补 280",
+                "退 900", "退 280", "版本 9", "收款 3640", "退款 2020", "净收 1620",
+            ))
         assert package.read(root + "nginx.conf") == (shared.ROOT / "docker/delivery.nginx.conf").read_bytes()
         spec = yaml.safe_load(package.read(root + "compose.yaml"))
         assert spec["name"] == f"madp-{scenario}-{sha256(data).hexdigest()[:12]}"
@@ -121,7 +127,9 @@ def test_each_scenario_has_its_own_package_and_volume_namespace(tmp_path, shared
     rental = shared.write_bundle(tmp_path, data, "rental", example=True)
     ticket = shared.write_bundle(tmp_path, data, "ticket")
     rail = shared.write_bundle(tmp_path, data, "rail")
-    digests = {"transfer": legacy, "fulfillment": order, "rental": rental, "ticket": ticket, "rail": rail}
+    dispatch = shared.write_bundle(tmp_path, data, "dispatch")
+    digests = {"transfer": legacy, "fulfillment": order, "rental": rental, "ticket": ticket,
+               "rail": rail, "dispatch": dispatch}
     assert len(set(digests.values())) == len(digests)
     namespaces = set()
     for scenario, digest in digests.items():
@@ -137,7 +145,7 @@ def test_each_scenario_has_its_own_package_and_volume_namespace(tmp_path, shared
     assert len(namespaces) == len(digests)
     # A packaged demo is not a source delivery, even if it contains the four
     # expected filenames inside its own directory.
-    for source, target in (("fulfillment", "rental"), ("ticket", "rail"), ("rail", "rail")):
+    for source, target in (("fulfillment", "rental"), ("ticket", "rail"), ("rail", "rail"), ("rail", "dispatch")):
         wrong = (tmp_path / f"{source}-compose.zip").read_bytes()
         with pytest.raises(ValueError, match=f"four {target} source"):
             shared.write_bundle(tmp_path, wrong, target)
@@ -152,7 +160,7 @@ def test_bundle_uses_only_known_demo_names(tmp_path, shared, scenario):
 
 
 @pytest.mark.parametrize("problem", ["empty", "link", "duplicate", "extra", "truncated", "oversize", "count", "total"])
-@pytest.mark.parametrize("scenario", ["fulfillment", "rail"])
+@pytest.mark.parametrize("scenario", ["fulfillment", "rail", "dispatch"])
 def test_invalid_delivery_does_not_replace_valid_package(tmp_path, shared, monkeypatch, problem, scenario):
     from app.services import artifacts
 

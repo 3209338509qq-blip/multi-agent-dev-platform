@@ -145,6 +145,15 @@ async def test_real_docker_pytest(ctx, monkeypatch):
     assert failure.status == TaskStatus.FAILED and failure.retryable, failure
     assert failure.output_data["failed"] == 1 and failure.output_data["report_valid"]
 
+    test.write_text("import pytest\n@pytest.mark.parametrize('case', range(90))\n"
+                    "def test_client_binding(unknown_client, case):\n    assert unknown_client\n")
+    missing = await agent.run(ctx)
+    assert missing.status == TaskStatus.FAILED and missing.output_data["failed"] == 90
+    diagnostic = missing.output_data["output"]
+    assert "fixture 'unknown_client' not found" in diagnostic
+    assert "tests/test_example.py, line " in diagnostic and "/tmp/project/" not in diagnostic
+    assert "90 errors" in diagnostic and len(diagnostic) <= 4000
+
     # A syntactically valid project without business tests must not be delivered.
     test.unlink()
     (source / "requirements.txt").touch()

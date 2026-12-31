@@ -108,9 +108,41 @@ test("project navigation, diagnostics and draft protection", { timeout: 45000 },
   });
 
   const task = { id: "t1", agent_role: "test", title: "业务测试", dependency_ids: [] };
+  await t.test("a blocked repair shows the brief and failed cases without trusting error strings", async s => {
+    const output = [
+      "app.py:2: in test_second_leg", "E   assert 409 == 201",
+      "FAILED tests/test_app.py::test_second_leg - AssertionError",
+      "FAILED tests/test_app.py::test_arrival[lost]", "FAILED tests/test_app.py::test_arrival[paid]",
+      "FAILED tests/test_app.py::test_arrival[paid]", "FAILED ../private.py::test_bad",
+      "FAILED /tmp/app.py::test_bad", "FAILED https://example.invalid/app.py::test_bad",
+    ].join("\n");
+    const failure = { ...task, status: "failed", error: "测试可能发生冲突", output_data: {
+      report_valid: true, passed: 87, failed: 4, total: 91, skipped: 0, output, repair_blocked: "test_conflict",
+    } };
+    const { page, tab } = await open(s, { status: "failed", requirement: "第 2 段发车 <b>按当前版本</b>",
+      tasks: [failure, { ...failure, id: "other", output_data: { ...failure.output_data, repair_blocked: true } }],
+    }, "", "首行\n校验步骤\n结尾");
+    const blocked = page.getByRole("region", { name: "失败诊断" });
+    await blocked.getByRole("button", { name: "查看质量报告" }).click();
+    const comparison = page.getByRole("region", { name: "测试与需求核对" });
+    await comparison.getByText("自动修复已停止").waitFor();
+    assert.deepEqual(await comparison.getByRole("listitem").allTextContents(),
+      ["test_second_leg", "test_arrival[lost]", "test_arrival[paid]"]);
+    await comparison.getByText("对照原始需求").press("Enter");
+    await comparison.getByText("第 2 段发车 <b>按当前版本</b>", { exact: true }).waitFor();
+    assert.equal(await comparison.locator("a, b").count(), 0);
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.getByRole("button", { name: "定位报错 · app.py:2" }).first().click();
+    await page.getByLabel("文件源码").locator("mark", { hasText: "校验步骤" }).waitFor();
+    await tab("测试与审查").click();
+    assert(await comparison.locator("details").evaluate(el => el.open));
+  });
+
   await t.test("pytest locations are bounded, deduplicated and opened only through the file inventory", async s => {
     const output = [
       "tests/test_app.py:194: in test_board", "E   KeyError: 5", "src/backend/tests/test_app.py:194: KeyError",
+      "file src/backend/tests/test_app.py, line 55", "E       fixture 'client' not found",
+      "file ../private.py, line 22", "file /tmp/private.py, line 22", "file src/frontend/app.py, line 2",
       "  ./app.py:2: in read_state", "/tmp/private.py:3: in test", "C:\\user\\a.py:4: in main",
       "../escape.py:5: in main", "tests/%2e%2e/private.py:6: in main", "src/frontend/app.py:7: in main",
       "tests/index.py:0: in test", "https://example.invalid/test.py:9: in forge", "tests/file.py:12345678: too big",
@@ -124,7 +156,9 @@ test("project navigation, diagnostics and draft protection", { timeout: 45000 },
     });
     const group = page.getByRole("group", { name: "测试报错位置" });
     await group.getByText(/核对对象的字段名和数组下标/).waitFor();
-    assert.equal(await group.getByRole("button").count(), 2);
+    await page.getByText("找不到测试夹具 client。请核对测试函数的参数名与 pytest 夹具的注册名。").waitFor();
+    await group.getByRole("button", { name: "定位报错 · tests/test_app.py:55" }).waitFor();
+    assert.equal(await group.getByRole("button").count(), 3);
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await group.getByRole("button", { name: /test_app.py:194/ }).click();
     await page.getByText(/找不到测试报错指向的文件/).waitFor();

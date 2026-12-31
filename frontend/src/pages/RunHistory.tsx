@@ -1,8 +1,9 @@
 import { type Ref, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { listRuns, type AgentRun, type Event, type Task } from "../api";
+import { ApiError, errorMessage, listRuns, type AgentRun, type Event, type Task } from "../api";
 import { projectStatus } from "../status";
 import { runTimeline } from "./runTimeline";
 import { literalOffsets } from "./textSearch";
+import { RETRY_DELAYS, watchProjectResume } from "./useProjectSync";
 import "./RunHistory.css";
 
 const PAGE_SIZE = 10;
@@ -41,13 +42,16 @@ function useRuns(projectId: string, initialTask: string, revision: number, start
     const { signal } = controller;
     const { offset } = query;
     let timer: number | undefined;
+    let retries = 0;
     let busy = false;
     let queued = false;
 
     function schedule(immediate = false) {
       if (busy) {
         queued = true;
-      } else if (immediate || timer === undefined) {
+      } else if (immediate || timer === undefined || retries > 0) {
+        // Fresh events supersede the backoff, never add a second timer.
+        retries = 0;
         window.clearTimeout(timer);
         timer = window.setTimeout(load, immediate ? 0 : 200);
       }
@@ -67,11 +71,15 @@ function useRuns(projectId: string, initialTask: string, revision: number, start
           setQuery(current => current === query ? { ...query, offset: last } : current);
           return;
         }
+        retries = 0;
         setResult({ query, page });
       } catch (err) {
         if (signal.aborted) return;
-        const error = err instanceof Error && err.message ? err.message : String(err);
+        const transient = !(err instanceof ApiError) || err.status >= 500 || err.status === 408 || err.status === 429;
+        const retry = !queued && transient && retries < RETRY_DELAYS.length;
+        const error = (retry ? "将自动重试。" : "") + errorMessage(err);
         setResult(previous => ({ query, error, page: previous?.query === query ? previous.page : undefined }));
+        if (retry) timer = window.setTimeout(load, RETRY_DELAYS[retries++]);
       } finally {
         busy = false;
         if (!signal.aborted) {
@@ -82,6 +90,7 @@ function useRuns(projectId: string, initialTask: string, revision: number, start
     }
 
     refresh.current = schedule;
+    watchProjectResume(projectId, () => schedule(), signal);
     schedule(true);
     return () => {
       refresh.current = null;

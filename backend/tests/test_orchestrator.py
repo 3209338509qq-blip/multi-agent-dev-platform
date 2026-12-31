@@ -432,6 +432,11 @@ async def _repair_fixture(ctx, debugger, *, budget=80, rounds=3):
         {"id": "qa", "role": "test", "title": "测试"},
         {"id": "cr", "role": "review", "title": "审查", "deps": ["qa"]},
     ], ctx["ws_root"])
+    # The API has claimed the project before handing it to the orchestrator.
+    # Leaving it in planning made the fake tester crash before returning its evidence.
+    async with db_mod.async_session_factory() as db:
+        (await db.get(Project, pid)).status = ProjectStatus.CODING
+        await db.commit()
     settings = ctx["settings"]
     settings.project_token_budget = budget
     settings.debug_max_rounds = rounds
@@ -448,6 +453,22 @@ async def _repair_fixture(ctx, debugger, *, budget=80, rounds=3):
     registry.register(FailingTests())
     registry.register(debugger)
     return Orchestrator(pid, registry, ctx["event_bus"], ctx["memory"], settings)
+
+
+async def test_test_conflict_keeps_the_original_diagnostics_without_publishing_model_text(setup_db):
+    from app.agents.debug import DebugAgent
+    from app.llm.fake import FakeProvider
+
+    fake = FakeProvider({"text": '{"test_conflict":true,"root_cause":"untrusted","fixes":[]}'})
+    orch = await _repair_fixture(setup_db, DebugAgent(fake))
+    assert await orch.run() == ProjectStatus.FAILED
+    assert fake.call_count == 1
+    async with db_mod.async_session_factory() as db:
+        task = await db.get(Task, "qa")
+        assert task.status == TaskStatus.FAILED
+        assert task.output_data == {"output": "failed", "repair_blocked": "test_conflict"}
+        assert "未修改源码" in task.error and "untrusted" not in task.error
+        assert (await db.get(Task, "cr")).status == TaskStatus.BLOCKED
 
 
 async def test_repair_budget_stops_next_request_and_exposes_reason(setup_db):

@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import {
   listArtifacts, previewArtifact, downloadArtifacts, saveArtifactFile,
   getPreviewStatus, startPreview, stopPreview,
@@ -520,14 +520,18 @@ function FilePreview({
   );
 }
 
-export default function ProjectArtifacts({ projectId, projectStatus, version, restored, onSave, onDirtyChange, location, focusLocation }: Props & {
-  restored?: number; onSave?: () => void; onDirtyChange?: (dirty: boolean) => void;
+export default function ProjectArtifacts({ projectId, projectStatus, projectRevision, version, restored, restoring,
+  onSave, onDirtyChange, location, focusLocation }: Props & {
+  projectRevision?: string; restored?: number; restoring?: boolean;
+  onSave?: () => void; onDirtyChange?: (dirty: boolean) => void;
   location?: SourceLocation;
   focusLocation?: boolean;
 }) {
   // Keep source code in this project's component only, never in browser storage.
   const [drafts, setDrafts] = useState(() => new Map<string, Draft>());
-  const dirty = Array.from(drafts.values()).some(d => d.text !== d.base.content || d.saving);
+  const edits = Array.from(drafts.values());
+  const saving = edits.some(d => d.saving);
+  const dirty = saving || edits.some(d => d.text !== d.base.content);
   useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
 
   const [files, setFiles] = useState<Artifact[]>([]);
@@ -567,7 +571,15 @@ export default function ProjectArtifacts({ projectId, projectStatus, version, re
   const [revision, setRevision] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const zip = useZipDownload(projectId);
+  const { invalidate, ...zip } = useZipDownload(projectId);
+  const zipNoteId = useId();
+  const zipNote = restoring ? "正在恢复工作区文件，完成后可下载 ZIP。"
+    : saving ? "正在保存工作区文件，完成后可下载 ZIP。"
+    : dirty ? "ZIP 仅包含已保存的工作区文件，不含未保存的草稿。" : "";
+  // A confirmed write replaces files even when the new bytes have the same length.
+  // A save in another window also advances projectRevision. Expire the
+  // workspace digest without unmounting an editor that may have local changes.
+  useLayoutEffect(invalidate, [invalidate, projectId, projectStatus, projectRevision, revision, restored, restoring, saving, files]);
 
   useEffect(() => {
     let active = true;
@@ -601,11 +613,13 @@ export default function ProjectArtifacts({ projectId, projectStatus, version, re
           {(!version || error) && <button type="button" onClick={() => setRevision(n => n + 1)} disabled={loading} className="button compact">
             {loading ? "加载中…" : "刷新文件"}
           </button>}
-          {!version && <button type="button" onClick={zip.download} disabled={loading || zip.busy || !files.length} className="button primary compact">
+          {!version && <button type="button" onClick={zip.download} aria-describedby={zipNote ? zipNoteId : undefined}
+            disabled={loading || saving || restoring || zip.busy || !files.length} className="button primary compact">
             {zip.busy ? "打包中…" : "下载 ZIP"}
           </button>}
         </div>
       </div>
+      {!version && zipNote && <p className="artifact-note" role="status" id={zipNoteId}>{zipNote}</p>}
       {!version && <LocalPreview projectId={projectId} projectStatus={projectStatus} revision={revision} />}
       {!version && zip.result}
       {error && <p role="alert" className="error-note artifact-note">文件列表加载失败，请刷新文件。{error}</p>}

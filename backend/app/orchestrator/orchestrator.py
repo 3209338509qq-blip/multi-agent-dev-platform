@@ -469,6 +469,8 @@ class Orchestrator:
         TaskStateMachine.transition(TaskStatus.RETRYING, TaskStatus.FAILED, task_id)
         async with self._event_bus.transaction() as (db, events):
             task = await db.get(Task, task_id)
+            if (outcome.output_data or {}).get("repair_blocked") == "test_conflict":
+                task.output_data = {**(task.output_data or {}), "repair_blocked": "test_conflict"}
             task.error = f"{result.error or '测试未通过'}。自动修复失败：{outcome.error or '未生成可用补丁'}"
             await self._fail_and_block(db, events, task, debug_round=round_no)
 

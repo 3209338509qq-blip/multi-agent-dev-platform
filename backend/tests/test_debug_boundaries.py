@@ -49,6 +49,9 @@ async def test_debug_rejects_conflicting_or_ambiguous_repairs_before_writing(tmp
     assert result.error and "untrusted-diagnosis" not in result.error
     if conflict is True:
         assert "冲突" in result.error
+        assert result.output_data == {"repair_blocked": "test_conflict"}
+    else:
+        assert not result.output_data
     assert "test_conflict" in llm.last_messages[0].content
     assert "保留全部流水" in llm.last_messages[-1].content
 

@@ -36,6 +36,7 @@ examples/fulfillment/**/*.db*
 examples/rental/**/*.db*
 examples/ticket/**/*.db*
 examples/rail/**/*.db*
+examples/dispatch/**/*.db*
 
 # Local skill definitions can contain private project instructions.
 workspace/.skills/

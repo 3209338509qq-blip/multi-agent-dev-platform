@@ -1,5 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
-import { downloadProjectReport, fetchProjectReport, type Task } from "../api";
+import { downloadProjectReport, errorMessage, fetchProjectReport, type Task } from "../api";
 import Icon from "../components/Icon";
 import { escapeSearch } from "./textSearch";
 import "./QualityPanel.css";
@@ -11,6 +11,31 @@ const states: Record<string, string> = {
 
 const asText = (value: unknown) => typeof value === "string" ? value.trim() : "";
 
+function TestConflict({ output, requirement }: { output: string; requirement?: string }) {
+  // The pytest log is truncated. Its summary is a set of hints, never the test count.
+  // Keep parameter suffixes and render only text, without turning it into arbitrary links.
+  const cases = new Map<string, string>();
+  for (const raw of output.slice(-8192).split(/\r?\n/)) {
+    const match = /^(?:FAILED|ERROR) ([\p{L}\p{M}\p{N}._/-]+\.py)::(.+)$/u.exec(raw);
+    if (!match || !sourcePath(match[1])) continue;
+    const name = match[2].split(" - ", 1)[0].trim();
+    if (name) cases.set(match[1] + "::" + name, name);
+    if (cases.size === 8) break;
+  }
+  return <section className="test-conflict" aria-label="测试与需求核对">
+    <strong>自动修复已停止</strong>
+    <p>测试预期可能与需求冲突。本轮调试没有修改文件。请先核对请求参数、操作顺序和预期结果，再检查对应代码。</p>
+    {!!cases.size && <>
+      <small>日志中的失败用例节选</small>
+      <ul>{[...cases].map(([id, name]) => <li key={id}><code>{name}</code></li>)}</ul>
+    </>}
+    {requirement?.trim() && <details>
+      <summary>对照原始需求</summary>
+      <p tabIndex={0} role="region" aria-label="原始需求内容">{requirement}</p>
+    </details>}
+  </section>;
+}
+
 function TestResult({ data, onLocate }: { data: Record<string, unknown>; onLocate?: Locate }) {
   const { passed, failed, skipped, total, exit_code, phase, smoke_only, report_valid } = data;
   const counts = [passed, failed, skipped, total];
@@ -18,6 +43,7 @@ function TestResult({ data, onLocate }: { data: Record<string, unknown>; onLocat
     && Number(passed) + Number(failed) + Number(skipped) === total;
   const output = asText(data.output);
   const targets = onLocate && valid && Number(failed) > 0 ? pytestLocations(output) : [];
+  const fixture = valid && Number(failed) > 0 && /^E\s+fixture '([a-zA-Z_]\w{0,63})' not found\s*$/m.exec(output);
   return <>
     {(data.sandbox === "docker" || data.sandbox === "local") &&
       <small>执行环境 · {data.sandbox === "docker" ? "Docker 容器" : "本地 Python 虚拟环境"}</small>}
@@ -30,6 +56,9 @@ function TestResult({ data, onLocate }: { data: Record<string, unknown>; onLocat
       </div> : report_valid === undefined && counts.every(n => n === undefined)
         ? <p>暂无测试统计</p> : <p className="quality-warning">测试报告缺失或无效。</p>}
     {typeof exit_code === "number" && <small>退出码 {exit_code}</small>}
+    {fixture && <p className="quality-warning">
+      找不到测试夹具 <code>{fixture[1]}</code>。请核对测试函数的参数名与 pytest 夹具的注册名。
+    </p>}
     {targets.length > 0 && <div className="pytest-locations" role="group" aria-label="测试报错位置">
       {/\bKeyError:\s*\d+\s*$/m.test(output) && <p className="quality-warning">
         检测到数字键 KeyError。若此处读取 JSON，请核对对象的字段名和数组下标。
@@ -62,7 +91,9 @@ function sourcePath(file: string) {
 function pytestLocations(output: string) {
   const rows = new Map<string, { path: string; line: number; label: string }>();
   for (const raw of output.split(/\r?\n/)) {
-    const match = /^([\p{L}\p{M}\p{N}._/-]+\.py):([1-9]\d{0,6}):(?:\s|$)/u.exec(raw.trimStart());
+    const line = raw.trimStart();
+    const match = /^([\p{L}\p{M}\p{N}._/-]+\.py):([1-9]\d{0,6}):(?:\s|$)/u.exec(line) ??
+      /^file ([\p{L}\p{M}\p{N}._/-]+\.py), line ([1-9]\d{0,6})\s*$/u.exec(line);
     if (!match) continue;
     const file = sourcePath(match[1]);
     if (!file || (file.startsWith("src/") && !file.startsWith("src/backend/"))) continue;
@@ -205,59 +236,107 @@ function ReviewResult({ data, onLocate }: { data: Record<string, unknown>; onLoc
   </>;
 }
 
-export default function QualityPanel({ tasks, projectId, onLocate }: {
-  tasks: Task[]; projectId?: string; onLocate?: Locate;
-}) {
-  const [busy, setBusy] = useState(false);
-  const [copied, setCopied] = useState(false);
-  const [error, setError] = useState("");
-  const copyTimer = useRef<number | undefined>(undefined);
+type ReportState =
+  | { phase: "idle" | "copy" | "export" | "copied" }
+  | { phase: "error"; message: string }
+  | { phase: "manual"; markdown: string };
 
-  async function handleExport() {
+function ReportHeader({ projectId }: { projectId?: string }) {
+  const [state, setState] = useState<ReportState>({ phase: "idle" });
+  const request = useRef(0);
+  const manual = useRef<HTMLTextAreaElement>(null);
+  const copyButton = useRef<HTMLButtonElement>(null);
+  const busy = state.phase === "copy" || state.phase === "export";
+
+  useLayoutEffect(() => () => { request.current++; }, []);
+
+  useLayoutEffect(() => {
+    if (state.phase !== "copy" && state.phase !== "copied") return;
+    function onVisibilityChange() {
+      if (!document.hidden) return;
+      request.current++;
+      setState({ phase: "idle" });
+    }
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    const timer = state.phase === "copied" ? window.setTimeout(() => setState({ phase: "idle" }), 2000) : undefined;
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [state.phase]);
+
+  async function handleReport(action: "copy" | "export") {
     if (!projectId) return;
-    setBusy(true);
-    setError("");
+    const id = ++request.current;
+    setState({ phase: action });
+    let markdown: string;
     try {
-      await downloadProjectReport(projectId);
+      markdown = await fetchProjectReport(projectId);
+      if (id !== request.current) return;
+      if (action === "export") {
+        downloadProjectReport(projectId, markdown);
+        setState({ phase: "idle" });
+        return;
+      }
     } catch (err) {
-      setError(String(err));
-    } finally {
-      setBusy(false);
+      if (id === request.current) {
+        const reason = action === "copy" ? "读取报告失败" : "导出报告失败";
+        setState({ phase: "error", message: reason + "，" + errorMessage(err) });
+      }
+      return;
     }
-  }
-
-  async function handleCopy() {
-    if (!projectId) return;
-    setBusy(true);
-    setError("");
+    // Check before the write itself. Ignoring a late result cannot restore the clipboard.
+    if (document.hidden) {
+      setState({ phase: "idle" });
+      return;
+    }
     try {
-      const md = await fetchProjectReport(projectId);
-      await navigator.clipboard.writeText(md);
-      setCopied(true);
-      window.clearTimeout(copyTimer.current);
-      copyTimer.current = window.setTimeout(() => setCopied(false), 2000);
+      await navigator.clipboard.writeText(markdown);
+      if (id === request.current) setState({ phase: "copied" });
     } catch {
-      setError("无法自动写入剪贴板，请直接点击导出交付报告");
-    } finally {
-      setBusy(false);
+      if (id === request.current) setState({ phase: "manual", markdown });
     }
   }
 
-  return <section className="panel quality-panel" aria-label="质量报告">
+  return <>
     <div className="section-head">
       <h2>质量报告</h2>
       {projectId && (
         <div className="actions">
-          <button type="button" onClick={handleCopy} disabled={busy} className="button compact ghost">
-            {copied ? "已复制" : "复制报告"}
+          <button type="button" ref={copyButton} onClick={() => handleReport("copy")} disabled={busy}
+            aria-live="polite" className="button compact ghost">
+            {state.phase === "copied" ? "已复制" : state.phase === "copy" ? "读取中…" : "复制报告"}
           </button>
-          <button type="button" onClick={handleExport} disabled={busy} className="button compact">
-            {busy ? "生成中…" : "导出报告 (.md)"}
+          <button type="button" onClick={() => handleReport("export")} disabled={busy} className="button compact">
+            {state.phase === "export" ? "生成中…" : "导出报告 (.md)"}
           </button>
         </div>
       )}
     </div>
-    {error && <p role="alert" className="error-note artifact-note">{error}</p>}
+    {state.phase === "error" && <p role="alert" className="error-note artifact-note">{state.message}</p>}
+    {state.phase === "manual" && <div className="report-manual">
+      <p role="alert">无法自动写入剪贴板。请选中下方报告手动复制，或导出 Markdown 文件。</p>
+      <div className="actions">
+        <button type="button" className="button compact" onClick={() => {
+          manual.current?.focus();
+          manual.current?.select();
+        }}>全选报告</button>
+        <button type="button" className="button compact ghost" onClick={() => {
+          setState({ phase: "idle" });
+          copyButton.current?.focus();
+        }}>收起原文</button>
+      </div>
+      <textarea ref={manual} aria-label="报告原文" readOnly rows={6} value={state.markdown} />
+    </div>}
+  </>;
+}
+
+export default function QualityPanel({ tasks, projectId, revision, onLocate, requirement }: {
+  tasks: Task[]; projectId?: string; revision: string; onLocate?: Locate; requirement?: string;
+}) {
+  return <section className="panel quality-panel" aria-label="质量报告">
+    {/* The review filters stay mounted on file navigation. Report actions belong to one visible revision. */}
+    <ReportHeader key={JSON.stringify([projectId, revision])} projectId={projectId} />
     {tasks.some(task => task.agent_role === "frontend") && <p className="subtle">
       自动测试统计后端用例。网页交互需另行验证，请用交付版本检查连续操作、错误恢复和刷新后的结果。
     </p>}
@@ -271,6 +350,8 @@ export default function QualityPanel({ tasks, projectId, onLocate }: {
           {matching.map(task => <div key={task.id} className="quality-result">
             {matching.length > 1 && <strong>{task.title}</strong>}
             <span className="status-pill" data-status={task.status}>{states[task.status] ?? task.status}</span>
+            {role === "test" && task.status === "failed" && task.output_data?.repair_blocked === "test_conflict" &&
+              <TestConflict output={asText(task.output_data.output)} requirement={requirement} />}
             {["success", "failed"].includes(task.status) && <Result data={task.output_data ?? {}} onLocate={onLocate} />}
             {task.error && <p className="task-error">{task.error}</p>}
           </div>)}

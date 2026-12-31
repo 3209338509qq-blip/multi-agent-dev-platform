@@ -2,8 +2,10 @@ import fulfillment from "./fulfillment.json";
 import rental from "./rental.json";
 import ticket from "./ticket.json";
 import rail from "./rail.json";
+import dispatch from "./dispatch.json";
 
 export const PRESETS = [
+  { ...dispatch, icon: "truck", flow: ["锁舱", "改派", "交接", "退费"], requirement: dispatch.requirement.join("\n") },
   { ...rail, icon: "train", flow: ["联程", "改签", "验票", "退程"], requirement: rail.requirement.join("\n") },
   { ...ticket, icon: "ticket", flow: ["锁座", "收款", "改签", "核销"], requirement: ticket.requirement.join("\n") },
   { ...rental, icon: "camera", flow: ["预订", "领用", "归还", "结清"], requirement: rental.requirement.join("\n") },

@@ -106,7 +106,11 @@ class DebugAgent(BaseAgent):
             if conflict is not False:
                 reason = ("测试预期与原始需求可能存在冲突，请核对测试诊断。"
                           if conflict is True else "模型返回的测试冲突标记无效。")
-                return AgentResult(status=TaskStatus.FAILED, error=reason + "未修改源码。", retryable=False)
+                # The UI can offer a comparison without publishing model-supplied
+                # diagnoses or treating a malformed response as a test conflict.
+                marker = {"repair_blocked": "test_conflict"} if conflict is True else None
+                return AgentResult(status=TaskStatus.FAILED, output_data=marker,
+                                   error=reason + "未修改源码。", retryable=False)
             _validate_fixes(result.get("fixes"), source_files)
             fixes_applied = write_generated_files(ctx, result.get("fixes"), subdir="backend", sources=source_files)
             for rel_path in fixes_applied:
