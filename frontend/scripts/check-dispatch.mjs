@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { browserType } from "../e2e/browser.mjs";
 import { deskBrowser } from "./desk-browser.mjs";
 import { dispatchScreen } from "./dispatch-screen.mjs";
+import { saveDispatchReplay } from "./dispatch-replay.mjs";
 
 const [directory, address, ...extra] = process.argv.slice(2);
 if (!directory || !/^http:\/\/127\.0\.0\.1:\d{1,5}\/?$/.test(address) || extra.length) {
@@ -120,6 +121,7 @@ try {
     await page.setViewportSize({ width: 320, height: 680 });
     await screen({ label: "320px", desk: current.desk });
     await writeFile(join(root, "dispatch-browser-" + engine + ".json"), JSON.stringify(log));
+    await saveDispatchReplay(browser, root, log);
     console.log(engine, log.length, "steps passed. Reload and 320px verified.");
   } catch (error) {
     console.error(engine, current?.width, current?.label, errors);
