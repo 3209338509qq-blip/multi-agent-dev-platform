@@ -26,6 +26,7 @@ TEMPLATES = [
     ("rental", "设备租赁", 14),
     ("ticket", "演出票务", 16),
     ("rail", "城际联程", 18),
+    ("dispatch", "冷链联运", 22),
 ]
 BROWSER_SCENARIOS = ["transfer", *(key for key, _, _ in TEMPLATES)]
 
@@ -287,7 +288,8 @@ def browser_evidence(passed):
 
 def scenario_evidence(scenario):
     evidence = browser_evidence(scenario.minimum_tests)
-    if scenario.template == "城际联程":
+    if scenario.split_tests:
+        evidence["project_token_budget"] = scenario.token_budget
         evidence["backend_stages"] = ["implementation", "tests"]
         evidence["model_calls"].append(200)
     if scenario.template:
@@ -295,7 +297,7 @@ def scenario_evidence(scenario):
     return evidence
 
 
-@pytest.mark.parametrize("scenario", ["rail", "ticket", "rental", "fulfillment"])
+@pytest.mark.parametrize("scenario", ["dispatch", "rail", "ticket", "rental", "fulfillment"])
 def test_portable_verification_requires_exact_rebuild_without_mutating_delivery(live, tmp_path, monkeypatch, scenario):
     import delivery_example as packages
 
@@ -493,14 +495,14 @@ def test_repeat_download_evidence_is_required_for_new_runs_but_legacy_receipts_s
             check_browser_origin(dict(evidence, repeat_download_verified=invalid), scenario)
 
     del evidence["repeat_download_verified"]
-    if scenario in (live.TICKET, live.RAIL):
+    if scenario is live.TICKET or scenario.split_tests:
         with pytest.raises(SystemExit, match="repeat download"):
             check_browser_origin(evidence, scenario)
     else:
         check_browser_origin(evidence, scenario)
 
 
-@pytest.mark.parametrize("name,other", [("ticket", "rental"), ("rail", "ticket")])
+@pytest.mark.parametrize("name,other", [("ticket", "rental"), ("rail", "ticket"), ("dispatch", "rail")])
 def test_delivery_requires_its_own_template_and_every_stage_after_internal_retry(live, tmp_path, name, other):
     from delivery_stack import check_browser_origin, read_delivery
 
@@ -525,7 +527,7 @@ def test_delivery_requires_its_own_template_and_every_stage_after_internal_retry
         check_browser_origin(evidence, live.SCENARIOS[other])
 
 
-@pytest.mark.parametrize("name", ["transfer", "rail"])
+@pytest.mark.parametrize("name", ["transfer", "rail", "dispatch"])
 @pytest.mark.parametrize("invalid", [
     {"fresh_run": {"initial_files": False, "initial_runs": 0, "starts": 1}},
     {"fresh_run": {"initial_files": 0, "initial_runs": 0, "starts": True}},
@@ -601,3 +603,22 @@ def test_complete_compose_tests_required(live, key, minimum, problem):
             check_single_delivery(evidence["delivery"], scenario)
     with pytest.raises((RuntimeError, SystemExit), match="business tests|Compose backend"):
         check_browser_origin(evidence, scenario)
+
+
+@pytest.mark.parametrize("invalid", [None, 100000, True, "160000", 160000.0])
+def test_dispatch_limits_must_match_observed_events_and_receipt(live, invalid):
+    from delivery_stack import check_browser_origin
+    from live_delivery import observed_budget
+
+    scenario = live.DISPATCH
+    payload = dict(token_budget=scenario.token_budget)
+    events = [dict(type=kind, payload=payload) for kind in ("project_started", "project_completed")]
+    assert observed_budget(events, payload, scenario) == 160000
+    assert "PROJECT_TOKEN_BUDGET=160000\n" in live.live_settings(120, split_tests=True, token_budget=scenario.token_budget)
+    with pytest.raises(RuntimeError, match="budget"):
+        observed_budget([dict(events[0], payload=dict(token_budget=invalid)), events[1]], payload, scenario)
+    with pytest.raises(RuntimeError, match="budget"):
+        observed_budget(events, dict(token_budget=invalid), scenario)
+    evidence = scenario_evidence(scenario)
+    with pytest.raises(SystemExit, match="budget"):
+        check_browser_origin(dict(evidence, project_token_budget=invalid), scenario)

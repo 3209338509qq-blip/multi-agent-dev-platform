@@ -18,10 +18,10 @@ from zipfile import ZipFile
 import httpx
 
 from check_compose import ROOT, UP, isolated_stack, wait_ready
-from live_delivery import BOOKING, DISCOUNT, FULFILLMENT, INVENTORY, RAIL, RENTAL, TICKET, TRANSFER, run_project, verify
+from live_delivery import BOOKING, DISCOUNT, DISPATCH, FULFILLMENT, INVENTORY, RAIL, RENTAL, TICKET, TRANSFER, run_project, verify
 
 SCENARIOS = {"discount": DISCOUNT, "inventory": INVENTORY, "booking": BOOKING, "transfer": TRANSFER,
-             "fulfillment": FULFILLMENT, "rental": RENTAL, "ticket": TICKET, "rail": RAIL}
+             "fulfillment": FULFILLMENT, "rental": RENTAL, "ticket": TICKET, "rail": RAIL, "dispatch": DISPATCH}
 
 sys.path.insert(0, str(ROOT / "backend"))
 MAX_CALLS = 12
@@ -30,7 +30,6 @@ SETTINGS = f"""LLM_MAX_RETRIES={MODEL_RETRIES}
 MAX_PARALLEL_TASKS=1
 TASK_MAX_RETRIES=1
 DEBUG_MAX_ROUNDS=2
-PROJECT_TOKEN_BUDGET=100000
 """
 
 
@@ -50,7 +49,7 @@ def development_timeout(seconds, single_run):
     return min(7200, max(1800, 6 * seconds)) if single_run else 1800
 
 
-def live_settings(seconds, *, split_tests=False):
+def live_settings(seconds, *, split_tests=False, token_budget=100000):
     # A slow provider can spend the entire read timeout before a retry starts.
     # Split generation makes two sequential requests in one agent attempt.
     # Allow each its own transport retry, within the existing project deadline.
@@ -58,7 +57,7 @@ def live_settings(seconds, *, split_tests=False):
     requests = (2 if split_tests else 1) * (1 + MODEL_RETRIES)
     agent = min(development_timeout(seconds, True), max(1800, requests * response + 30))
     return (SETTINGS + f"LLM_TIMEOUT_SECONDS={response}\nAGENT_TIMEOUT_SECONDS={agent}\n"
-            f"BACKEND_SPLIT_TESTS={int(split_tests)}\n")
+            f"BACKEND_SPLIT_TESTS={int(split_tests)}\nPROJECT_TOKEN_BUDGET={token_budget}\n")
 
 
 def credentials():
@@ -309,8 +308,11 @@ async def develop(root, stack, upstream, scenario, repair_seconds=0, starting_sh
                         or any(not settings.get(key) or applied.get(key) != settings[key]
                                for key in ("llm_model", "llm_base_url"))):
                     raise RuntimeError("Expected the selected authenticated model inside Compose")
-                if scenario is RAIL and applied.get("backend_split_tests") is not True:
+                if scenario.split_tests and applied.get("backend_split_tests") is not True:
                     raise RuntimeError("Expected two-stage backend generation inside Compose")
+                limit = applied.get("project_token_budget")
+                if scenario is DISPATCH and (type(limit) is not int or limit != scenario.token_budget):
+                    raise RuntimeError("Unexpected dispatch project budget inside Compose")
                 prepare = (lambda project: copy_backend(compose, root, project)) if starting_sha else None
                 project, path, seq, payload = await run_project(
                     client, scenario, repair_seconds=repair_seconds, prepare_workspace=prepare,
@@ -319,7 +321,7 @@ async def develop(root, stack, upstream, scenario, repair_seconds=0, starting_sh
                            "rev-parse", "HEAD", capture=True).strip()
             evidence = await verify(client, root, path, seq, payload, head, sandbox="local", scenario=scenario)
             metrics = (await client.get(path + "/metrics")).raise_for_status().json()
-            if sum(200 <= code < 300 for code in calls) < (6 if scenario is RAIL else 5):
+            if sum(200 <= code < 300 for code in calls) < (6 if scenario.split_tests else 5):
                 raise RuntimeError("Expected successful model calls for all model-driven stages")
             if (metrics["estimated_tokens"] != evidence["estimated"]
                     or metrics["total_tokens"] + evidence["estimated"] != evidence["budget_used"]
@@ -395,7 +397,7 @@ async def main():
         parser.error(f"{args.scenario} requires a single run without manual repair")
     upstream = credentials()
     seconds = model_timeout()
-    settings = live_settings(seconds, split_tests=scenario is RAIL)
+    settings = live_settings(seconds, split_tests=scenario.split_tests, token_budget=scenario.token_budget)
     # The relay alone needs the key. Do not inherit it into Docker or Chromium CLIs.
     for name, value in list(os.environ.items()):
         if name == "MADP_SMOKE_API_KEY" or value.strip() == upstream[2]:

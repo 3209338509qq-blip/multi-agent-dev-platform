@@ -66,19 +66,32 @@ class Scenario:
     single_run: bool = False
     browser: bool = False
     template: str = ""
+    split_tests: bool = False
+    token_budget: int = 100000
 
 
-def template_scenario(name, minimum_tests):
+def template_scenario(name, minimum_tests, *, split_tests=False, token_budget=100000):
     # The production template is the only source for the acceptance contract.
     template = json.loads((ROOT / f"frontend/src/templates/{name}.json").read_text(encoding="utf-8"))
     return Scenario(template["name"], "\n".join(template["requirement"]), minimum_tests,
-                    single_run=True, browser=True, template=template["label"])
+                    single_run=True, browser=True, template=template["label"],
+                    split_tests=split_tests, token_budget=token_budget)
+
+
+def observed_budget(events, payload, scenario):
+    limits = [row["payload"].get("token_budget") for row in events
+              if row["type"] in ("project_started", "project_completed")]
+    limits.append(payload.get("token_budget"))
+    if len(limits) != 3 or any(type(value) is not int or value != scenario.token_budget for value in limits):
+        raise RuntimeError("Missing or inconsistent per-run token budget")
+    return limits[-1]
 
 
 FULFILLMENT = template_scenario("fulfillment", 12)
 RENTAL = template_scenario("rental", 14)
 TICKET = template_scenario("ticket", 16)
-RAIL = template_scenario("rail", 18)
+RAIL = template_scenario("rail", 18, split_tests=True)
+DISPATCH = template_scenario("dispatch", 22, split_tests=True, token_budget=160000)
 
 
 DISCOUNT = Scenario("折扣计算器", GOAL, 4)
@@ -344,10 +357,12 @@ async def verify(client, root, path, seq, payload, head, *, sandbox, scenario=DI
         evidence["independent_tests"] = await check_contract(root, data)
     if scenario.single_run:
         evidence["fresh_run"] = payload["fresh_run"]
-    if scenario is RAIL:
+    if scenario.split_tests:
         events = (await client.get(path + "/events")).raise_for_status().json()
         backend = successful["backend"]
         evidence["backend_stages"] = completed_backend_stages(events, backend["task_id"], backend["id"])
+        if scenario is DISPATCH:
+            evidence["project_token_budget"] = observed_budget(events, payload, scenario)
     (root / "evidence.json").write_text(json.dumps(evidence, ensure_ascii=False, indent=2))
     print("Verified:", head, tests, root / "delivery.zip", flush=True)
     return evidence

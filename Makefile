@@ -42,6 +42,21 @@ test-model: ## 用当前终端显式提供的临时配置测试真实模型
 test-live: ## 真实模型 + 本机 Docker 全流程验收（会调用模型）
 	cd backend && uv run --frozen python ../scripts/live_delivery.py
 
+.PHONY: test-dispatch-live verify-dispatch dispatch-example test-dispatch-example
+test-dispatch-live: ## 从空工作台开发冷链联运，验证货损、运力和并发调度（真实模型，单轮）
+	cd backend && COMPOSE="$(COMPOSE)" uv run --frozen python -u ../scripts/live_compose.py --scenario dispatch
+
+verify-dispatch: ## 重新部署冷链联运交付包并验收（指定 RUN_DIR，不调用模型）
+	@test -n "$$RUN_DIR" || { echo '请指定 RUN_DIR=dist/live/compose-dispatch-...'; exit 2; }
+	@case "$$RUN_DIR" in /*) ;; *) RUN_DIR="$$PWD/$$RUN_DIR" ;; esac; \
+	cd backend && COMPOSE="$(COMPOSE)" uv run --frozen python -u ../scripts/verify_dispatch.py "$$RUN_DIR"
+
+dispatch-example: ## 打包可独立运行的冷链联运示例（不调用模型）
+	cd backend && uv run --frozen python ../scripts/delivery_example.py dispatch
+
+test-dispatch-example: ## 在临时 Compose 项目中构建并验收冷链联运示例
+	cd backend && COMPOSE="$(COMPOSE)" uv run --frozen python -u ../scripts/delivery_example.py dispatch --test
+
 .PHONY: test-rail-live verify-rail compare-rail rail-example test-rail-example test-delivery-package test-rail-refresh
 test-rail-refresh: ## 模拟联程页面旧请求晚到（RAIL_PAGE 指定可信的 index.html，默认使用内置示例）
 	MADP_RAIL_PAGE="$$RAIL_PAGE" node --test frontend/e2e/rail-refresh.test.mjs

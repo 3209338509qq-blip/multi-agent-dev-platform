@@ -1,0 +1,979 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0c2d47">
+  <title>潮汐 · 冷链联运</title>
+  <style>
+    :root {
+      --ink:#122d42; --muted:#4e6777; --paper:#f2f5f6; --panel:#fff; --navy:#0c2d47;
+      --line:#d5dfe5; --wash:#edf4f8; --blue:#145784; --orange:#ffb063; --warn:#924514;
+      --good:#006455; --red:#a3372c; --radius:16px; --gap:clamp(12px,1.5vw,20px);
+      --mono:ui-monospace,"SFMono-Regular",Consolas,monospace;
+      font:15px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
+      font-variant-numeric:tabular-nums;
+      color:var(--ink); background:var(--paper); scroll-padding-top:116px
+    }
+    * { box-sizing:border-box; min-width:0 }
+    body,h1,h2,h3,p,ol,dl,dd,fieldset { margin:0 }
+    fieldset,ol { border:none; padding:0 }
+    ol { list-style:none }
+    body { overflow-wrap:anywhere }
+    a { color:inherit; text-underline-offset:4px }
+    button,select,input,textarea { font:inherit; color:inherit; border:1px solid #bccdd7; border-radius:9px; background:var(--panel) }
+    button,a,input,select { touch-action:manipulation }
+    button,select { cursor:pointer }
+    input,textarea,select { width:100%; padding:8px 10px; line-height:1.35; min-height:42px; font-size:16px }
+    select {
+      appearance:none; padding-right:30px;
+      background-image:linear-gradient(45deg,transparent 50%,currentColor 50%),linear-gradient(135deg,currentColor 50%,transparent 50%);
+      background-position:calc(100% - 15px) center,calc(100% - 10px) center;
+      background-size:5px 5px; background-repeat:no-repeat;
+    }
+    input::placeholder,textarea::placeholder { color:#71828b }
+    textarea { display:block; resize:vertical; font-family:var(--mono); line-height:1.55 }
+    input:focus,textarea:focus,select:focus { border-color:#1a688a }
+    :focus-visible { outline:3px solid #2883ab; outline-offset:3px }
+    button {
+      min-height:42px; padding:8px 13px; font-size:14px; font-weight:650;
+      color:var(--blue); transition:box-shadow .16s,background .16s
+    }
+    button:enabled:hover { box-shadow:0 0 0 2px #3980a643; border-color:var(--blue) }
+    :disabled { cursor:not-allowed }
+    button:disabled { opacity:.56 }
+    input:disabled,select:disabled,textarea:disabled { color:var(--muted); background:var(--paper) }
+    [hidden] { display:none!important }
+    .primary { color:white; background:var(--navy); border-color:var(--navy) }
+    .primary:enabled:hover { background:#194668 }
+    .orange { background:var(--orange); border-color:#e49348; color:#321f0e }
+    .orange:enabled:hover { background:#ffc17b }
+    .text { border:none; background:none; padding-inline:6px; font-size:13px }
+    .warn { color:var(--warn) }
+    .line,.between,.pair,.fields,.stack,.two,.route-grid {
+      display:grid; gap:12px
+    }
+    .line,.between { display:flex; align-items:center; flex-wrap:wrap; gap:8px }
+    .between { justify-content:space-between }
+    .pair,.two { grid-template-columns:repeat(2,minmax(0,1fr)); align-items:start }
+    .stack { align-content:start; gap:var(--gap) }
+    .full { grid-column:1/-1 }
+    .hint,small { line-height:1.5; font-size:13px; color:var(--muted); font-weight:400 }
+    .code { font:650 15px/1.5 var(--mono); letter-spacing:.02em }
+    .shell { width:min(1240px,calc(100% - 64px)); margin-inline:auto }
+    .bar { background:var(--panel); border-bottom:1px solid var(--line) }
+    .bar .shell { min-height:68px }
+    .brand { gap:11px }
+    .brand b { font-size:20px; letter-spacing:.12em }
+    .brand small { border-left:1px solid var(--line); padding-left:12px }
+    nav { display:flex; flex-wrap:wrap; align-items:center; gap:clamp(12px,2vw,34px) }
+    nav a { text-decoration:none; font-size:14px; padding-block:10px }
+    nav a:hover { color:var(--blue); text-decoration:underline }
+    #sync { font-size:13px; color:var(--good); display:inline-flex; align-items:center; gap:6px }
+    #sync::before { content:""; height:7px; width:7px; border-radius:50%; background:currentColor }
+    #sync[data-mode="busy"] { color:var(--blue) }
+    #sync[data-mode="check"] { color:var(--red) }
+    #refresh { display:inline-flex; align-items:center; gap:6px }
+    .hero {
+      isolation:isolate; position:relative; overflow:hidden; margin-top:22px; padding:26px 32px;
+      background:var(--navy); color:#f7fafb; border-radius:22px
+    }
+    .hero-art { position:absolute; height:100%; right:0; bottom:0; z-index:-1 }
+    .hero h1 { letter-spacing:.06em; font-size:clamp(24px,2.55vw,34px); line-height:1.4 }
+    .hero p { font-size:14px; color:#c1d6e5; margin-top:3px }
+    .hero dl { display:flex; max-width:545px; margin-top:22px }
+    .hero dl div { flex:1; padding-inline:clamp(12px,2vw,28px) }
+    .hero dl div+div { border-left:1px solid #ffffff33 }
+    .hero dl div:first-child { padding-left:0 }
+    .hero dl div:last-child { flex:1.6; padding-right:0 }
+    .hero dt { font-size:13px; color:#c1d6e5 }
+    .hero dd { font:600 clamp(19px,2.5vw,27px)/1.35 var(--mono); margin-top:3px }
+    .hero dl div:last-child dd { color:#ffc589 }
+    #notice { position:sticky; top:0; z-index:4; margin-block:var(--gap); border-radius:12px; background:var(--panel) }
+    #message,#error { padding:11px 15px; border:1px solid var(--line); border-radius:12px; font-size:14px }
+    #message { color:var(--blue); border-left:4px solid #4393ae }
+    #error { color:var(--red); border-color:#e6b9b1; border-left:4px solid var(--red); background:#fff2ee }
+    #notice [role]:empty { display:none }
+    #notice.recover { display:flex; align-items:center; gap:6px; border:1px solid #e6b9b1; background:#fff2ee; padding-right:8px }
+    #notice.recover #error { border:0; flex:1; padding-right:0 }
+    .card {
+      background:var(--panel); padding:clamp(15px,1.7vw,23px); border:1px solid var(--line);
+      border-radius:var(--radius); box-shadow:0 3px 12px #11364e05
+    }
+    .card h2 { font-size:18px; line-height:1.35; display:flex; align-items:center; gap:9px }
+    .num { font:600 12px/1.5 var(--mono); color:#165979; padding:4px 7px; border-radius:6px; background:#e1edf3 }
+    label { display:grid; align-content:start; gap:5px; font-size:13px; font-weight:600; color:#344f62 }
+    label :is(input,textarea,select) { font-weight:400; color:var(--ink) }
+    .fields { grid-template-columns:minmax(0,1.3fr) repeat(3,minmax(0,1fr)) auto; align-items:end }
+    #trucks { display:flex; flex-wrap:wrap; gap:8px }
+    #trucks button { display:flex; align-items:center; flex-wrap:wrap; column-gap:10px; color:var(--ink); background:#f9fbfc; text-align:left }
+    #trucks .code { color:var(--blue) }
+    #trucks button[aria-pressed=true] { background:var(--wash); border-color:#23648e }
+    .two { gap:var(--gap); grid-template-columns:minmax(0,1.15fr) minmax(0,1fr) }
+    #load > .card { align-self:stretch }
+    .lookup { grid-template-columns:minmax(0,1.4fr) repeat(2,minmax(0,.8fr)) auto }
+    .route-pane {
+      border:1px solid #cbdde7; background:linear-gradient(130deg,#f3f8fa,#e7f1f7);
+      border-radius:12px; padding:17px 18px; display:grid; gap:16px
+    }
+    .route-grid { display:flex; gap:0; margin:0 4px; align-items:center }
+    .station {
+      display:grid; place-items:center; background:#fff; border:2px solid #afc4d2; color:#486678;
+      width:28px; height:28px; border-radius:50%; font:600 14px/1 var(--mono)
+    }
+    .station.chosen { border-color:#175174; background:#175174; color:#fff }
+    .hop { flex:1; height:4px; background:#b5cad6; position:relative }
+    .hop.chosen { background:#dc7929 }
+    .hop.chosen::after { content:""; position:absolute; right:0; top:50%; transform:translateY(-50%); border-left:5px solid #dc7929; border-block:5px solid transparent }
+    .metric { font-size:13px; color:#365468 }
+    .metric strong { display:inline-block; font:600 24px/1.3 var(--mono); color:var(--navy); margin-right:5px }
+    .metric .track { height:6px; border-radius:9px; background:#cbdde7; margin-top:6px; overflow:hidden }
+    .track i { display:block; width:0; height:100%; background:#176c90 }
+    #cold-bar { background:#10826f }
+    .accent { background:#fff5e9; color:#7c4118; padding:9px 12px; font-size:14px; border-radius:9px }
+    .accent:empty { display:none }
+    #manifest { grid-template-columns:minmax(0,1.4fr) repeat(2,minmax(0,.8fr)) }
+    .leg-draft { display:grid; gap:6px; margin-bottom:6px }
+    .leg-draft button { display:flex; justify-content:space-between; flex-wrap:wrap; gap:3px 10px; text-align:left; background:#f5f9fb; border-color:#e1eaef; font-size:13px; font-weight:500 }
+    .leg-draft small { font:500 13px/1.5 var(--mono) }
+    #quote { font-size:16px; font-weight:700; color:#164868 }
+    .order-tools input { max-width:200px; width:100%; font-size:14px }
+    #orders,#actions { display:grid; gap:12px }
+    .order { border:1px solid var(--line); border-radius:12px; padding:14px; display:grid; gap:12px }
+    .order.current { border-color:#287597; box-shadow:0 0 0 1px #287597 }
+    .status { display:inline-block; font-size:12px; font-weight:650; border-radius:22px; padding:3px 9px; color:#2c6587; background:#e5f2fa }
+    .status[data-state=held],.status[data-state=locked] { background:#fff1d9; color:#945116 }
+    .status[data-state=cancelled],.status[data-state=released] { background:#eef0f2; color:#536472 }
+    .status[data-state=delivered],.status[data-state=received],.status[data-state=paid] { color:#086453; background:#dcf3eb }
+    .status[data-state=lost] { color:var(--red); background:#ffe9e3 }
+    .status[data-state=moving] { color:#fff; background:#125980 }
+    .money { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; padding:10px 12px; border-radius:9px; background:#edf4f8 }
+    .money dt { font-size:12px; color:var(--muted) }
+    .money dd { font-size:15px; font-weight:650 }
+    .money div:last-child dd { color:var(--good) }
+    .segments { display:grid }
+    .segment { display:grid; gap:4px; padding:9px 0 9px 13px; border-left:2px solid #c9d7e0; position:relative }
+    .segment::before { position:absolute; content:""; width:8px; height:8px; border:2px solid #fff; background:#4e7b94; top:16px; left:-7px; border-radius:50% }
+    .segment[data-state=moving]::before { background:#e57221 }
+    .segment[data-state=received]::before { background:var(--good) }
+    .segment[data-state=released]::before { background:#a5b2ba }
+    .segment p { font-size:13px; color:#435e70 }
+    .empty { font-size:14px; color:var(--muted); text-align:center; padding:15px 10px; border:1px dashed #cbd7df; border-radius:9px }
+    #action-form { display:grid; gap:12px; grid-template-columns:repeat(2,minmax(0,1fr)) }
+    #action-form .line { align-self:end }
+    #journal article { border-bottom:1px solid var(--line); padding-bottom:11px }
+    #journal article:last-child { border:0; padding-bottom:0 }
+    #journal p { font-size:13px; color:var(--muted) }
+    .refund { color:var(--good) }
+    .extra { color:var(--warn) }
+    footer { font-size:13px; color:var(--muted); text-align:center; padding-block:24px }
+    @media(max-width:1130px) {
+      .shell { width:calc(100% - 40px) }
+      .hero-art { height:auto; width:50% }
+      .hero dl { width:54% }
+    }
+    @media(max-width:980px) {
+      .two { grid-template-columns:1fr }
+      .hero-art { width:45% }
+      .hero dl { width:60% }
+      .bar .shell { padding-block:10px }
+      nav { order:3; flex-basis:100%; justify-content:space-between }
+      nav a { display:grid; align-items:center; min-height:40px; padding:6px }
+      #trucks button { flex-grow:1 }
+    }
+    @media(max-width:740px) {
+      .shell { width:calc(100% - 24px) }
+      .hero { padding:18px; border-radius:15px; margin-top:12px }
+      .hero-art { align-self:center; width:39%; top:0; bottom:auto }
+      .hero dl { width:100%; margin-top:18px }
+      .hero p { width:60%; font-size:13px }
+      .hero dd { font-size:20px }
+      .fields { grid-template-columns:repeat(2,minmax(0,1fr)) }
+      #create-truck,.lookup label:first-child,#search { grid-column:1/-1 }
+      button,input,select { min-height:44px }
+      nav { gap:2px }
+      nav a { padding-inline:4px }
+      .route-pane { padding:13px }
+      #manifest { grid-template-columns:repeat(2,minmax(0,1fr)) }
+      #manifest label:first-child { grid-column:1/-1 }
+    }
+    @media(max-width:520px) {
+      .brand small,#sync { display:none }
+      .hero-art { width:49%; top:0; bottom:auto; opacity:.75; mask-image:linear-gradient(90deg,transparent 4%,black 40%) }
+      .hero h1 { font-size:21px }
+      .hero p { width:100% }
+      .hero dl div { padding-inline:8px }
+      .hero dt { font-size:12px }
+      .hero dd { font-size:17px }
+      .order-tools input { max-width:none }
+      .order { padding:10px; gap:10px }
+      .money { gap:6px; padding:9px }
+      .money dd { font-size:14px }
+      .line > button { flex-grow:1 }
+      #action-form label:has(#order),#action-form label:has(#action-ref) { grid-column:1/-1 }
+    }
+    @media(prefers-reduced-motion:reduce) { * { transition:none!important } }
+  </style>
+</head>
+<body>
+<header class="bar">
+  <div class="shell between">
+    <div class="brand line">
+      <svg viewBox="0 0 36 36" width="36" height="36" aria-hidden="true">
+        <rect width="36" height="36" rx="11" fill="#0c2d47"/>
+        <circle cx="24" cy="11" r="4.5" fill="#ffb063"/>
+        <path d="M6 18q6-7 12-2t12-1M6 25q6-7 12-2t12-1" fill="none" stroke="#c3ecfe" stroke-width="2.5" stroke-linecap="round"/>
+      </svg>
+      <b>潮汐</b><small>冷链联运</small>
+    </div>
+    <nav aria-label="调度导航">
+      <a href="#fleet">车次</a><a href="#load">配载</a><a href="#sales">运单</a><a href="#handling">交接</a><a href="#journal">流水</a>
+    </nav>
+    <div class="line">
+      <span id="sync" data-mode="busy">正在读取</span>
+      <button type="button" id="refresh">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2" aria-hidden="true">
+          <path d="M20 11a8 8 0 1 0-1 5M20 5v6h-6"/>
+        </svg>重新读取
+      </button>
+    </div>
+  </div>
+</header>
+<main class="shell">
+  <section class="hero" aria-labelledby="title">
+    <svg class="hero-art" aria-hidden="true" viewBox="0 0 532 182" fill="none">
+      <defs>
+        <linearGradient id="sky"><stop stop-color="#0c2d47"/><stop offset="1" stop-color="#204f6a"/></linearGradient>
+        <linearGradient id="sun" x2="0" y2="1"><stop stop-color="#ffd191"/><stop offset="1" stop-color="#f49047"/></linearGradient>
+        <g id="wheel"><circle r="11" fill="#09253b" stroke="#86abc0" stroke-width="2"/><circle r="4" fill="#a5ccde"/></g>
+      </defs>
+      <rect width="532" height="182" fill="url(#sky)"/>
+      <circle cx="385" cy="70" r="48" fill="url(#sun)"/>
+      <path d="M72 124 182 56l64 37 70-32 88 49 86-65 42 16v90H72Z" fill="#43728a"/>
+      <path d="M0 148 148 93l37 12 65-32 89 37 69-25 54 15 70-35v90H0Z" fill="#245673"/>
+      <path d="M119 148h413v34H0Z" fill="#143953"/>
+      <g stroke="#79a8bd" stroke-width="2" stroke-linecap="round">
+        <path d="M140 46h68m-80 6h29m100-23h50m142 5h35m-15 6h36M99 160h122m-36 9h74m98-8h48m38 7h64"/>
+        <path d="M471 92v52m-14-49 48-22m-48 22h48l-23-15m17 15v16h6V95M95 145h437M136 151h396"/>
+      </g>
+      <path d="M240 63h126v68H240z" fill="#e1eef3"/>
+      <path d="M371 82h36l23 26v24h-59Z" fill="#ffaf59"/>
+      <path d="M378 88h26l15 18h-41Z" fill="#103752"/>
+      <path d="M380 112h8m-150 21h194M236 126h130" stroke="#103752" stroke-width="4"/>
+      <path d="M242 118h124" stroke="#e88438" stroke-width="5"/>
+      <path d="M302 72v36m-15-27 30 18m0-18-30 18m10-24 5 5 5-5m-10 30 5-5 5 5m-18-30 1 8-7 2m31 20-1-8 7-2m-37 0 7 2-1 8m31-20-7-2 1-8" stroke="#22658b" stroke-width="2.4" stroke-linecap="round"/>
+      <path d="M165 96h105m-82 10h60m-117 8h67" stroke="#85b4c5" stroke-width="2.5" stroke-linecap="round"/>
+      <use href="#wheel" x="261" y="133"/><use href="#wheel" x="285" y="133"/><use href="#wheel" x="401" y="133"/>
+    </svg>
+    <h1 id="title">冷链调度台</h1>
+    <p>五站单向联运 · 普货与冷货分开计费</p>
+    <dl>
+      <div><dt>待收款</dt><dd id="held-count">—</dd></div>
+      <div><dt>运输中</dt><dd id="moving-count">—</dd></div>
+      <div><dt>累计净收 · 分</dt><dd id="total">—</dd></div>
+    </dl>
+  </section>
+  <div id="notice">
+    <div id="error" role="alert"></div>
+    <div id="message" role="status">正在读取车次与运单…</div>
+    <button id="recover" type="button" hidden>重新查账</button>
+  </div>
+  <fieldset class="stack" id="deck" disabled aria-label="冷链调度">
+    <section class="card stack" id="fleet">
+      <div class="between">
+        <h2><span class="num">01</span>登记车次</h2>
+        <p class="hint">冷货同时占用总容量和冷藏容量。</p>
+      </div>
+      <form id="register" class="fields" novalidate autocomplete="off">
+        <label>车次编号<input id="truck-code" placeholder="A" required></label>
+        <label>总容量 · 箱<input id="capacity" inputmode="numeric" placeholder="10" required></label>
+        <label>冷藏容量 · 箱<input id="cold-limit" inputmode="numeric" placeholder="4" required></label>
+        <label>每站基价 · 分<input id="rate" inputmode="numeric" placeholder="100" required></label>
+        <button id="create-truck" class="primary">登记车次</button>
+      </form>
+      <div id="trucks" aria-label="可选车次"></div>
+    </section>
+    <datalist id="truck-list"></datalist>
+    <div class="two" id="load">
+      <section class="card stack">
+        <h2><span class="num">02</span>区间余量</h2>
+        <form id="lookup" class="fields lookup" novalidate autocomplete="off">
+          <label>查询车次<input id="query-truck" list="truck-list" placeholder="A" required></label>
+          <label>起点站<input id="start" value="1" inputmode="numeric" required></label>
+          <label>终点站<input id="end" value="2" inputmode="numeric" required></label>
+          <button id="search" class="primary">查余量</button>
+        </form>
+        <div class="route-pane">
+          <div id="route" class="route-grid" aria-label="五站路线"></div>
+          <div class="pair" role="status">
+            <div class="metric">总余量<div><strong id="free">—</strong>箱</div><div class="track"><i id="free-bar"></i></div></div>
+            <div class="metric">其中可装冷货<div><strong id="cold-free">—</strong>箱</div><div class="track"><i id="cold-bar"></i></div></div>
+          </div>
+          <div class="hint" id="space-note" aria-live="polite"></div>
+        </div>
+        <div class="between">
+          <p class="hint">冷货按双倍基价计费。</p>
+          <button type="button" id="add-leg" disabled>加入此段 →</button>
+        </div>
+      </section>
+      <section class="card stack" id="draft">
+        <div class="between"><h2><span class="num">03</span>联运锁舱</h2>
+          <button class="text" id="undo-leg" type="button">撤回上一段</button></div>
+        <form id="manifest" class="fields" novalidate autocomplete="off">
+          <label>运单号<input id="order-ref" required></label>
+          <label>普货 · 箱<input id="dry" inputmode="numeric" value="0" required></label>
+          <label>冷货 · 箱<input id="cold" inputmode="numeric" value="0" required></label>
+          <label class="full">行程段<textarea id="legs" rows="2" placeholder="A,1,2;B,2,4;A,4,5" required></textarea></label>
+          <p class="full hint">按“车次,起点,终点”输入，最多四段，用英文分号分隔。点选下方路段可编辑。</p>
+          <div class="full">
+            <div id="leg-draft" class="leg-draft"></div>
+            <div id="quote" role="status"></div>
+          </div>
+          <div class="full between">
+            <button id="new-order" class="text" type="button">换运单号</button>
+            <button id="hold" class="orange">确认锁舱</button>
+          </div>
+        </form>
+      </section>
+    </div>
+    <div class="two">
+      <section class="card stack" id="sales">
+        <div class="between order-tools">
+          <h2><span class="num">04</span>运单</h2>
+          <label><small>按运单号查找</small><input type="search" id="order-search" placeholder="输入运单号" autocomplete="off"></label>
+        </div>
+        <div class="between"><p class="hint" id="count" role="status"></p><button id="clear-search" type="button" class="text" hidden>显示全部</button></div>
+        <div id="orders"></div>
+      </section>
+      <div class="stack">
+        <section class="card stack" id="handling">
+          <div class="between"><h2><span class="num">05</span>改派与交接</h2>
+            <button id="undo-handle" hidden type="button" class="text">撤回带入</button></div>
+          <form id="action-form" novalidate autocomplete="off">
+            <label>运单号<input id="order" list="order-list" required></label>
+            <label>流水号<input id="action-ref" required></label>
+            <label>操作类型<select id="kind"><option value="move">改派</option><option value="send">发车</option><option value="receive">收货</option></select></label>
+            <label>段序号<input id="leg" inputmode="numeric" value="1" required></label>
+            <label>运单版本<input id="version" inputmode="numeric" required></label>
+            <div class="line"><button id="use-version" type="button">使用当前版本</button></div>
+            <label class="full">目标车次 · 改派时填写<input id="truck" list="truck-list" placeholder="请输入新车次"></label>
+            <div class="pair full">
+              <label>普货损失 · 箱<input id="lost-dry" inputmode="numeric" value="0"></label>
+              <label>冷货损失 · 箱<input id="lost-cold" inputmode="numeric" value="0"></label>
+            </div>
+            <p class="hint full">只在收货时计入货损。已走过的路段不退费。</p>
+            <p id="estimate" class="accent full" role="status"></p>
+            <div class="full between">
+              <button type="button" id="new-action" class="text">换流水号</button>
+              <button id="apply" class="primary">确认办理</button>
+            </div>
+          </form>
+          <datalist id="order-list"></datalist>
+        </section>
+        <section class="card stack" id="journal">
+          <h2><span class="num">06</span>调度流水</h2>
+          <div id="actions"></div>
+        </section>
+      </div>
+    </div>
+  </fieldset>
+</main>
+<footer class="shell">潮汐 · 本机演示　金额单位为分，全部收退款只做模拟记账。</footer>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const value = id => $(id).value;
+const validID = text => typeof text === "string" && /^[A-Z0-9]{1,16}$/.test(text);
+const integer = (n, min = 0, max = Number.MAX_SAFE_INTEGER) => Number.isSafeInteger(n) && n >= min && n <= max;
+const reference = prefix => prefix + Array.from(crypto.getRandomValues(new Uint8Array(6)),
+  n => n.toString(16).padStart(2, "0")).join("").toUpperCase();
+const signed = amount => (amount > 0 ? "+" : "") + amount + " 分";
+const names = {
+  held:"已锁舱", paid:"已收款", cancelled:"已取消", delivered:"已送达", lost:"已全损",
+  locked:"已锁定", ready:"待发车", moving:"在途", received:"已收货", released:"已释放",
+  move:"改派", send:"发车", receive:"收货"
+};
+function el(tag, text = "", cls = "") {
+  const item = document.createElement(tag);
+  if (cls) item.className = cls;
+  item.textContent = text;
+  return item;
+}
+function button(text, callback, cls) {
+  const item = el("button", text, cls);
+  item.type = "button";
+  item.addEventListener("click", callback);
+  return item;
+}
+function badge(state) {
+  const item = el("span", names[state], "status");
+  item.dataset.state = state;
+  return item;
+}
+let noticeID = 0;
+function report(text = "", failed = false) {
+  noticeID++;
+  $("error").textContent = failed ? text : "";
+  $("message").textContent = failed ? "" : text;
+}
+function invalid(text) {
+  throw new Error(text);
+}
+function code(id) {
+  if (!validID(value(id))) invalid("编号请使用 1 至 16 位大写字母或数字。");
+  return value(id);
+}
+function amount(id, min = 0, max = 1000) {
+  const text = value(id);
+  if (!/^[0-9]+$/.test(text) || !integer(Number(text), min, max)) {
+    const label = $(id).labels[0].textContent.trim();
+    invalid(label + "请填" + (max === Number.MAX_SAFE_INTEGER ? "非负整数" : min + " 到 " + max + " 的整数") + "。");
+  }
+  return Number(text);
+}
+const legText = leg => [leg.truck, leg.start, leg.end].join(",");
+const itinerary = legs => legs.map(legText).join(";");
+const fee = (leg, rate, cargo) => (leg.end - leg.start) * rate * (cargo.dry + 2 * cargo.cold);
+let desk = { trucks:[], orders:[], actions:[] };
+let vehicles = new Map(), orders = new Map();
+let busy = false, uncertain = true, pending = null;
+let lookupID = 0, space = null;
+
+// Reject an incomplete or backwards snapshot before reopening writes. A failed
+// refresh keeps the last confirmed desk and the operator's unsent form fields.
+function check(test) {
+  if (!test) invalid("账本不完整或版本过旧");
+}
+function index(rows, field) {
+  check(Array.isArray(rows));
+  const map = new Map();
+  for (const row of rows) {
+    check(row && validID(row[field]) && !map.has(row[field]));
+    map.set(row[field], row);
+  }
+  return map;
+}
+function sameOrder(a, b) {
+  return a.ref === b.ref && a.dry === b.dry && a.cold === b.cold &&
+    Array.isArray(a.legs) && itinerary(a.legs) === itinerary(b.legs);
+}
+function validate(next) {
+  const trucks = index(next.trucks, "code"), byOrder = index(next.orders, "ref"), actions = index(next.actions, "ref");
+  const usage = new Map(), versions = new Map();
+  for (const t of trucks.values()) {
+    check(integer(t.capacity, 1, 1000) && integer(t.cold_limit, 0, t.capacity) && integer(t.rate, 1, 100000));
+    usage.set(t.code, Array.from({ length:5 }, () => ({ total:0, cold:0 })));
+  }
+  for (const a of actions.values()) {
+    const o = byOrder.get(a.order);
+    check(o && integer(a.version, 1) && Number.isSafeInteger(a.delta) &&
+      ["move","send","receive"].includes(a.kind) && integer(a.leg, 1, o.legs.length) &&
+      integer(a.lost_dry) && integer(a.lost_cold) && (a.kind === "move" ? trucks.has(a.truck) : a.truck === ""));
+    const expected = versions.get(o.ref) ?? o.version;
+    check(a.version === expected - 1);
+    versions.set(o.ref, a.version);
+  }
+  for (const o of byOrder.values()) {
+    check(["held","paid","cancelled","delivered","lost"].includes(o.status));
+    check(integer(o.version) && integer(o.dry) && integer(o.cold) && integer(o.dry + o.cold, 1, 1000));
+    check(integer(o.charged) && integer(o.refunded) && integer(o.net) && o.charged - o.refunded === o.net);
+    check(Array.isArray(o.legs) && integer(o.legs.length, 1, 4) && Array.isArray(o.segments) &&
+      o.legs.length === o.segments.length);
+    const prepaid = !["held","cancelled"].includes(o.status);
+    check((versions.get(o.ref) ?? o.version) === (o.status === "held" ? 0 : 1));
+    let total = 0;
+    for (const [i, s] of o.segments.entries()) {
+      const t = trucks.get(s.truck), original = o.legs[i];
+      check(t && trucks.has(original.truck) && integer(s.start, 1, 4) && integer(s.end, s.start + 1, 5));
+      check(s.start === original.start && s.end === original.end && (!i || o.segments[i-1].end === s.start));
+      check(integer(s.dry, 0, o.dry) && integer(s.cold, 0, o.cold) && s.fee === fee(s, t.rate, s));
+      check(["locked","ready","moving","received","released"].includes(s.state));
+      check(o.status === "held" ? s.state === "locked" : o.status === "cancelled" ? s.state === "released" :
+        o.status === "paid" ? ["ready","moving","received"].includes(s.state) :
+        o.status === "lost" ? ["received","released"].includes(s.state) : s.state === "received");
+      total += s.fee;
+      if (s.state === "released") continue;
+      for (let stop = s.start; stop < s.end; stop++) {
+        const used = usage.get(s.truck)[stop];
+        used.total += s.dry + s.cold;
+        used.cold += s.cold;
+        check(used.total <= t.capacity && used.cold <= t.cold_limit);
+      }
+    }
+    check(prepaid ? total === o.net : !o.charged && !o.refunded);
+  }
+  for (const t of desk.trucks) {
+    const newer = trucks.get(t.code);
+    check(newer && newer.capacity === t.capacity && newer.cold_limit === t.cold_limit && newer.rate === t.rate);
+  }
+  for (const o of desk.orders) {
+    const newer = byOrder.get(o.ref);
+    check(newer && sameOrder(newer, o) && newer.version >= o.version &&
+      newer.charged >= o.charged && newer.refunded >= o.refunded);
+  }
+  for (const a of desk.actions) {
+    const newer = actions.get(a.ref);
+    check(newer && Object.keys(a).every(k => a[k] === newer[k]));
+  }
+  return { trucks, byOrder };
+}
+async function request(path, body) {
+  const options = { cache:"no-store", redirect:"error", signal:AbortSignal.timeout(15000) };
+  if (body !== undefined) {
+    options.method = "POST";
+    if (body !== null) {
+      options.headers = { "Content-Type":"application/json" };
+      options.body = JSON.stringify(body);
+    }
+  }
+  const response = await fetch("/api/" + path, options);
+  const data = await response.json();
+  if ([404,409,422].includes(response.status) && data?.detail) {
+    const reason = typeof data.detail === "string" ? data.detail : "请核对编号、数量和站点范围。";
+    throw Object.assign(new Error(reason), { rejected:true });
+  }
+  if (!response.ok) invalid("服务暂不可用");
+  return data;
+}
+
+// Match the immutable request fields first. Replays may return a more recent
+// order, and a payment receipt remains valid after delivery or total loss.
+function confirmation(path, body) {
+  const [collection, ref, verb] = path.split("/");
+  function matches(row) {
+    if (!row) return false;
+    if (verb) return row.ref === ref && (verb === "pay" ? ["paid","lost","delivered"].includes(row.status) : row.status === "cancelled");
+    if (collection === "orders") return sameOrder(row, body);
+    return Object.keys(body).every(key => row[key] === body[key]);
+  }
+  let receipt;
+  return {
+    accept(result) {
+      check(matches(result));
+      if (collection === "orders") check(integer(result.version));
+      if (collection === "actions") check(Number.isSafeInteger(result.delta));
+      receipt = result;
+    },
+    seenIn(next) {
+      return next[collection].some(row => matches(row) && (!receipt ||
+        ((collection !== "orders" || row.version >= receipt.version) &&
+         (collection !== "actions" || row.delta === receipt.delta))));
+    },
+    get confirmed() { return !!receipt; },
+    id: ref || body?.code || body?.ref
+  };
+}
+let priorFocus;
+function lock(flag) {
+  if (flag) priorFocus = document.activeElement;
+  busy = flag;
+  $("deck").disabled = busy || uncertain;
+  $("refresh").disabled = busy;
+  $("recover").disabled = busy;
+  $("recover").hidden = !uncertain || busy;
+  $("notice").classList.toggle("recover", uncertain && !busy);
+  $("sync").textContent = busy ? "正在同步" : uncertain ? "需要核对" : "已同步";
+  $("sync").dataset.mode = busy ? "busy" : uncertain ? "check" : "ready";
+  $("deck").setAttribute("aria-busy", String(busy));
+  if (!busy && document.activeElement === document.body && priorFocus !== document.body) {
+    const ref = priorFocus?.closest("[data-order]")?.dataset.order;
+    const fallback = uncertain ? $("recover") : ref ? document.querySelector('[data-order="' + ref + '"]') : $("refresh");
+    const target = priorFocus?.isConnected && !priorFocus.hidden && !priorFocus.matches(":disabled") ? priorFocus : fallback;
+    target?.focus({ preventScroll:true });
+  }
+}
+async function readDesk() {
+  const next = await request("desk");
+  const snapshot = validate(next);
+  const found = pending?.seenIn(next);
+  if (pending?.confirmed && !found) invalid("最新回执尚未同步");
+  desk = next;
+  vehicles = snapshot.trucks;
+  orders = snapshot.byOrder;
+  render();
+  uncertain = false;
+  pending = null;
+  return found;
+}
+async function refresh() {
+  if (busy) return;
+  lock(true);
+  report("正在只读核对最新账本…");
+  const checked = pending;
+  const query = space?.leg;
+  clearSpace();
+  try {
+    const found = await readDesk();
+    if (checked) report(found ? "已核对 " + checked.id + "，原请求已生效，请勿重复提交。" :
+      "账本中未发现匹配的 " + checked.id + "，请核对后再决定是否沿用原编号重试。");
+    else report(desk.trucks.length ? "已读取最新账本。办理前请核对运单版本。" : "先登记一辆车，再查询区间余量并安排联运。");
+    if (query) void lookup(query, true);
+  } catch {
+    uncertain = true;
+    report("账本读取失败或版本过旧，已暂停提交。请重新读取。", true);
+  } finally { lock(false); }
+}
+async function submit(path, data, success) {
+  if (busy || uncertain) return;
+  const query = space?.leg;
+  clearSpace();
+  lock(true);
+  report("正在提交并核对账本…");
+  pending = confirmation(path, data);
+  try {
+    let response;
+    try { response = await request(path, data); }
+    catch (e) {
+      if (!e.rejected) throw e;
+      pending = null;
+      report(e.message, true);
+      return;
+    }
+    pending.accept(response);
+    await readDesk();
+    if (path === "orders") {
+      $("order-search").value = "";
+      renderOrders();
+    }
+    report(success(response));
+  } catch {
+    uncertain = true;
+    report(pending?.confirmed ? "已提交，但账本刷新失败。请重新读取，勿重复提交。" :
+      "提交结果尚未确认。请重新读取并核对原编号，勿重复提交。", true);
+  } finally {
+    lock(false);
+    if (!uncertain && query) void lookup(query, true);
+  }
+}
+function selectedLeg() {
+  if (!/^[1-4]$/.test(value("start")) || !/^[2-5]$/.test(value("end"))) invalid("站点请各填一个 1 至 5 的数字。");
+  const leg = { truck:code("query-truck"), start:amount("start",1,4), end:amount("end",2,5) };
+  if (leg.start >= leg.end) invalid("终点站须晚于起点站。");
+  return leg;
+}
+function drawRoute() {
+  const start = Number(value("start")), end = Number(value("end"));
+  const valid = integer(start,1,4) && integer(end,start+1,5);
+  const route = $("route");
+  route.replaceChildren();
+  route.setAttribute("aria-label", valid ? "第 " + start + " 站至第 " + end + " 站" : "五站路线");
+  for (let station = 1; station <= 5; station++) {
+    const onRoute = valid && station >= start && station <= end;
+    route.append(el("span", station, onRoute ? "station chosen" : "station"));
+    if (station < 5) route.append(el("span", "", onRoute && station < end ? "hop chosen" : "hop"));
+  }
+  for (const b of $("trucks").children) {
+    if (b.dataset.truck) b.setAttribute("aria-pressed", String(value("query-truck") === b.dataset.truck));
+  }
+}
+function clearSpace() {
+  lookupID++;
+  space = null;
+  $("free").textContent = $("cold-free").textContent = "—";
+  $("free-bar").style.width = $("cold-bar").style.width = "0";
+  $("search").disabled = false;
+  $("add-leg").disabled = true;
+  $("space-note").textContent = "输入车次和起止站点，查询整段最少可用箱数。";
+  drawRoute();
+}
+function cargo() {
+  const load = { dry:amount("dry"), cold:amount("cold") };
+  if (!integer(load.dry + load.cold,1,1000)) invalid("普货与冷货合计须为 1 到 1000 箱。");
+  return load;
+}
+function capacityNote() {
+  if (!space) return;
+  const { leg, free, cold_free } = space;
+  const label = leg.truck + " · " + leg.start + " → " + leg.end + " 站。";
+  let note;
+  try {
+    const { dry, cold } = cargo();
+    note = dry + cold > free ? "总余量不足，还差 " + (dry + cold - free) + " 箱。" :
+      cold > cold_free ? "冷藏余量不足，还差 " + (cold - cold_free) + " 箱。" : "此段可装下本单 " + (dry + cold) + " 箱。";
+  } catch { note = "填入本单箱数后，可核对配载。"; }
+  $("space-note").textContent = label + note;
+}
+// An interval read may finish during a write or after the inputs were edited.
+// A superseded read cannot change either the counters or the shared error.
+async function lookup(leg, quiet = false) {
+  clearSpace();
+  const ticket = lookupID, notice = noticeID;
+  $("search").disabled = true;
+  $("space-note").textContent = "正在读取区间余量…";
+  try {
+    const row = await request("trucks/" + leg.truck + "/space?start=" + leg.start + "&end=" + leg.end);
+    if (ticket !== lookupID) return;
+    const truck = vehicles.get(leg.truck);
+    check(integer(row.free,0,truck?.capacity ?? 1000) &&
+      integer(row.cold_free,0,Math.min(row.free,truck?.cold_limit ?? 1000)));
+    space = { leg, free:row.free, cold_free:row.cold_free };
+    $("free").textContent = row.free;
+    $("cold-free").textContent = row.cold_free;
+    $("free-bar").style.width = (truck ? 100 * row.free / truck.capacity : 0) + "%";
+    $("cold-bar").style.width = (truck?.cold_limit ? 100 * row.cold_free / truck.cold_limit : 0) + "%";
+    $("add-leg").disabled = false;
+    capacityNote();
+  } catch (e) {
+    if (ticket !== lookupID) return;
+    const message = e.rejected ? e.message : "余量读取失败，请重新查询。";
+    $("space-note").textContent = message;
+    if (!quiet && notice === noticeID) report(message, true);
+  } finally { if (ticket === lookupID) $("search").disabled = false; }
+}
+function segments(text) {
+  const parts = text.split(";");
+  if (!text || parts.length > 4) invalid("请填写 1 到 4 个连续行程段。");
+  const result = [];
+  for (const part of parts) {
+    const match = /^([A-Z0-9]{1,16}),([1-4]),([2-5])$/.exec(part);
+    if (!match || match[2] >= match[3]) invalid("请检查第 " + (result.length+1) + " 段，格式如 A,1,2。");
+    const leg = { truck:match[1], start:Number(match[2]), end:Number(match[3]) };
+    if (result.length && result.at(-1).end !== leg.start) invalid("相邻段须在同一站交接。");
+    result.push(leg);
+  }
+  return result;
+}
+function drawDraft() {
+  const raw = value("legs"), pane = $("leg-draft");
+  pane.replaceChildren();
+  $("undo-leg").disabled = !raw;
+  capacityNote();
+  try {
+    if (!raw) invalid("添加行程段后查看预计运费");
+    const legs = segments(raw);
+    let load, why, total = 0, offset = 0;
+    try { load = cargo(); } catch (e) { why = e.message; }
+    for (const [i, leg] of legs.entries()) {
+      const rate = vehicles.get(leg.truck)?.rate;
+      const start = offset, end = start + legText(leg).length;
+      offset = end + 1;
+      const item = button((i+1) + "　" + leg.truck + " · " + leg.start + " → " + leg.end + " 站", () => {
+        $("legs").focus();
+        $("legs").setSelectionRange(start, end);
+      });
+      item.title = "编辑第 " + (i+1) + " 段";
+      if (!rate) why = "尚无车次 " + leg.truck + " 的基价，请登记或重新读取。";
+      if (rate && load) {
+        const price = fee(leg, rate, load);
+        total += price;
+        item.append(el("small", price + " 分"));
+      }
+      pane.append(item);
+    }
+    $("quote").textContent = why || "预计运费 " + total + " 分";
+  } catch (e) { $("quote").textContent = e.message; }
+}
+function addLeg() {
+  if (!space) return;
+  const text = (value("legs") ? value("legs") + ";" : "") + legText(space.leg);
+  try {
+    const legs = segments(text);
+    $("legs").value = text;
+    drawDraft();
+    report("已加入第 " + legs.length + " 段，请核对行程与箱数。");
+  } catch (e) { report(e.message, true); }
+}
+function drawEstimate() {
+  const order = orders.get(value("order"));
+  $("use-version").disabled = !order;
+  for (const item of $("orders").children) item.classList.toggle("current", item.dataset.order === order?.ref && !!order);
+  try {
+    if (!order) invalid("输入运单号或从已收款的运单带入版本和待办段。");
+    if (order.status !== "paid") invalid("运单" + names[order.status] + "，当前版本 " + order.version + "。");
+    if (!/^[0-9]+$/.test(value("version")) || Number(value("version")) !== order.version) {
+      invalid("当前版本 " + order.version + "，请核对后填入。");
+    }
+    const kind = value("kind"), index = amount("leg",1,4) - 1;
+    const current = order.segments[index];
+    if (!current) invalid("该运单只有 " + order.segments.length + " 段。");
+    let delta = 0, extra = "";
+    if (kind === "move") {
+      if (current.state !== "ready") invalid("仅待发车段可以改派。");
+      const target = vehicles.get(value("truck"));
+      if (!target || target.code === current.truck) invalid("请选择与 " + current.truck + " 不同的已登记车次。");
+      delta = fee(current,target.rate,current) - current.fee;
+    } else if (kind === "receive") {
+      if (current.state !== "moving") invalid("仅在途段可以收货。");
+      const loss = { dry:amount("lost-dry"), cold:amount("lost-cold") };
+      if (loss.dry > current.dry || loss.cold > current.cold) invalid("货损超量");
+      if (loss.dry === current.dry && loss.cold === current.cold) extra = " · 整单将记为全损";
+      for (const s of order.segments.slice(index+1)) delta -= fee(s,vehicles.get(s.truck).rate,loss);
+    } else if (current.state !== "ready" || order.segments.find(s => s.state !== "received") !== current) {
+      invalid("请按站点顺序发车，前段需先收货。");
+    }
+    const change = delta < 0 ? "退 " + (-delta) : delta > 0 ? "补 " + delta : "差价 0";
+    $("estimate").textContent = "预计" + change + " 分 · 净收 " + (order.net + delta) + " 分" + extra;
+  } catch (e) { $("estimate").textContent = e.message; }
+}
+let previousDraft;
+function handle(order) {
+  const i = order.segments.findIndex(s => s.state === "moving" || s.state === "ready");
+  if (i < 0) return;
+  const suggested = {
+    order:order.ref, version:order.version, leg:i+1, "action-ref":reference("J"),
+    kind:order.segments[i].state === "moving" ? "receive" : "send", truck:"", "lost-dry":0, "lost-cold":0
+  };
+  previousDraft = Object.fromEntries(Object.keys(suggested).map(k => [k,value(k)]));
+  for (const [id, next] of Object.entries(suggested)) $(id).value = next;
+  $("undo-handle").hidden = false;
+  drawEstimate();
+  $("handling").scrollIntoView({ block:"start" });
+  $("kind").focus({ preventScroll:true });
+  report("已带入 " + order.ref + " 的版本与下一段，原草稿可撤回。请核对后办理。");
+}
+function orderCard(o) {
+  const card = el("article", "", "order" + (o.ref === value("order") ? " current" : ""));
+  card.dataset.order = o.ref;
+  card.tabIndex = -1;
+  const head = el("div", "", "between");
+  head.append(el("h3", "运单 " + o.ref, "code"), badge(o.status), el("span", "版本 " + o.version, "hint"));
+  const money = el("dl", "", "money");
+  for (const [label, price] of [["收款",o.charged],["退款",o.refunded],["净收",o.net]]) {
+    const item = el("div");
+    item.append(el("dt",label),el("dd",price + " 分"));
+    money.append(item);
+  }
+  const list = el("ol", "", "segments");
+  let total = 0;
+  for (const [i, s] of o.segments.entries()) {
+    const row = el("li", "", "segment"), title = el("div", "", "between");
+    row.dataset.leg = i+1;
+    row.dataset.state = s.state;
+    title.append(el("b","第 " + (i+1) + " 段 · 车次 " + s.truck + " · " + s.start + " → " + s.end + " 站"), badge(s.state));
+    row.append(title, el("p","普货 " + s.dry + " 箱 · 冷货 " + s.cold + " 箱 · 段费 " + s.fee + " 分"));
+    list.append(row);
+    total += s.fee;
+  }
+  card.append(head,money,list);
+  if (o.status === "held") {
+    const group = el("div", "", "line"), base = "orders/" + o.ref + "/";
+    const pay = button("收款 " + total + " 分", () =>
+      submit(base+"pay", null, () => "已核对 " + o.ref + " 的收款，详见运单。"), "orange");
+    const cancel = button("取消锁舱", () =>
+      submit(base+"cancel", null, () => "运单 " + o.ref + " 已取消，运力已释放。"));
+    pay.dataset.pay = cancel.dataset.cancel = o.ref;
+    for (const b of [pay,cancel]) b.setAttribute("aria-label", b.textContent + " · 运单 " + o.ref);
+    group.append(pay,cancel);
+    card.append(group);
+  } else if (o.status === "paid") {
+    const next = button("带入运单与版本", () => handle(o));
+    next.dataset.handle = o.ref;
+    next.setAttribute("aria-label", "带入运单与版本 " + o.ref);
+    card.append(next);
+  }
+  return card;
+}
+function renderOrders() {
+  const filter = value("order-search").trim().toUpperCase();
+  const visible = desk.orders.filter(o => o.ref.includes(filter));
+  $("count").textContent = "显示 " + visible.length + " / " + desk.orders.length + " 单 · 按创建时间倒序";
+  $("clear-search").hidden = !filter;
+  $("orders").replaceChildren(...visible.map(orderCard));
+  if (!visible.length) $("orders").append(el("p", filter ? "未找到对应运单。" : "锁舱后可在这里收款或取消。", "empty"));
+}
+function actionCard(a) {
+  const row = el("article"), head = el("div", "", "between");
+  row.dataset.action = a.ref;
+  head.append(el("h3","流水 " + a.ref,"code"), el("b","差价 " + signed(a.delta), a.delta < 0 ? "refund" : a.delta > 0 ? "extra" : ""));
+  row.append(head,el("p","运单 " + a.order + " · " + names[a.kind] + " · 第 " + a.leg + " 段 · 版本 " + a.version + " → " + (a.version+1)));
+  if (a.kind === "move") row.append(el("p", "改派至车次 " + a.truck));
+  if (a.kind === "receive") row.append(el("p", "货损 · 普货 " + a.lost_dry + " 箱 · 冷货 " + a.lost_cold + " 箱"));
+  return row;
+}
+function render() {
+  $("held-count").textContent = desk.orders.filter(o => o.status === "held").length;
+  $("moving-count").textContent = desk.orders.filter(o => o.segments.some(s => s.state === "moving")).length;
+  $("total").textContent = desk.orders.reduce((sum,o) => sum + o.net, 0);
+  $("trucks").replaceChildren();
+  $("truck-list").replaceChildren();
+  $("order-list").replaceChildren();
+  for (const t of desk.trucks) {
+    const choose = button("", () => {
+      $("query-truck").value = t.code;
+      clearSpace();
+      $("start").focus();
+    });
+    choose.dataset.truck = t.code;
+    choose.title = "选择车次 " + t.code + " 查询余量";
+    choose.append(el("b","车次 " + t.code,"code"), el("span","总容量 " + t.capacity + " 箱 · 冷藏 " + t.cold_limit + " 箱 · 基价 " + t.rate + " 分","hint"));
+    $("trucks").append(choose);
+    $("truck-list").append(new Option(t.code));
+  }
+  if (!desk.trucks.length) $("trucks").append(el("p", "尚未登记车次。编号可用 1 至 16 位大写字母或数字。", "hint"));
+  for (const o of desk.orders) $("order-list").append(new Option(o.ref));
+  $("actions").replaceChildren(...desk.actions.map(actionCard));
+  if (!desk.actions.length) $("actions").append(el("p", "改派、发车与收货的记录将显示在这里。", "empty"));
+  renderOrders();
+  drawRoute();
+  drawDraft();
+  drawEstimate();
+}
+function form(id, callback) {
+  $(id).addEventListener("submit", event => {
+    event.preventDefault();
+    if (busy || uncertain) return;
+    report();
+    try { callback(); }
+    catch (e) { report(e.message, true); }
+  });
+}
+form("register", () => {
+  const capacity = amount("capacity",1);
+  submit("trucks", { code:code("truck-code"), capacity, cold_limit:amount("cold-limit",0,capacity), rate:amount("rate",1,100000) },
+    t => "车次 " + t.code + " 已登记。点选车次可带入查询。");
+});
+form("lookup", () => {
+  const leg = selectedLeg();
+  report("查询结果按整段可用箱数计算。确认后可加入本次行程。");
+  lookup(leg);
+});
+form("manifest", () => {
+  submit("orders", { ref:code("order-ref"), ...cargo(), legs:segments(value("legs")) },
+    o => "已核对运单 " + o.ref + "，请查看运单列表。新建另一单请换运单号。");
+});
+form("action-form", () => {
+  const kind = value("kind");
+  submit("actions", {
+    ref:code("action-ref"), order:code("order"), version:amount("version",0,Number.MAX_SAFE_INTEGER),
+    kind, leg:amount("leg",1,4), truck:kind === "move" ? code("truck") : "",
+    lost_dry:kind === "receive" ? amount("lost-dry") : 0, lost_cold:kind === "receive" ? amount("lost-cold") : 0
+  }, a => "已核对流水 " + a.ref + "，差价 " + signed(a.delta) + "。下一笔请换流水号并核对版本。");
+});
+$("lookup").addEventListener("input", clearSpace);
+$("manifest").addEventListener("input", drawDraft);
+$("action-form").addEventListener("input", drawEstimate);
+$("order-search").addEventListener("input", renderOrders);
+$("clear-search").onclick = () => {
+  $("order-search").value = "";
+  renderOrders();
+  $("order-search").focus();
+};
+$("add-leg").onclick = addLeg;
+$("undo-leg").onclick = () => {
+  const raw = value("legs");
+  $("legs").value = raw.slice(0, Math.max(0,raw.lastIndexOf(";")));
+  drawDraft();
+  report("已撤回末段。");
+};
+$("use-version").onclick = () => {
+  const o = orders.get(value("order"));
+  if (!o) return;
+  $("version").value = o.version;
+  drawEstimate();
+};
+$("undo-handle").onclick = () => {
+  for (const [id, old] of Object.entries(previousDraft)) $(id).value = old;
+  $("undo-handle").hidden = true;
+  drawEstimate();
+  $("order").focus();
+  report("已恢复带入前的草稿。");
+};
+$("refresh").onclick = $("recover").onclick = refresh;
+$("new-order").onclick = () => { $("order-ref").value = reference("O"); };
+$("new-action").onclick = () => { $("action-ref").value = reference("J"); };
+$("order-ref").value = reference("O");
+$("action-ref").value = reference("J");
+refresh();
+</script>
+</body>
+</html>

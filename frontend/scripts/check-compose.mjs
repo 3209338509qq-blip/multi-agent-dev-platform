@@ -62,19 +62,25 @@ try {
   const snapshot = await page.evaluate(id => new Promise((resolve, reject) => {
     const ws = new WebSocket("/ws/projects/" + id + "?after_seq=0");
     const starts = new Set();
-    let pong = false, completed;
+    let pong = false, completed, launchBudget, finalBudget;
     const deadline = setTimeout(() => reject(new Error("Timed out replaying events")), 10000);
     ws.onopen = () => ws.send(JSON.stringify({ type: "ping" }));
     ws.onerror = () => reject(new Error("WebSocket failure"));
     ws.onmessage = ({ data }) => {
       const event = JSON.parse(data);
-      if (event.type === "project_started") starts.add(event.seq);
+      if (event.type === "project_started") {
+        starts.add(event.seq);
+        launchBudget = event.payload?.token_budget;
+      }
       if (event.type === "pong") pong = true;
-      if (event.type === "project_completed") completed = event.payload?.delivery;
+      if (event.type === "project_completed") {
+        completed = event.payload?.delivery;
+        finalBudget = event.payload?.token_budget;
+      }
       if (pong && completed) {
         clearTimeout(deadline);
         ws.close();
-        resolve({ run: starts.size, commit: completed.commit, tests: completed.tests });
+        resolve({ run: starts.size, commit: completed.commit, tests: completed.tests, launchBudget, finalBudget });
       }
     };
   }), id);
@@ -103,18 +109,22 @@ try {
   assert.equal(snapshot.commit, saved.delivery.commit);
   assert.deepEqual(snapshot.tests, saved.delivery.tests);
   if (saved.fresh_run) assert.equal(snapshot.run, saved.fresh_run.starts);
+  if (scenario === "dispatch") {
+    assert.equal(snapshot.launchBudget, saved.project_token_budget);
+    assert.equal(snapshot.finalBudget, saved.project_token_budget);
+  }
   assert.equal(hash.toString("hex"), saved.delivery_sha256, "Browser ZIP differs from API downloads");
   console.log("Delivery receipt and ZIP match WebSocket replay and saved API downloads", short, passed, total);
-  if (scenario === "rail") {
+  if (scenario === "rail" || scenario === "dispatch") {
     const compare = page.getByRole("button", { name: "接口对照", exact: true });
     await compare.click();
     const panel = page.getByRole("region", { name: "需求与架构接口对照" });
     const select = panel.getByRole("combobox", { name: "选择对照接口" });
-    const seats = "GET /api/trains/{code}/seats";
-    await select.selectOption(seats);
+    const query = scenario === "rail" ? "GET /api/trains/{code}/seats" : "GET /api/trucks/{code}/space";
+    await select.selectOption(query);
     await panel.getByRole("button", { name: "定位需求原文 ↑" }).click();
-    assert.equal(await page.locator("#project-brief mark").textContent(), seats);
-    assert.equal(await select.inputValue(), seats);
+    assert.equal(await page.locator("#project-brief mark").textContent(), query);
+    assert.equal(await select.inputValue(), query);
     await page.locator(".project-heading").screenshot({ path: join(root, "workbench-contract.png") });
     await compare.click();
     console.log("Architecture comparison and requirement jump passed");
@@ -159,9 +169,10 @@ try {
   await page.getByText(/指向容器自身/).waitFor();
   assert.equal(await page.locator("#cfg-sandbox option[value=docker]").isDisabled(), true);
   assert.equal(await page.locator("#cfg-api-key").inputValue(), "");
-  if (scenario === "rail") {
+  if (scenario === "rail" || scenario === "dispatch") {
     assert.equal(await page.getByRole("combobox", { name: "后端生成方式" }).inputValue(), "split");
   }
+  if (scenario === "dispatch") assert.equal(await page.locator("#cfg-budget").inputValue(), String(saved.project_token_budget));
   if (scenario === "double") {
     const mode = page.getByRole("combobox", { name: "后端生成方式" });
     assert.equal(await mode.inputValue(), "single");

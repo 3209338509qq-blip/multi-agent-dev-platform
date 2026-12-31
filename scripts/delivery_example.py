@@ -15,11 +15,13 @@ from delivery_bundle import SOURCES, write_bundle
 from delivery_stack import ROOT, check_browser_origin, gateway, read_delivery
 from live_compose import SCENARIOS
 from verify_fulfillment import verify_application as verify_orders
+from verify_dispatch import verify_application as verify_dispatch
 from verify_rail import verify_application as verify_rail
 from verify_rental import verify_application as verify_rentals
 from verify_ticket import verify_application as verify_tickets
 
 EXAMPLES = {
+    "dispatch": ("/api/desk", verify_dispatch),
     "fulfillment": ("/api/dashboard", verify_orders),
     "rail": ("/api/desk", verify_rail),
     "rental": ("/api/desk", verify_rentals),
