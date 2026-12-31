@@ -3,6 +3,7 @@ from base64 import b64encode
 import gzip
 from hashlib import sha256
 import io
+import json
 import os
 from contextlib import contextmanager
 from pathlib import Path
@@ -97,7 +98,7 @@ def verify_delivery(client, path, event, *, split=False):
     assert [e["payload"]["stage"] for e in stages] == (["implementation", "tests"] if split else [])
     if split:
         backend, = [run for run in runs if run["agent_role"] == "backend"]
-        assert all(e["task_id"] == backend["task_id"] for e in stages)
+        assert all(e["task_id"] == backend["task_id"] and e["run_id"] == backend["id"] for e in stages)
         assert backend["total_tokens"] == 36 and backend["estimated_tokens"] == local > 0
     else:
         assert local == 0
@@ -127,6 +128,8 @@ def verify_delivery(client, path, event, *, split=False):
         assert b"double(n)" in archive.read("src/backend/app.py" if split else "src/backend/calc.py")
         assert b"Double" in archive.read("src/frontend/index.html")
     print("Verified project, settings, report, metrics and delivery ZIP", delivery["commit"])
+    return {"project_id": path.split("/")[-1], "delivery": delivery, "fresh_run": {"starts": 1},
+            "delivery_sha256": sha256(data.content).hexdigest()}
 
 
 def check_historical_usage(compose, client, path):
@@ -254,7 +257,7 @@ def check_stack(compose):
         fixture = (ROOT / "scripts/compose_fixture.py").read_text(encoding="utf-8")
         compose("exec", "-T", "-d", "backend", "python", "-c", fixture)
         path, event = run_project(client)
-        verify_delivery(client, path, event)
+        original = verify_delivery(client, path, event)
         for service, check in (("redis", "redis"), ("postgres", "database")):
             compose("stop", service)
             wait_ready(client, broken=check)
@@ -263,9 +266,11 @@ def check_stack(compose):
             print(service, "outage and recovery verified")
         compose(*UP, "--no-deps", "--no-build", "--force-recreate", "backend")
         wait_ready(client)
-        verify_delivery(client, path, event)
-        subprocess.run(["node", "frontend/scripts/check-compose.mjs", web, path.split("/")[-1], NAME, "double"],
-                       check=True, cwd=ROOT, timeout=60)
+        assert verify_delivery(client, path, event) == original, "Delivery changed after backend replacement"
+        with TemporaryDirectory() as proof:
+            (Path(proof) / "evidence.json").write_text(json.dumps(original), encoding="utf-8")
+            subprocess.run(["node", "frontend/scripts/check-compose.mjs", web, original["project_id"], NAME,
+                            "double", proof], check=True, cwd=ROOT, timeout=60)
         subprocess.run(["node", "frontend/scripts/check-compose-recovery.mjs", web, path.split("/")[-1], NAME],
                        check=True, cwd=ROOT, timeout=90)
         check_historical_usage(compose, client, path)
@@ -296,7 +301,11 @@ def isolated_stack(settings=""):
                    "--env-file", str(bootstrap), "-f", "docker-compose.yml", "-f", str(override)]
 
         def compose(*args, capture=False):
+            # --wait-timeout only covers health checks, not the Docker daemon,
+            # image build, port lookup, exec or final removal of the stack.
+            timeout = 600 if "--build" in args else 180 if args[0] == "up" else 120
             return subprocess.run([*command, *args], cwd=ROOT, env=env, check=True, text=True,
+                                  timeout=timeout,
                                   stdout=subprocess.PIPE if capture or args[0] == "port" else None).stdout
 
         try:

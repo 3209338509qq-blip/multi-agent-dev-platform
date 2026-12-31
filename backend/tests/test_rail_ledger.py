@@ -1,8 +1,10 @@
 """Independent examples and explicit event schedules for the rail desk."""
 from copy import deepcopy
 from itertools import permutations, product
+import json
 from pathlib import Path
 
+import httpx
 import pytest
 
 
@@ -38,6 +40,43 @@ def desk():
             dict(ref="G1", order="G1", version=1, kind="change", leg=2, train="G1", seat="A1", delta=-600),
         ],
     )
+
+
+@pytest.mark.parametrize("loss", [None, "availability", "lock"])
+def test_recreated_api_must_serve_and_enforce_the_same_seats(monkeypatch, desk, loss):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "scripts"))
+    from verify_rail import BUSY, ORDERS, SEATS, RailChecks
+
+    queries = set()
+
+    def respond(request):
+        path = request.url.path
+        if path == "/api/desk":
+            return httpx.Response(200, json=desk)
+        if path == ORDERS:
+            assert json.loads(request.content)["legs"] == [segment("G2", "B3", 2, 3)]
+            return httpx.Response(201 if loss == "lock" else 409, json={"detail": BUSY})
+        train = path.split("/")[-2]
+        start, end = (int(request.url.params[key]) for key in ("start", "end"))
+        queries.add((train, start, end))
+        free = list(SEATS)
+        # The used first ticket blocks B3 up to station 3. Its original seat,
+        # as well as the two refunded legs on G1, must be available.
+        if train == "G2" and start < 3 and not (loss == "availability" and (start, end) == (2, 5)):
+            free.remove("B3")
+        return httpx.Response(200, json=free)
+
+    with httpx.Client(base_url="http://rail.test", transport=httpx.MockTransport(respond)) as client:
+        checks = RailChecks(client)
+        checks.expected = desk
+        checks.check("unchanged ledger")
+        if loss:
+            with pytest.raises(AssertionError, match="expected"):
+                checks.check_allocations("broken restart")
+            assert checks.passed == ["unchanged ledger"]
+        else:
+            checks.check_allocations("restart")
+            assert len(queries) == 20 and checks.passed[-1] == "restart"
 
 
 def test_refund_only_remaining_valid_legs_and_reject_second_credit(validate, desk):

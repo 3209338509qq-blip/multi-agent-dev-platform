@@ -25,6 +25,25 @@ REQUEST = {
 }
 
 
+def test_disposable_stack_bounds_docker_commands_and_cleans_up_after_timeout(live, monkeypatch):
+    calls = []
+
+    def docker(command, **options):
+        calls.append((command, options["timeout"]))
+        if "port" in command:
+            raise live.subprocess.TimeoutExpired(command, options["timeout"])
+        return SimpleNamespace(stdout="")
+
+    monkeypatch.setattr(live.subprocess, "run", docker)
+    with pytest.raises(live.subprocess.TimeoutExpired):
+        with live.isolated_stack() as (compose, command, _):
+            compose(*live.UP, "--build")
+            compose(*live.UP, "--no-build")
+            compose("port", "frontend", "80")
+    assert [timeout for _, timeout in calls] == [600, 180, 120, 120]
+    assert calls[-1][0] == [*command, "down", "--volumes", "--rmi", "local"]
+
+
 @pytest.mark.parametrize("value", ["1", "29", "1801", "120.5", "nan", "300\nEXTRA=1"])
 def test_smoke_timeout_rejects_invalid_values(live, monkeypatch, value):
     monkeypatch.setenv("MADP_SMOKE_TIMEOUT_SECONDS", value)

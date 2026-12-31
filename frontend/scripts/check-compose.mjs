@@ -98,7 +98,13 @@ try {
   assert.equal(headers["x-delivery-commit"], snapshot.commit);
   assert.equal(headers["content-digest"], "sha-256=:" + hash.toString("base64") + ":");
   assert.equal(await receipt.locator(".zip-result code").textContent(), hash.toString("hex"));
-  console.log("Delivery receipt and ZIP match WebSocket replay", short, passed, total);
+  const saved = JSON.parse(await readFile(join(root, "evidence.json"), "utf8"));
+  assert.equal(saved.project_id, id);
+  assert.equal(snapshot.commit, saved.delivery.commit);
+  assert.deepEqual(snapshot.tests, saved.delivery.tests);
+  if (saved.fresh_run) assert.equal(snapshot.run, saved.fresh_run.starts);
+  assert.equal(hash.toString("hex"), saved.delivery_sha256, "Browser ZIP differs from API downloads");
+  console.log("Delivery receipt and ZIP match WebSocket replay and saved API downloads", short, passed, total);
   if (scenario === "rail") {
     const compare = page.getByRole("button", { name: "接口对照", exact: true });
     await compare.click();

@@ -295,24 +295,29 @@ def scenario_evidence(scenario):
     return evidence
 
 
-def backend_events(*stages):
+def backend_events(*stages, run_id="backend-run"):
     events = [("agent_started", None), *(("agent_stage", stage) for stage in stages), ("agent_completed", None)]
-    return [dict(type=kind, task_id="impl", payload=dict(role="backend", stage=stage))
+    return [dict(type=kind, task_id="impl", run_id=run_id, payload=dict(role="backend", stage=stage))
             for kind, stage in events]
 
 
 def test_successful_backend_attempt_owns_both_stages(live):
     from live_delivery import completed_backend_stages
 
-    failed = backend_events("implementation", "tests")
+    failed = backend_events("implementation", "tests", run_id="prior-run")
     failed[-1]["type"] = "agent_failed"
     valid = backend_events("implementation", "tests")
-    assert completed_backend_stages(failed + valid, "impl") == ["implementation", "tests"]
+    assert completed_backend_stages(failed + valid, "impl", "backend-run") == ["implementation", "tests"]
     for events in (failed, valid[1:], valid[:-1], backend_events("tests", "implementation"),
                    failed + backend_events("tests"), backend_events("implementation", "tests", "tests"),
-                   [valid[0], dict(valid[1], task_id="other"), *valid[2:]]):
+                   [valid[0], dict(valid[1], task_id="other"), *valid[2:]],
+                   [*valid[:2], dict(valid[2], run_id="prior-run"), valid[-1]],
+                   [*valid[:-1], dict(valid[-1], run_id=None)],
+                   valid + valid, backend_events("implementation", "tests", run_id="prior-run")):
         with pytest.raises(RuntimeError, match="successful backend attempt"):
-            completed_backend_stages(events, "impl")
+            completed_backend_stages(events, "impl", "backend-run")
+    with pytest.raises(RuntimeError, match="successful backend attempt"):
+        completed_backend_stages(backend_events("implementation", "tests", run_id=None), "impl", None)
 
 
 def test_rail_replay_requires_two_stages_and_an_extra_successful_request(live):
@@ -377,7 +382,7 @@ async def test_rail_launch_receipt_replays_the_same_snapshot_after_export_is_edi
             })
         if endpoint == "/report":
             return httpx.Response(200, text=f"{head} APPROVE **执行环境**：本地隔离虚拟环境\n| 项目启动次数 | 1 |")
-        runs = [dict(row, task_id="impl" if row["agent_role"] == "backend" else row["agent_role"],
+        runs = [dict(row, id=row["agent_role"] + "-run", task_id="impl" if row["agent_role"] == "backend" else row["agent_role"],
                      duration_ms=10) for row in expected["runs"]] if "run" in actions else []
         return httpx.Response(200, json={
             "/api/projects": [], "/artifacts": {"files": []}, "/runs": {"items": runs, "total": len(runs)},
