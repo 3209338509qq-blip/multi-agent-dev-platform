@@ -68,6 +68,7 @@ function Receipt({ projectId, version, data, hasFrontend, onDetails }: {
           <ol>
             <li>先核对本次 ZIP 的提交号。在隔离环境中打开可信的交付版本。</li>
             <li>不刷新页面，连续提交两笔不同的数据，检查按钮能否再次使用。</li>
+            <li>在慢网下交替操作两个表单。等所有请求结束，确认最新状态仍在，已完成的操作不会重新出现。</li>
             <li>检查错误提示和恢复操作。刷新页面后核对结果，确认没有漏记或重复写入。</li>
           </ol>
         </details>}

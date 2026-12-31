@@ -224,6 +224,14 @@ MADP_SMOKE_REPAIR_SECONDS=0 MADP_SMOKE_TIMEOUT_SECONDS=1800 make test-rail-live
 
 原始交付 `delivery.zip`、`report.md` 和 `evidence.json` 保存在命令打印的 `dist/live/compose-rail-*/`。全部通过后生成可独立启动的 `rail-compose.zip`。与增强示例同时试用时，请使用不同的端口和项目名，例如 `RAIL_PORT=18092 docker compose -p rail-delivery up --build -d --wait`。
 
+要单独检查网页在慢网下是否会撤回已确认的收款状态，可把可信的单文件页面交给浏览器测试。省略 `RAIL_PAGE` 时检查内置示例。测试使用模拟接口，无需模型、数据库或运行中的售票台。
+
+```bash
+make test-rail-refresh RAIL_PAGE=dist/live/compose-rail-实际目录/exported/src/frontend/index.html
+```
+
+测试先登记车次，暂缓返回账本，再尝试收款。页面可以锁定其他写入直到刷新结束。如果允许并行操作，测试会分别延迟旧账本和旧错误，确认已付款订单仍显示“已收款”，并且收款按钮没有重新出现。可设置 `MADP_E2E_BROWSER=webkit` 复测。该检查独立于真实服务的联程验收。
+
 复验无需再次调用模型。把可信的 `delivery.zip` 和 `evidence.json` 复制到 `dist/live` 下的新目录，安装 WebKit 后执行 `MADP_E2E_BROWSER=webkit make verify-rail RUN_DIR=dist/live/实际目录名`。脚本核对原始摘要，重新部署、验收并更新该目录下的证据和 Compose 包。
 
 ### 验收导出的 Compose ZIP

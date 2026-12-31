@@ -502,6 +502,7 @@ describe("integrated demo with FastAPI, SQLite, Vite and " + browserType.name(),
     assert(await scopeHint.evaluate(node => node.getBoundingClientRect().height >= 44));
     await scopeHint.press("Enter");
     await receipt.getByText(/连续提交两笔不同的数据/).waitFor();
+    await receipt.getByText(/慢网下交替操作两个表单/).waitFor();
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     const scopeReport = await (await page.request.get(projectAPI(id) + "/report")).text();
     assert.match(scopeReport, /本节统计后端 pytest 用例。网页交互需另行验证/);
