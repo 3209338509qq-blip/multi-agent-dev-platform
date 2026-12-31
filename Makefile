@@ -42,7 +42,12 @@ test-model: ## 用当前终端显式提供的临时配置测试真实模型
 test-live: ## 真实模型 + 本机 Docker 全流程验收（会调用模型）
 	cd backend && uv run --frozen python ../scripts/live_delivery.py
 
-.PHONY: test-rail-live verify-rail compare-rail rail-example test-rail-example
+.PHONY: test-rail-live verify-rail compare-rail rail-example test-rail-example test-delivery-package
+test-delivery-package: ## 从已验收的 Compose ZIP 重新构建并测试（指定 RUN_DIR，SCENARIO 默认 rail）
+	@test -n "$$RUN_DIR" || { echo '请指定 RUN_DIR=dist/live/compose-rail-...'; exit 2; }
+	@case "$$RUN_DIR" in /*) ;; *) RUN_DIR="$$PWD/$$RUN_DIR" ;; esac; \
+	cd backend && COMPOSE="$(COMPOSE)" uv run --frozen python -u ../scripts/delivery_example.py "$${SCENARIO:-rail}" --delivery "$$RUN_DIR"
+
 rail-example: ## 打包可独立试用的城际联程示例（不调用模型）
 	cd backend && uv run --frozen python ../scripts/delivery_example.py rail
 

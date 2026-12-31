@@ -222,6 +222,16 @@ MADP_SMOKE_REPAIR_SECONDS=0 MADP_SMOKE_TIMEOUT_SECONDS=1800 make test-rail-live
 
 复验无需再次调用模型。把可信的 `delivery.zip` 和 `evidence.json` 复制到 `dist/live` 下的新目录，安装 WebKit 后执行 `MADP_E2E_BROWSER=webkit make verify-rail RUN_DIR=dist/live/实际目录名`。脚本核对原始摘要，重新部署、验收并更新该目录下的证据和 Compose 包。
 
+### 验收导出的 Compose ZIP
+
+在独立验收通过后，保留同一次交付的 `delivery.zip`、`evidence.json` 和 `rail-compose.zip`。以下命令从实际分发包构建镜像，在空数据卷中重跑包内 pytest、浏览器操作、并发和重启测试。包内测试必须与交付记录的通过数一致，出现失败或跳过都会终止验收。默认使用 Chromium，可设置 `MADP_E2E_BROWSER=webkit`。首次构建可能需要联网，不会调用模型。
+
+```bash
+make test-delivery-package RUN_DIR=dist/live/compose-rail-实际目录
+```
+
+可指定 `SCENARIO=ticket`、`SCENARIO=rental` 或 `SCENARIO=fulfillment` 检查对应场景。脚本会根据原始交付的四个应用文件和仓库的部署配置重新打包，对照记录中的摘要与实际文件。若版本变化导致摘要不一致，请将可信的原包和记录复制到新目录，再运行相应的 `make verify-rail` 等命令。只验收可信来源的交付，摘要无法证明代码安全。每次复验的结果单独写入 `package-check-*/<浏览器>/verified.json`，保留原始包和交付记录。
+
 ### 对照联程交付与增强示例
 
 对已经通过上述验收的可信交付，运行 `make compare-rail RUN_DIR=dist/live/实际目录名`。命令不调用模型。它为原始交付和增强示例各建一个空账本，向两边发送相同的 488 次写入尝试和 480 次余座查询，交替重建 API 共三次。即使两个版本给出相同答复，仍需分别符合[独立计算的预期](scripts/compare_rail.py)。每次写入后都会核对完整账本，包括失败和重放后的金额、版本与占座记录。

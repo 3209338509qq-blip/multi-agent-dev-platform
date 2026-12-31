@@ -295,6 +295,63 @@ def scenario_evidence(scenario):
     return evidence
 
 
+@pytest.mark.parametrize("scenario", ["rail", "ticket", "rental", "fulfillment"])
+def test_portable_verification_requires_exact_rebuild_without_mutating_delivery(live, tmp_path, monkeypatch, scenario):
+    import delivery_example as packages
+
+    source = BytesIO()
+    with ZipFile(source, "w") as archive:
+        for name in sorted(packages.SOURCES):
+            archive.writestr(name, "delivered " + name)
+    data = source.getvalue()
+    (tmp_path / "delivery.zip").write_bytes(data)
+    package = tmp_path / f"{scenario}-compose.zip"
+    digest = packages.write_bundle(tmp_path, data, scenario)
+    evidence = scenario_evidence(live.SCENARIOS[scenario])
+    evidence.update(scenario=scenario, delivery_sha256=sha256(data).hexdigest(), portable_sha256=digest)
+    receipt = tmp_path / "evidence.json"
+    calls = []
+
+    @contextmanager
+    def gateway(command, folder, env, index, health, *, build):
+        assert build and env[scenario.upper() + "_PORT"] == "0"
+        assert folder.parent.parent == tmp_path and index == b"delivered src/frontend/index.html"
+        assert (folder / "src/backend/app.py").read_bytes() == b"delivered src/backend/app.py"
+        assert command[-2:] == ["-f", "compose.yaml"]
+        yield None, None, lambda *args: calls.append(args)
+
+    def check(client, recreate, proof):
+        assert packages.PACKAGE_TESTS in calls[-1] and proof.name == "webkit"
+        assert calls[-1][calls[-1].index("-c") + 2] == str(evidence["delivery"]["tests"]["passed"])
+        return ["passed"], {"waves": 1}
+
+    monkeypatch.setattr(packages, "gateway", gateway)
+    monkeypatch.setitem(packages.EXAMPLES, scenario, ("/health", check))
+    receipt.write_text(json.dumps(evidence))
+    with pytest.raises(SystemExit, match="before testing"):
+        packages.verify_delivery_package(tmp_path, scenario, "webkit")
+    evidence["browser_verified"] = True
+    receipt.write_text(json.dumps(evidence))
+    original = package.read_bytes()
+    package.write_bytes(original + b"changed")
+    with pytest.raises(ValueError, match="changed"):
+        packages.verify_delivery_package(tmp_path, scenario, "webkit")
+    # A replacement package and a matching replacement digest are still
+    # rejected before Docker sees any configuration from that archive.
+    receipt.write_text(json.dumps(dict(evidence, portable_sha256=sha256(package.read_bytes()).hexdigest())))
+    with pytest.raises(SystemExit, match="current runtime"):
+        packages.verify_delivery_package(tmp_path, scenario, "webkit")
+    assert not calls and not list(tmp_path.rglob("verified.json"))
+    receipt.write_text(json.dumps(evidence))
+    package.write_bytes(original)
+    proof = packages.verify_delivery_package(tmp_path, scenario, "webkit")
+    assert len(calls) == 1 and json.loads(receipt.read_bytes()) == evidence and package.read_bytes() == original
+    result = json.loads((proof / "verified.json").read_bytes())
+    assert result == {"delivery_sha256": evidence["delivery_sha256"], "portable_sha256": digest,
+                      "browser": "webkit", "checks": ["passed"], "concurrency": {"waves": 1},
+                      "tests_passed": evidence["delivery"]["tests"]["passed"]}
+
+
 def backend_events(*stages, run_id="backend-run"):
     events = [("agent_started", None), *(("agent_stage", stage) for stage in stages), ("agent_completed", None)]
     return [dict(type=kind, task_id="impl", run_id=run_id, payload=dict(role="backend", stage=stage))
