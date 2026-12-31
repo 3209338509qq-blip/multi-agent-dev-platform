@@ -1,6 +1,8 @@
 """Independent freight acceptance. No model, application code or Docker is needed."""
 from copy import deepcopy
+import json
 from pathlib import Path
+import re
 
 import pytest
 
@@ -27,6 +29,15 @@ def desk(freight):
     ], 1):
         check.predict(freight.ACTIONS, freight.action(f"R{i}", "O1", i, kind, leg, target, dry, cold))
     return check.expected
+
+
+def test_template_walkthrough_uses_the_right_leg_version_and_delta_for_every_request(desk):
+    path = Path(__file__).resolve().parents[2] / "frontend/src/templates/dispatch.json"
+    brief = "\n".join(json.loads(path.read_text())["requirement"])
+    rows = re.findall(r"(\d+),(move|send|receive),(\d+),(-?\d+)", brief)
+    assert [(int(v), kind, int(leg), int(delta)) for v, kind, leg, delta in rows] == [
+        (a["version"], a["kind"], a["leg"], a["delta"]) for a in reversed(desk["actions"])
+    ]
 
 
 def test_final_totals_and_original_route_are_independent(freight, desk):

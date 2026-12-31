@@ -38,6 +38,8 @@ BACKEND_RULES = """
 """
 TEST_RULES = """
 - tests/ 中必须有真实可执行的 pytest 测试。对有状态业务，先按操作顺序逐步核算期望值，再按接口约定排序。每一步都要核对响应，不要把最终值当作中间状态
+- 对连续操作，变化的对象编号、步骤序号与版本必须逐次显式传入，辅助函数中不要为它们设默认值。以实际发送的请求体核对顺序，不能从流水号推断步骤
+- 先核对预期状态码。成功分支直接断言成功响应字段。只有失败分支才读取错误详情，禁止对成功响应调用错误断言函数
 - 按 JSON 实际结构写断言。数字下标用于数组；数组中的对象按字段名读取，例如 [item["state"] for item in items]。保留对象的字段名，避免转成位置元组后和原始响应混用
 """
 BACKEND_SYSTEM_PROMPT = """你是一个资深后端工程师（Backend Agent）。基于架构设计，生成完整的后端代码。
@@ -105,7 +107,8 @@ class BackendAgent(BaseAgent):
         tests = await self._generate(
             ctx, TEST_PROMPT, brief + "\n待测文件：\n" + json.dumps(sources, ensure_ascii=False)
             + "\n本次只交付完整 pytest 测试文件。提交前逐项核对 JSON 数组和对象的下标，"
-            "以及测试辅助函数的返回类型，避免误用位置下标读取对象字段。", 12000,
+            "以及测试辅助函数的返回类型，避免误用位置下标读取对象字段。"
+            "逐次展开调用参数自查，每次请求都要显式指定变化的步骤和版本，成功与失败要使用对应的断言。", 12000,
         )
         test_plan = plan_generated_files(ctx, tests.get("files"))
         if (not all(p.is_relative_to("src/backend/tests") and p.suffix == ".py" for p in test_plan)
