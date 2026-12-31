@@ -35,8 +35,24 @@ def test_skip_disputed_fields_and_never_trust_generated_metadata():
     assert "request_example_types" not in designs[0]
 
 
+@pytest.mark.parametrize("body", [
+    '{"rows":"a,b","rows":[]}', '{"rows":[{"id":1,"id":2}]}', '{"rows":[NaN]}', '{"rows":Infinity}',
+])
+def test_ambiguous_or_invalid_json_is_not_a_contract(body):
+    assert not request_examples("POST /api/items 请求体示例 " + body)
+
+
+@pytest.mark.parametrize("other", ["{}", '{"rows":null}'])
+def test_empty_or_null_example_does_not_confirm_a_required_array(other):
+    extra = "POST /api/items 请求体示例 " + other
+    for lines in ([extra, BATCH], [BATCH, extra, BATCH]):
+        assert not request_examples("\n".join(lines))
+
+
 @pytest.mark.parametrize("request_text", ["rows: string", "rows（字符串）", "rows(str)",
-    "rows(1-4 段首尾相接的字符串，英文分号分段)", {"rows": "string"}, {"rows": {"type": "string"}}])
+    "rows(1-4 段首尾相接的字符串，英文分号分段)", {"rows": "string"}, {"rows": {"type": "string"}},
+    {"type": "object", "properties": {"rows": {"type": "string"}}},
+    '{"type":"object","properties":{"rows":{"type":"string"}}}', "{rows: STRING, ref: string}"])
 async def test_refuse_explicit_array_to_string_conflicts_before_writing_architecture(request_text, tmp_path):
     output = dict(tech_stack={}, api_design=[dict(method="POST", path="/api/items", request=request_text)],
                   database_schema=[], architecture_doc="incompatible")
@@ -52,6 +68,10 @@ async def test_refuse_explicit_array_to_string_conflicts_before_writing_architec
 @pytest.mark.parametrize("description", [
     "rows: string[]", "rows: object[]", "rows: 字符串数组", "rows: 不接受字符串", "all_rows: string",
     {"rows": {"type": "array"}}, None,
+    '{"rows":[{"rows":"string"}]}', '{"meta":{"rows":"string"},"rows":"array"}',
+    '{"rows":"string","rows":"array"}',
+    {"type": "object", "properties": {"rows": {"type": ["string", "array"]}}},
+    "rows(1-4 段，不允许传入的字符串)", "rows(1-4 段不可使用的字符串)", "ROWS: string",
 ])
 def test_do_not_guess_ambiguous_types(description):
     row = dict(method="post", path="/api/items", request=description)
