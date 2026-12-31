@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { browserType } from "./browser.mjs";
 import { workbenchOrigin } from "./workbench.mjs";
@@ -132,6 +133,27 @@ test("quality report clipboard and manual copy", { timeout: 45000 }, async t => 
     await button("已复制").waitFor();
     await finish();
     assert.deepEqual(await writes(), [markdown]);
+  });
+
+  await t.test("a delayed or empty report cannot produce a misleading Markdown file", async s => {
+    const { page, panel, button, replies, refresh } = await open(s);
+    const downloads = [];
+    page.on("download", download => downloads.push(download.suggestedFilename()));
+    const gate = Promise.withResolvers();
+    const exporting = button("导出报告 (.md)");
+    s.after(() => gate.resolve(report("旧报告")));
+    replies.push(gate.promise, report("  \n"));
+    await Promise.all([page.waitForRequest("**/report?format=markdown"), exporting.click()]);
+    await refresh();
+    gate.resolve(report("旧报告"));
+    await page.waitForFunction(() => window.lastRead === "旧报告");
+    await exporting.click();
+    await panel.getByText(/导出报告失败.*报告内容为空/).waitFor();
+    assert.deepEqual(downloads, []);
+    const [saved] = await Promise.all([page.waitForEvent("download"), exporting.click()]);
+    assert.equal(await readFile(await saved.path(), "utf8"), markdown);
+    assert.equal(downloads.length, 1);
+    assert.equal(await panel.getByRole("alert").count(), 0);
   });
 
   await t.test("report failures are retryable and denied writes offer selectable plain text", async s => {

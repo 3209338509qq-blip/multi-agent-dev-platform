@@ -520,8 +520,10 @@ function FilePreview({
   );
 }
 
-export default function ProjectArtifacts({ projectId, projectStatus, version, restored, restoring, onSave, onDirtyChange, location, focusLocation }: Props & {
-  restored?: number; restoring?: boolean; onSave?: () => void; onDirtyChange?: (dirty: boolean) => void;
+export default function ProjectArtifacts({ projectId, projectStatus, projectRevision, version, restored, restoring,
+  onSave, onDirtyChange, location, focusLocation }: Props & {
+  projectRevision?: string; restored?: number; restoring?: boolean;
+  onSave?: () => void; onDirtyChange?: (dirty: boolean) => void;
   location?: SourceLocation;
   focusLocation?: boolean;
 }) {
@@ -575,7 +577,9 @@ export default function ProjectArtifacts({ projectId, projectStatus, version, re
     : saving ? "正在保存工作区文件，完成后可下载 ZIP。"
     : dirty ? "ZIP 仅包含已保存的工作区文件，不含未保存的草稿。" : "";
   // A confirmed write replaces files even when the new bytes have the same length.
-  useLayoutEffect(invalidate, [invalidate, projectId, projectStatus, revision, restored, restoring, saving, files]);
+  // A save in another window also advances projectRevision. Expire the
+  // workspace digest without unmounting an editor that may have local changes.
+  useLayoutEffect(invalidate, [invalidate, projectId, projectStatus, projectRevision, revision, restored, restoring, saving, files]);
 
   useEffect(() => {
     let active = true;

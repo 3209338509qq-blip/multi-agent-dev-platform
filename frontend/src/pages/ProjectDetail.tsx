@@ -449,7 +449,7 @@ export default function ProjectDetail({ projectId, find, view, viewRequest, star
           onShowRuns={onShowRuns} />
 
         <ProjectArtifacts key={projectId} projectId={projectId} projectStatus={project.status} location={location} focusLocation={view === "files"}
-          restored={restored} restoring={restoring} onDirtyChange={setFilesDirty}
+          projectRevision={project.updated_at} restored={restored} restoring={restoring} onDirtyChange={setFilesDirty}
           onSave={() => { setSaved(n => n + 1); void load(); }} />
       </ProjectNavigation>
     </div>

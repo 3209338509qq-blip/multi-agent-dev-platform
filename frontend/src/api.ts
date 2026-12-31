@@ -432,11 +432,12 @@ export function getEvents(id: string, afterSeq = 0, lifetime?: AbortSignal): Pro
 export async function fetchProjectReport(id: string): Promise<string> {
   const response = await checkedFetch(`/projects/${encodeURIComponent(id)}/report?format=markdown`, "text/markdown",
     { cache: "no-store", signal: AbortSignal.timeout(60000) });
-  return response.text();
+  const content = await response.text();
+  if (!content.trim()) throw new Error("报告内容为空，请稍后重试。");
+  return content;
 }
 
-export async function downloadProjectReport(id: string): Promise<void> {
-  const content = await fetchProjectReport(id);
+export function downloadProjectReport(id: string, content: string): void {
   const blob = new Blob([content], { type: "text/markdown;charset=utf-8" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");

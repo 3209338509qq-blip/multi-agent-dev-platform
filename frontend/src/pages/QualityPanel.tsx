@@ -240,13 +240,13 @@ function ReportHeader({ projectId }: { projectId?: string }) {
     setState({ phase: action });
     let markdown: string;
     try {
+      markdown = await fetchProjectReport(projectId);
+      if (id !== request.current) return;
       if (action === "export") {
-        await downloadProjectReport(projectId);
-        if (id === request.current) setState({ phase: "idle" });
+        downloadProjectReport(projectId, markdown);
+        setState({ phase: "idle" });
         return;
       }
-      markdown = await fetchProjectReport(projectId);
-      if (!markdown.trim()) throw new Error("报告内容为空，请稍后重试。");
     } catch (err) {
       if (id === request.current) {
         const reason = action === "copy" ? "读取报告失败" : "导出报告失败";
@@ -255,7 +255,6 @@ function ReportHeader({ projectId }: { projectId?: string }) {
       return;
     }
     // Check before the write itself. Ignoring a late result cannot restore the clipboard.
-    if (id !== request.current) return;
     if (document.hidden) {
       setState({ phase: "idle" });
       return;

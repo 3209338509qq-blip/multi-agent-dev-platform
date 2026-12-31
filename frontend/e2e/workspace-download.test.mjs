@@ -30,7 +30,7 @@ test("workspace ZIPs reflect only saved files and expire across workspace change
       await page.close();
       assert.deepEqual(errors, []);
     });
-    const state = { saved: "初稿", saving: null };
+    const state = { saved: "初稿", saving: null, version: 1 };
     await page.routeWebSocket(/\/ws\/projects\//, socket => {
       const send = (type, seq, payload) => socket.send(JSON.stringify({ type, seq, payload, ts: new Date().toISOString() }));
       send("project_started", 1, {});
@@ -41,7 +41,8 @@ test("workspace ZIPs reflect only saved files and expire across workspace change
       const url = new URL(req.url());
       const json = data => route.fulfill({ json: data });
       switch (url.pathname.replace("/api/projects/demo", "")) {
-        case "": return json({ id: "demo", name: "工作区下载", status: "completed", tasks: [], config: {} });
+        case "": return json({ id: "demo", name: "工作区下载 v" + state.version, status: "completed", tasks: [], config: {},
+          updated_at: "2026-12-30T00:00:0" + state.version + "Z" });
         case "/metrics": return json({ total_runs: 0 });
         case "/preview/status": return json({ running: false, available_modes: [] });
         case "/artifacts": return json({ files: [{ path, size: file(state.saved).size }, { path: "other.txt", size: 1 }] });
@@ -138,6 +139,21 @@ test("workspace ZIPs reflect only saved files and expire across workspace change
     assert.equal(await check.textContent(), hash("PK-第二版").toString("hex"));
     assert.deepEqual(downloads, ["project-demo.zip"]);
     assert.equal(await files.getByRole("alert").count(), 0);
+  });
+
+  await t.test("a project update from another tab expires the checksum without discarding local edits", async s => {
+    const { page, editor, click, check, download, state } = await open(s);
+    await download();
+    await click("编辑文件");
+    await editor.fill("本地草稿");
+    state.saved = "另存";
+    state.version++;
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await page.locator("#project-title").filter({ hasText: "工作区下载 v2" }).waitFor();
+    assert.equal(await check.count(), 0);
+    assert.equal(await editor.inputValue(), "本地草稿");
+    await download();
+    assert.equal(await check.textContent(), hash("PK-另存").toString("hex"));
   });
 
   await t.test("restoring invalidates workspace verification without affecting the fixed version", async s => {
