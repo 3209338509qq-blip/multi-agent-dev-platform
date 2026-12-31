@@ -1,5 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
-import { downloadProjectReport, fetchProjectReport, type Task } from "../api";
+import { downloadProjectReport, errorMessage, fetchProjectReport, type Task } from "../api";
 import Icon from "../components/Icon";
 import { escapeSearch } from "./textSearch";
 import "./QualityPanel.css";
@@ -205,59 +205,108 @@ function ReviewResult({ data, onLocate }: { data: Record<string, unknown>; onLoc
   </>;
 }
 
-export default function QualityPanel({ tasks, projectId, onLocate }: {
-  tasks: Task[]; projectId?: string; onLocate?: Locate;
-}) {
-  const [busy, setBusy] = useState(false);
-  const [copied, setCopied] = useState(false);
-  const [error, setError] = useState("");
-  const copyTimer = useRef<number | undefined>(undefined);
+type ReportState =
+  | { phase: "idle" | "copy" | "export" | "copied" }
+  | { phase: "error"; message: string }
+  | { phase: "manual"; markdown: string };
 
-  async function handleExport() {
+function ReportHeader({ projectId }: { projectId?: string }) {
+  const [state, setState] = useState<ReportState>({ phase: "idle" });
+  const request = useRef(0);
+  const manual = useRef<HTMLTextAreaElement>(null);
+  const copyButton = useRef<HTMLButtonElement>(null);
+  const busy = state.phase === "copy" || state.phase === "export";
+
+  useLayoutEffect(() => () => { request.current++; }, []);
+
+  useLayoutEffect(() => {
+    if (state.phase !== "copy" && state.phase !== "copied") return;
+    function onVisibilityChange() {
+      if (!document.hidden) return;
+      request.current++;
+      setState({ phase: "idle" });
+    }
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    const timer = state.phase === "copied" ? window.setTimeout(() => setState({ phase: "idle" }), 2000) : undefined;
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [state.phase]);
+
+  async function handleReport(action: "copy" | "export") {
     if (!projectId) return;
-    setBusy(true);
-    setError("");
+    const id = ++request.current;
+    setState({ phase: action });
+    let markdown: string;
     try {
-      await downloadProjectReport(projectId);
+      if (action === "export") {
+        await downloadProjectReport(projectId);
+        if (id === request.current) setState({ phase: "idle" });
+        return;
+      }
+      markdown = await fetchProjectReport(projectId);
+      if (!markdown.trim()) throw new Error("报告内容为空，请稍后重试。");
     } catch (err) {
-      setError(String(err));
-    } finally {
-      setBusy(false);
+      if (id === request.current) {
+        const reason = action === "copy" ? "读取报告失败" : "导出报告失败";
+        setState({ phase: "error", message: reason + "，" + errorMessage(err) });
+      }
+      return;
     }
-  }
-
-  async function handleCopy() {
-    if (!projectId) return;
-    setBusy(true);
-    setError("");
+    // Check before the write itself. Ignoring a late result cannot restore the clipboard.
+    if (id !== request.current) return;
+    if (document.hidden) {
+      setState({ phase: "idle" });
+      return;
+    }
     try {
-      const md = await fetchProjectReport(projectId);
-      await navigator.clipboard.writeText(md);
-      setCopied(true);
-      window.clearTimeout(copyTimer.current);
-      copyTimer.current = window.setTimeout(() => setCopied(false), 2000);
+      await navigator.clipboard.writeText(markdown);
+      if (id === request.current) setState({ phase: "copied" });
     } catch {
-      setError("无法自动写入剪贴板，请直接点击导出交付报告");
-    } finally {
-      setBusy(false);
+      if (id === request.current) setState({ phase: "manual", markdown });
     }
   }
 
-  return <section className="panel quality-panel" aria-label="质量报告">
+  return <>
     <div className="section-head">
       <h2>质量报告</h2>
       {projectId && (
         <div className="actions">
-          <button type="button" onClick={handleCopy} disabled={busy} className="button compact ghost">
-            {copied ? "已复制" : "复制报告"}
+          <button type="button" ref={copyButton} onClick={() => handleReport("copy")} disabled={busy}
+            aria-live="polite" className="button compact ghost">
+            {state.phase === "copied" ? "已复制" : state.phase === "copy" ? "读取中…" : "复制报告"}
           </button>
-          <button type="button" onClick={handleExport} disabled={busy} className="button compact">
-            {busy ? "生成中…" : "导出报告 (.md)"}
+          <button type="button" onClick={() => handleReport("export")} disabled={busy} className="button compact">
+            {state.phase === "export" ? "生成中…" : "导出报告 (.md)"}
           </button>
         </div>
       )}
     </div>
-    {error && <p role="alert" className="error-note artifact-note">{error}</p>}
+    {state.phase === "error" && <p role="alert" className="error-note artifact-note">{state.message}</p>}
+    {state.phase === "manual" && <div className="report-manual">
+      <p role="alert">无法自动写入剪贴板。请选中下方报告手动复制，或导出 Markdown 文件。</p>
+      <div className="actions">
+        <button type="button" className="button compact" onClick={() => {
+          manual.current?.focus();
+          manual.current?.select();
+        }}>全选报告</button>
+        <button type="button" className="button compact ghost" onClick={() => {
+          setState({ phase: "idle" });
+          copyButton.current?.focus();
+        }}>收起原文</button>
+      </div>
+      <textarea ref={manual} aria-label="报告原文" readOnly rows={6} value={state.markdown} />
+    </div>}
+  </>;
+}
+
+export default function QualityPanel({ tasks, projectId, revision, onLocate }: {
+  tasks: Task[]; projectId?: string; revision: string; onLocate?: Locate;
+}) {
+  return <section className="panel quality-panel" aria-label="质量报告">
+    {/* The review filters stay mounted on file navigation. Report actions belong to one visible revision. */}
+    <ReportHeader key={JSON.stringify([projectId, revision])} projectId={projectId} />
     {tasks.some(task => task.agent_role === "frontend") && <p className="subtle">
       自动测试统计后端用例。网页交互需另行验证，请用交付版本检查连续操作、错误恢复和刷新后的结果。
     </p>}

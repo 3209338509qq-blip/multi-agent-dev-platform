@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import "./DeliveryHistory.css";
 import { runTimeline } from "./runTimeline";
-import { errorMessage, request, forkDelivery, newSubmissionKey, restoreDeliveryFile, type DeliveryVersion as Version, type Event, type Project } from "../api";
+import { ApiError, errorMessage, request, forkDelivery, newSubmissionKey, restoreDeliveryFile, type DeliveryVersion as Version, type Event, type Project } from "../api";
 import { TestEvidence, versionFor, type Evidence } from "./DeliveryReceipt";
 import { useZipDownload } from "./ZipDownload";
 import { projectStatus } from "../status";
@@ -12,36 +12,47 @@ type Sides = { projectId: string; before?: Version; after?: Version };
 type Change = {
   path: string;
   status: "added" | "deleted" | "modified";
-  patch: string | null;
+  patch?: string | null;
   workspace_revision?: string;
-  binary: boolean;
-  truncated: boolean;
+  binary?: boolean;
+  truncated?: boolean;
 };
 const changes = { added: "新增", deleted: "删除", modified: "修改" };
 
-function FileChange({ file, projectId, before, after, onRestored, highlight }: Sides & {
-  file: Change; onRestored?: (path: string) => void; highlight: RegExp | null;
+// A missing path is evidence of equality only when the entire diff is valid.
+// Never drop malformed rows from a response used to reconcile a restore.
+function changeList(data: { files?: Change[] }) {
+  if (!Array.isArray(data?.files)) throw new Error("缺少变更清单");
+  const seen = new Set<string>();
+  for (const file of data.files) {
+    if (typeof file?.path !== "string" || !file.path.trim() || seen.has(file.path) ||
+        /[\\\0]/.test(file.path) || file.path.split("/").some(part => !part || part.startsWith(".")) ||
+        !Object.keys(changes).includes(file.status) ||
+        (file.patch != null && typeof file.patch !== "string") ||
+        (file.binary !== undefined && typeof file.binary !== "boolean") ||
+        (file.truncated !== undefined && typeof file.truncated !== "boolean") ||
+        (file.workspace_revision !== undefined && (typeof file.workspace_revision !== "string" ||
+          !/^\S+$/.test(file.workspace_revision) || (file.status === "deleted") !== (file.workspace_revision === "missing")))) {
+      throw new Error("变更清单无效，请重新读取。");
+    }
+    seen.add(file.path);
+  }
+  return data.files;
+}
+
+type RestoreActions = {
+  busy: boolean;
+  pending?: string;
+  verify?: string;
+  submit: (file: Change) => void;
+};
+
+function FileChange({ file, projectId, before, after, restore, highlight }: Sides & {
+  file: Change; restore?: RestoreActions; highlight: RegExp | null;
 }) {
   const [open, setOpen] = useState(false);
-  const [restoring, setRestoring] = useState(false);
   const [confirming, setConfirming] = useState(false);
-  const [restoreErr, setRestoreErr] = useState("");
-  const canRestore = Boolean(before && !after && file.status !== "added" && file.workspace_revision);
-
-  async function handleRestore() {
-    if (!before || restoring || !file.workspace_revision) return;
-    setRestoring(true);
-    setConfirming(false);
-    setRestoreErr("");
-    try {
-      await restoreDeliveryFile(projectId, before.seq, file.path, file.workspace_revision);
-      onRestored?.(file.path);
-    } catch (err) {
-      setRestoreErr(errorMessage(err));
-    } finally {
-      setRestoring(false);
-    }
-  }
+  const canRestore = restore && file.status !== "added" && file.workspace_revision;
 
   return <details onToggle={e => { setOpen(e.currentTarget.open); setConfirming(false); }}>
     <summary aria-label={changes[file.status] + " " + file.path}>
@@ -54,20 +65,20 @@ function FileChange({ file, projectId, before, after, onRestored, highlight }: S
         {before && file.status !== "added" &&
           <FileDownload projectId={projectId} path={file.path} version={before} label={`下载第 ${before.run} 次文件`} />}
         {canRestore && !confirming && (
-          <button type="button" className="button compact" disabled={restoring}
-            onClick={() => { setRestoreErr(""); setConfirming(true); }}>
-            {restoring ? "恢复中…" : "恢复到工作区"}
+          <button type="button" className="button compact" disabled={restore.busy}
+            onClick={() => setConfirming(true)}>
+            {restore.pending === file.path ? "恢复中…" : "恢复到工作区"}
           </button>
         )}
         {file.status !== "deleted" &&
           <FileDownload projectId={projectId} path={file.path} version={after}
             label={after ? `下载第 ${after.run} 次文件` : "下载工作区文件"} />}
-        {confirming && <>
+        {confirming && restore && <>
           <span>{file.status === "deleted" ? "将重新创建已删除的文件。" : "将覆盖工作区中的文件，请先下载需要保留的修改。"}</span>
-          <button type="button" className="button compact primary" onClick={handleRestore}>确认恢复</button>
+          <button type="button" className="button compact primary" disabled={restore.busy}
+            onClick={() => { setConfirming(false); restore.submit(file); }}>确认恢复</button>
           <button type="button" className="button compact" onClick={() => setConfirming(false)}>取消恢复</button>
         </>}
-        {restoreErr && <span className="task-error" role="alert">恢复失败。{restoreErr}</span>}
       </div>
       {file.binary ? <p>二进制文件，请下载后查看。</p> :
         file.patch ? <pre>{file.patch.split("\n").map((line, i) => {
@@ -80,7 +91,7 @@ function FileChange({ file, projectId, before, after, onRestored, highlight }: S
   </details>;
 }
 
-function Comparison({ url, onRestored, ...sides }: Sides & { url: string; onRestored?: (path: string) => void }) {
+function Comparison({ url, restore, ...sides }: Sides & { url: string; restore?: RestoreActions }) {
   const [files, setFiles] = useState<Change[]>();
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
@@ -143,8 +154,8 @@ function Comparison({ url, onRestored, ...sides }: Sides & { url: string; onRest
     async function load() {
       try {
         const data = await request<{ files: Change[] }>(url, { signal, cache: "no-store" });
-        if (!Array.isArray(data.files)) throw new Error("缺少变更清单");
-        if (!controller.signal.aborted) setFiles(data.files);
+        const next = changeList(data);
+        if (!controller.signal.aborted) setFiles(next);
       } catch (err) {
         if (!controller.signal.aborted) setError(errorMessage(err));
       }
@@ -152,13 +163,19 @@ function Comparison({ url, onRestored, ...sides }: Sides & { url: string; onRest
     const start = window.setTimeout(load, 0);
     return () => { window.clearTimeout(start); controller.abort(); };
   }, [url, attempt]);
-  if (error) return <div role="alert" className="task-error">对比失败。{error}{" "}
+  const target = restore?.verify;
+  if (error) return <div role="alert" className="task-error">
+    {target && <>未能确认恢复，请先核对工作区 · <code>{target}</code>。 </>}对比失败。{error}{" "}
     <button type="button" className="button compact" onClick={() => { setError(""); setAttempt(n => n + 1); }}>重试对比</button>
   </div>;
-  if (!files) return <p role="status">正在读取变更…</p>;
-  if (!files.length) return <p role="status">两个版本的文件内容相同。</p>;
+  if (!files) return <p role="status">{target ? "未收到有效回执，正在核对工作区…" : "正在读取变更…"}</p>;
+  const notice = target && (files.some(file => file.path === target)
+    ? <p className="task-error" role="alert">未能确认恢复。当前文件仍有差异，请核对后再操作 · <code>{target}</code></p>
+    : <p className="subtle" role="status">未收到有效回执。经重新核对，当前文件已与交付版本一致 · <code>{target}</code></p>);
+  if (!files.length) return <>{notice}<p role="status">两个版本的文件内容相同。</p></>;
   const visible = matches.filter(file => kind === "all" || file.status === kind);
   return <>
+    {notice}
     <div className="delivery-summary">
       <span role="status">共 {files.length} 个变更文件{(path || kind !== "all") && ` · 匹配 ${visible.length} 个`}</span>
       <input ref={search} className="search-input" type="search" aria-label="筛选变更路径" placeholder="搜路径，空格分词"
@@ -174,7 +191,7 @@ function Comparison({ url, onRestored, ...sides }: Sides & { url: string; onRest
       </div>
     </div>
     <div className="delivery-changes" ref={list} onKeyDown={navigate}>
-      {visible.map(file => <FileChange key={file.path} file={file} {...sides} highlight={highlight} onRestored={onRestored} />)}
+      {visible.map(file => <FileChange key={file.path} file={file} {...sides} highlight={highlight} restore={restore} />)}
       {!visible.length && <p className="delivery-no-match">{matches.length
         ? "此类型下无匹配文件，选择「全部」可查看其他类型。"
         : "无匹配文件，请调整路径关键词或清空筛选。"}</p>}
@@ -244,9 +261,15 @@ function ForkForm({ project, version, draft, onChange }: {
   </form>;
 }
 
-type WorkspaceSync = Forks & { workspaceRevision: number; onRestore: () => void };
+type WorkspaceSync = Forks & {
+  workspaceRevision: number; onRestore: () => void;
+  restoring: boolean; onRestoringChange: (busy: boolean) => void;
+};
+type RestoreState = { path: string; phase: "pending" | "restored" | "verify" } |
+  { path: string; phase: "rejected"; message: string };
 
-function VersionTools({ project, version, versions, visible, workspaceRevision, onRestore, forks, onForkChange }: WorkspaceSync & {
+function VersionTools({ project, version, versions, visible, workspaceRevision, onRestore, restoring,
+  onRestoringChange, forks, onForkChange }: WorkspaceSync & {
   project: Project; version: Version; versions: Version[]; visible: boolean;
 }) {
   const projectId = project.id;
@@ -254,9 +277,36 @@ function VersionTools({ project, version, versions, visible, workspaceRevision, 
   const [base, setBase] = useState<string>();
   const [mode, setMode] = useState<"history" | "workspace" | "files" | "fork" | null>(draft ? "fork" : null);
   const [refresh, setRefresh] = useState(0);
-  const [restored, setRestored] = useState("");
+  const [restore, setRestore] = useState<RestoreState>();
   const { download, busy, result } = useZipDownload(projectId, version);
   if (!visible) return null;
+  // Keep the in-flight write with its version even when the filter, row or
+  // comparison changes. A transport error says nothing about the write itself.
+  async function submit(file: Change) {
+    if (restoring || !file.workspace_revision || file.status === "added") return;
+    const { path } = file;
+    onRestoringChange(true);
+    setRestore({ path, phase: "pending" });
+    try {
+      const receipt = await restoreDeliveryFile(projectId, version.seq, path, file.workspace_revision);
+      if ((receipt.status === "restored" || receipt.size !== undefined) &&
+          (!Number.isSafeInteger(receipt.size) || receipt.size < 0)) {
+        throw new Error("恢复回执无效");
+      }
+      setRestore({ path, phase: "restored" });
+    } catch (err) {
+      if (err instanceof ApiError && [400, 403, 404, 409, 422].includes(err.status)) {
+        setRestore({ path, phase: "rejected", message: errorMessage(err) });
+        return;
+      }
+      setRestore({ path, phase: "verify" });
+    } finally {
+      onRestoringChange(false);
+    }
+    // Refresh the editor and remount the comparison with a new revision. The
+    // fresh unfiltered diff, never the previous screen, determines equality.
+    onRestore();
+  }
   const root = `/projects/${encodeURIComponent(projectId)}/deliveries/${version.seq}`;
   // Fork drafts live with the project. Hiding a comparison discards its
   // restore confirmation and fetches the latest revision when opened again.
@@ -288,11 +338,14 @@ function VersionTools({ project, version, versions, visible, workspaceRevision, 
     {visible && mode === "workspace" && <div className="delivery-compare">
       <div className="delivery-bases">
         <span>第 {version.run} 次运行 → 当前工作区</span>
-        <button type="button" className="button compact" onClick={() => { setRestored(""); setRefresh(n => n + 1); }}>刷新差异</button>
+        <button type="button" className="button compact" disabled={restore?.phase === "pending"}
+          onClick={() => { if (restore?.phase !== "verify") setRestore(undefined); setRefresh(n => n + 1); }}>刷新差异</button>
       </div>
-      {restored && <span className="subtle" role="status">已恢复到工作区 · {restored}</span>}
+      {restore?.phase === "restored" && <span className="subtle" role="status">已恢复到工作区 · {restore.path}</span>}
+      {restore?.phase === "rejected" && <span className="task-error" role="alert">恢复失败。{restore.message} · {restore.path}</span>}
       <Comparison key={workspaceRevision + ":" + refresh} url={root + "/workspace-diff"} projectId={projectId} before={version}
-        onRestored={path => { setRestored(path); onRestore(); }} />
+        restore={{ submit, busy: restoring, pending: restore?.phase === "pending" ? restore.path : undefined,
+          verify: restore?.phase === "verify" ? restore.path : undefined }} />
     </div>}
     {visible && mode === "history" && <div className="delivery-compare">
       <label className="delivery-bases">对比基准

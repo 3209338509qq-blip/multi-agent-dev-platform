@@ -1,4 +1,23 @@
 .quality-panel .section-head { flex-wrap: wrap; }
+.report-manual {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--line);
+}
+.report-manual p { margin: 0; font-size: 13px; color: var(--fg-secondary); }
+.report-manual textarea {
+  width: 100%;
+  min-width: 0;
+  resize: vertical;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--fg);
+  font: 13px/1.5 var(--font-mono);
+}
 .quality-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
@@ -81,6 +100,8 @@
 .review-issues .review-suggestion { color: var(--fg-secondary); margin-top: 3px; }
 @media (max-width: 680px) {
   .quality-grid { padding: 14px; }
+  .report-manual { padding: 14px; }
+  .report-manual textarea { font-size: 16px; }
   .quality-panel .button, .quality-panel summary, .review-filters button, .review-issues .search-input {
     min-height: 44px;
   }

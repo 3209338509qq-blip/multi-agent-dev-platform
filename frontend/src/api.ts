@@ -473,13 +473,17 @@ async function checkZip(blob: Blob, headers: Headers, version?: DeliveryVersion)
   return { bytes, sha256: Array.from(hash, b => b.toString(16).padStart(2, "0")).join("") };
 }
 
-export async function downloadArtifacts(id: string, version?: DeliveryVersion, path?: string) {
+export async function downloadArtifacts(id: string, version?: DeliveryVersion, path?: string, lifetime?: AbortSignal) {
   const root = artifactRoot(id, version) + (version ? "" : "/artifacts");
   const query = path === undefined ? "" : "?path=" + encodeURIComponent(path);
   const type = path === undefined ? "application/zip" : "application/octet-stream";
-  const r = await checkedFetch(root + "/download" + query, type, { cache: "no-store", signal: AbortSignal.timeout(60000) });
+  const timeout = AbortSignal.timeout(60000);
+  const signal = lifetime ? AbortSignal.any([lifetime, timeout]) : timeout;
+  const r = await checkedFetch(root + "/download" + query, type, { cache: "no-store", signal });
   const blob = await r.blob();
   const check = path === undefined ? await checkZip(blob, r.headers, version) : undefined;
+  // A workspace write can invalidate the archive while Web Crypto is still hashing it.
+  signal.throwIfAborted();
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;

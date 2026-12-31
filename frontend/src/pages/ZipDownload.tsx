@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import Icon from "../components/Icon";
 import { downloadArtifacts, errorMessage, type DeliveryVersion, type ZipCheck } from "../api";
 import "./ZipDownload.css";
@@ -33,22 +33,31 @@ function ZipResult({ check }: { check: ZipCheck }) {
 }
 
 export function useZipDownload(projectId: string, version?: DeliveryVersion) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [check, setCheck] = useState<ZipCheck>();
+  const [state, setState] = useState<"busy" | ZipCheck | { error: string }>();
+  const pending = useRef<AbortController | null>(null);
+  const invalidate = useCallback(() => {
+    pending.current?.abort();
+    pending.current = null;
+    setState(undefined);
+  }, []);
+  useLayoutEffect(() => () => pending.current?.abort(), []);
+
   async function download() {
-    setBusy(true);
-    setError("");
-    setCheck(undefined);
+    if (pending.current) return;
+    const request = new AbortController();
+    pending.current = request;
+    setState("busy");
     try {
-      setCheck(await downloadArtifacts(projectId, version));
+      const check = await downloadArtifacts(projectId, version, undefined, request.signal);
+      if (!request.signal.aborted) setState(check);
     } catch (err) {
-      setError(errorMessage(err));
+      if (!request.signal.aborted) setState({ error: errorMessage(err) });
     } finally {
-      setBusy(false);
+      if (pending.current === request) pending.current = null;
     }
   }
-  const result = error ? <p role="alert" className="zip-error">{version ? "版本下载失败。" : "下载失败。"}{error}</p>
-    : check && <ZipResult check={check} />;
-  return { busy, download, result };
+  const result = !state || state === "busy" ? null : "error" in state
+    ? <p role="alert" className="zip-error">{version ? "版本下载失败。" : "下载失败。"}{state.error}</p>
+    : <ZipResult check={state} />;
+  return { busy: state === "busy", download, result, invalidate };
 }

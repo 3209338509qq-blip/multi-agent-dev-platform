@@ -111,6 +111,7 @@ export default function ProjectDetail({ projectId, find, view, viewRequest, star
 
   const [saved, setSaved] = useState(0);
   const [restored, setRestored] = useState(0);
+  const [restoring, setRestoring] = useState(false);
   const [selectedId, setSelectedId] = useState("");
   const [inspection, setInspection] = useState(0);
   const [location, setLocation] = useState<SourceLocation>();
@@ -446,12 +447,15 @@ export default function ProjectDetail({ projectId, find, view, viewRequest, star
         {view === "runs" && startSeq !== null && <RunHistory key={inspection} projectId={projectId} tasks={tasks}
           initialTask={startSeq ? "" : selected?.id ?? ""} events={events}
           startSeq={startSeq} onScope={seq => onView("runs", seq)} />}
-        {view === "deliveries" && <DeliveryHistory events={events} project={project} inspection={inspection}
-          forks={forks} onForkChange={onForkChange}
-          onInspect={seq => onView("runs", seq)}
-          workspaceRevision={saved + restored} onRestore={() => { setRestored(n => n + 1); void load(); }} />}
+        {(view === "deliveries" || restoring) && <div hidden={view !== "deliveries"}>
+          <DeliveryHistory events={events} project={project} inspection={inspection}
+            forks={forks} onForkChange={onForkChange}
+            onInspect={seq => onView("runs", seq)}
+            restoring={restoring} onRestoringChange={setRestoring}
+            workspaceRevision={saved + restored} onRestore={() => { setRestored(n => n + 1); void load(); }} />
+        </div>}
         {(view === "quality" || location) && <div hidden={view !== "quality"}>
-          <QualityPanel tasks={tasks} projectId={projectId}
+          <QualityPanel tasks={tasks} projectId={view === "quality" ? projectId : undefined} revision={project.updated_at}
           onLocate={(path, line, origin = "review") => {
             setLocation(prev => ({ path, line, origin, request: (prev?.request ?? 0) + 1 }));
             onView("files");
@@ -462,7 +466,8 @@ export default function ProjectDetail({ projectId, find, view, viewRequest, star
           onShowRuns={onShowRuns} />
 
         <ProjectArtifacts key={projectId} projectId={projectId} projectStatus={project.status} location={location} focusLocation={view === "files"}
-          restored={restored} onDirtyChange={setFilesDirty} onSave={() => { setSaved(n => n + 1); void load(); }} />
+          restored={restored} restoring={restoring} onDirtyChange={setFilesDirty}
+          onSave={() => { setSaved(n => n + 1); void load(); }} />
       </ProjectNavigation>
     </div>
   );
