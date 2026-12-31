@@ -439,6 +439,7 @@ export default function ProjectDetail({ projectId, find, view, viewRequest, star
         </div>}
         {(view === "quality" || location) && <div hidden={view !== "quality"}>
           <QualityPanel tasks={tasks} projectId={view === "quality" ? projectId : undefined} revision={project.updated_at}
+          requirement={project.requirement}
           onLocate={(path, line, origin = "review") => {
             setLocation(prev => ({ path, line, origin, request: (prev?.request ?? 0) + 1 }));
             onView("files");

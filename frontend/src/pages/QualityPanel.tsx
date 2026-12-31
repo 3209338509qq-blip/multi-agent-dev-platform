@@ -11,6 +11,31 @@ const states: Record<string, string> = {
 
 const asText = (value: unknown) => typeof value === "string" ? value.trim() : "";
 
+function TestConflict({ output, requirement }: { output: string; requirement?: string }) {
+  // The pytest log is truncated. Its summary is a set of hints, never the test count.
+  // Keep parameter suffixes and render only text, without turning it into arbitrary links.
+  const cases = new Map<string, string>();
+  for (const raw of output.slice(-8192).split(/\r?\n/)) {
+    const match = /^(?:FAILED|ERROR) ([\p{L}\p{M}\p{N}._/-]+\.py)::(.+)$/u.exec(raw);
+    if (!match || !sourcePath(match[1])) continue;
+    const name = match[2].split(" - ", 1)[0].trim();
+    if (name) cases.set(match[1] + "::" + name, name);
+    if (cases.size === 8) break;
+  }
+  return <section className="test-conflict" aria-label="测试与需求核对">
+    <strong>自动修复已停止</strong>
+    <p>测试预期可能与需求冲突。本轮调试没有修改文件。请先核对请求参数、操作顺序和预期结果，再检查对应代码。</p>
+    {!!cases.size && <>
+      <small>日志中的失败用例节选</small>
+      <ul>{[...cases].map(([id, name]) => <li key={id}><code>{name}</code></li>)}</ul>
+    </>}
+    {requirement?.trim() && <details>
+      <summary>对照原始需求</summary>
+      <p tabIndex={0} role="region" aria-label="原始需求内容">{requirement}</p>
+    </details>}
+  </section>;
+}
+
 function TestResult({ data, onLocate }: { data: Record<string, unknown>; onLocate?: Locate }) {
   const { passed, failed, skipped, total, exit_code, phase, smoke_only, report_valid } = data;
   const counts = [passed, failed, skipped, total];
@@ -300,8 +325,8 @@ function ReportHeader({ projectId }: { projectId?: string }) {
   </>;
 }
 
-export default function QualityPanel({ tasks, projectId, revision, onLocate }: {
-  tasks: Task[]; projectId?: string; revision: string; onLocate?: Locate;
+export default function QualityPanel({ tasks, projectId, revision, onLocate, requirement }: {
+  tasks: Task[]; projectId?: string; revision: string; onLocate?: Locate; requirement?: string;
 }) {
   return <section className="panel quality-panel" aria-label="质量报告">
     {/* The review filters stay mounted on file navigation. Report actions belong to one visible revision. */}
@@ -319,6 +344,8 @@ export default function QualityPanel({ tasks, projectId, revision, onLocate }: {
           {matching.map(task => <div key={task.id} className="quality-result">
             {matching.length > 1 && <strong>{task.title}</strong>}
             <span className="status-pill" data-status={task.status}>{states[task.status] ?? task.status}</span>
+            {role === "test" && task.status === "failed" && task.output_data?.repair_blocked === "test_conflict" &&
+              <TestConflict output={asText(task.output_data.output)} requirement={requirement} />}
             {["success", "failed"].includes(task.status) && <Result data={task.output_data ?? {}} onLocate={onLocate} />}
             {task.error && <p className="task-error">{task.error}</p>}
           </div>)}
