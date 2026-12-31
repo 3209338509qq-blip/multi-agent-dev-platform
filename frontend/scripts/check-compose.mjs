@@ -139,6 +139,16 @@ try {
   if (scenario === "double") {
     await receipt.getByText("测试通过 1 / 1", { exact: true }).waitFor();
     await receipt.getByText("审查通过", { exact: true }).waitFor();
+    const publicationRequests = [];
+    page.on("request", request => {
+      if (new URL(request.url()).pathname.endsWith("/publish-github")) publicationRequests.push(request.method());
+    });
+    await page.getByRole("button", { name: "推送到 GitHub", exact: true }).click();
+    const publish = page.getByRole("form", { name: "推送到 GitHub" });
+    await publish.getByText(/Compose 服务未安装 GitHub CLI/).waitFor();
+    assert(await publish.locator("button[type=submit]").isDisabled());
+    await publish.getByRole("button", { name: "取消", exact: true }).click();
+    assert.deepEqual(publicationRequests, []);
     const budget = page.locator(".run-budget");
     await budget.locator("summary").click();
     const breakdown = budget.getByRole("list", { name: "本次运行各角色用量" });
