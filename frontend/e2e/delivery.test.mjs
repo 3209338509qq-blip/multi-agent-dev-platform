@@ -704,6 +704,10 @@ describe("integrated demo with FastAPI, SQLite, Vite and " + browserType.name(),
     await page.getByRole("button", { name: "测试与审查" }).click();
     await page.getByText("失败 1", { exact: true }).waitFor();
     await page.getByText("已阻塞", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "定位报错 · tests/test_demo.py:2", exact: true }).click();
+    await page.getByText(/测试报错位置 · 第 2 行/).waitFor();
+    await page.getByLabel("文件源码").locator("mark", { hasText: "fixture assertion failed" }).waitFor();
+    await evidence(page, "pytest-source-location.png");
     await page.getByRole("button", { name: "任务协作" }).click();
     const project = await getProject(page, id);
     assert.equal(byRole(project, "test").output_data.failed, 1);

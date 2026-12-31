@@ -17,7 +17,7 @@ type Mode = typeof modes[number];
 const labels: Record<Mode, string> = { fullstack: "全栈", frontend: "前端", backend: "后端 API" };
 
 type Props = { projectId: string; projectStatus?: string; version?: DeliveryVersion };
-type ReviewLocation = { path: string; line?: number; request: number };
+export type SourceLocation = { path: string; line?: number; request: number; origin: "review" | "test" };
 
 function LocalPreview({ projectId, projectStatus, revision }: Props & { revision: number }) {
   const [status, setStatus] = useState<PreviewStatus>();
@@ -284,7 +284,7 @@ function downloadDraft(path: string, text: string) {
 function FilePreview({
   projectId, path, version, canEdit, onSaved, draft, updateDraft, location, focusReview, onBack,
 }: Props & {
-  location?: ReviewLocation;
+  location?: SourceLocation;
   focusReview: (node: HTMLParagraphElement | null) => void;
   onBack: () => void;
   path: string; canEdit: boolean; onSaved: (updated: ArtifactPreview) => void;
@@ -395,8 +395,9 @@ function FilePreview({
   return (
     <div className="file-preview">
       {location && <p className="review-pointer" ref={focusReview} tabIndex={-1}>
-        审查位置{location.line && " · 第 " + location.line + " 行"}　
-        {draft ? "已保留编辑中的草稿，行号可能已变化。" : "显示当前工作区，内容可能与审查时不同。"}
+        {location.origin === "test" ? "测试报错位置" : "审查位置"}{location.line && " · 第 " + location.line + " 行"}。
+        {draft ? "已保留编辑中的草稿，行号可能已变化。" :
+          location.origin === "test" ? "显示当前工作区，内容可能与测试时不同。" : "显示当前工作区，内容可能与审查时不同。"}
       </p>}
       <div className="preview-bar" onKeyDown={event => {
         if (event.key === "Escape" && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
@@ -521,7 +522,7 @@ function FilePreview({
 
 export default function ProjectArtifacts({ projectId, projectStatus, version, restored, onSave, onDirtyChange, location, focusLocation }: Props & {
   restored?: number; onSave?: () => void; onDirtyChange?: (dirty: boolean) => void;
-  location?: ReviewLocation;
+  location?: SourceLocation;
   focusLocation?: boolean;
 }) {
   // Keep source code in this project's component only, never in browser storage.
@@ -530,7 +531,7 @@ export default function ProjectArtifacts({ projectId, projectStatus, version, re
   useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
 
   const [files, setFiles] = useState<Artifact[]>([]);
-  const [opened, setOpened] = useState<{ path: string; review?: ReviewLocation }>({ path: "" });
+  const [opened, setOpened] = useState<{ path: string; review?: SourceLocation }>({ path: "" });
   const { path: selected, review } = opened;
   const [fileQuery, setFileQuery] = useState("");
   const grid = useRef<HTMLDivElement>(null);
@@ -609,7 +610,7 @@ export default function ProjectArtifacts({ projectId, projectStatus, version, re
       {!version && zip.result}
       {error && <p role="alert" className="error-note artifact-note">文件列表加载失败，请刷新文件。{error}</p>}
       {review && !activePath && !loading && !error && <p role="alert" className="error-note artifact-note">
-        当前成果文件中找不到审查指向的文件 <code>{review.path}</code>。请核对路径或刷新文件。
+        当前成果文件中找不到{review.origin === "test" ? "测试报错" : "审查"}指向的文件 <code>{review.path}</code>。请核对路径或刷新文件。
       </p>}
       {drafts.size > 0 && <div className="artifact-drafts" role="group" aria-label="编辑中的文件">
         <span>编辑中 · 仅当前页面保留</span>

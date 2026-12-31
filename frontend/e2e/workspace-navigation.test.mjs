@@ -108,6 +108,34 @@ test("project navigation, diagnostics and draft protection", { timeout: 45000 },
   });
 
   const task = { id: "t1", agent_role: "test", title: "业务测试", dependency_ids: [] };
+  await t.test("pytest locations are bounded, deduplicated and opened only through the file inventory", async s => {
+    const output = [
+      "tests/test_app.py:194: in test_board", "E   KeyError: 5", "src/backend/tests/test_app.py:194: KeyError",
+      "  ./app.py:2: in read_state", "/tmp/private.py:3: in test", "C:\\user\\a.py:4: in main",
+      "../escape.py:5: in main", "tests/%2e%2e/private.py:6: in main", "src/frontend/app.py:7: in main",
+      "tests/index.py:0: in test", "https://example.invalid/test.py:9: in forge", "tests/file.py:12345678: too big",
+    ].join("\r\n");
+    const { page, tab } = await open(s, { status: "failed", tasks: [
+      { ...task, status: "failed", output_data: { passed: 59, failed: 2, skipped: 0, total: 61, report_valid: true, output } },
+    ] }, "/quality", "开始\r\n读取票据状态\r\n完成");
+    const reads = [];
+    page.on("request", req => {
+      if (req.url().includes("/artifacts/file?")) reads.push(new URL(req.url()).searchParams.get("path"));
+    });
+    const group = page.getByRole("group", { name: "测试报错位置" });
+    await group.getByText(/核对对象的字段名和数组下标/).waitFor();
+    assert.equal(await group.getByRole("button").count(), 2);
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await group.getByRole("button", { name: /test_app.py:194/ }).click();
+    await page.getByText(/找不到测试报错指向的文件/).waitFor();
+    assert.deepEqual(reads, []);
+    await tab("测试与审查").click();
+    await group.getByRole("button", { name: "定位报错 · app.py:2", exact: true }).press("Enter");
+    await page.getByText(/测试报错位置 · 第 2 行/).waitFor();
+    await page.getByLabel("文件源码").locator("mark", { hasText: "读取票据状态" }).waitFor();
+    assert.deepEqual(reads, [path]);
+  });
+
   await t.test("review issues navigate only to indexed sources, keeping drafts and CRLF line numbers", async s => {
     const issues = [
       { file: "backend/app.py", line: "L122-L127" }, { file: path, line: 800 },

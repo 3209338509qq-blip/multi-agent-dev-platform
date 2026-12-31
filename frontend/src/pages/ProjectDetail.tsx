@@ -6,7 +6,7 @@ import RunHistory from "./RunHistory";
 import { backendStage, runUsage, type BackendProgress } from "./runTimeline";
 import RunBudget from "./RunBudget";
 import QualityPanel from "./QualityPanel";
-import ProjectArtifacts from "./ProjectArtifacts";
+import ProjectArtifacts, { type SourceLocation } from "./ProjectArtifacts";
 import ProjectNavigation from "./ProjectNavigation";
 import ProjectActivity from "./ProjectActivity";
 import type { ProjectView, ReusableBrief } from "../useHashRoute";
@@ -113,7 +113,7 @@ export default function ProjectDetail({ projectId, find, view, viewRequest, star
   const [restored, setRestored] = useState(0);
   const [selectedId, setSelectedId] = useState("");
   const [inspection, setInspection] = useState(0);
-  const [location, setLocation] = useState<{ path: string; line?: number; request: number }>();
+  const [location, setLocation] = useState<SourceLocation>();
   const onShowRuns = useCallback(() => onView("runs"), [onView]);
   const { usage, activeSkills, failure, stages } = useMemo(() => summarizeRun(events), [events]);
 
@@ -452,8 +452,8 @@ export default function ProjectDetail({ projectId, find, view, viewRequest, star
           workspaceRevision={saved + restored} onRestore={() => { setRestored(n => n + 1); void load(); }} />}
         {(view === "quality" || location) && <div hidden={view !== "quality"}>
           <QualityPanel tasks={tasks} projectId={projectId}
-          onLocate={(path, line) => {
-            setLocation(prev => ({ path, line, request: (prev?.request ?? 0) + 1 }));
+          onLocate={(path, line, origin = "review") => {
+            setLocation(prev => ({ path, line, origin, request: (prev?.request ?? 0) + 1 }));
             onView("files");
           }} />
         </div>}

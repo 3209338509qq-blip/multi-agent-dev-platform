@@ -22,6 +22,15 @@
 }
 .quality-result + .quality-result { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
 .quality-counts { display: flex; flex-wrap: wrap; gap: 6px 14px; font-variant-numeric: tabular-nums; }
+.pytest-locations { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+.pytest-locations button {
+  justify-self: start;
+  max-width: 100%;
+  min-height: 44px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
 .review-filters, .review-matches, .review-location {
   display: flex;
   align-items: center;

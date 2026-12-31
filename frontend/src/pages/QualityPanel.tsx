@@ -11,12 +11,13 @@ const states: Record<string, string> = {
 
 const asText = (value: unknown) => typeof value === "string" ? value.trim() : "";
 
-function TestResult({ data }: { data: Record<string, unknown> }) {
+function TestResult({ data, onLocate }: { data: Record<string, unknown>; onLocate?: Locate }) {
   const { passed, failed, skipped, total, exit_code, phase, smoke_only, report_valid } = data;
   const counts = [passed, failed, skipped, total];
   const valid = report_valid === true && counts.every(n => typeof n === "number" && Number.isSafeInteger(n) && n >= 0)
     && Number(passed) + Number(failed) + Number(skipped) === total;
   const output = asText(data.output);
+  const targets = onLocate && valid && Number(failed) > 0 ? pytestLocations(output) : [];
   return <>
     {(data.sandbox === "docker" || data.sandbox === "local") &&
       <small>执行环境 · {data.sandbox === "docker" ? "Docker 容器" : "本地 Python 虚拟环境"}</small>}
@@ -29,13 +30,22 @@ function TestResult({ data }: { data: Record<string, unknown> }) {
       </div> : report_valid === undefined && counts.every(n => n === undefined)
         ? <p>暂无测试统计</p> : <p className="quality-warning">测试报告缺失或无效。</p>}
     {typeof exit_code === "number" && <small>退出码 {exit_code}</small>}
+    {targets.length > 0 && <div className="pytest-locations" role="group" aria-label="测试报错位置">
+      {/\bKeyError:\s*\d+\s*$/m.test(output) && <p className="quality-warning">
+        检测到数字键 KeyError。若此处读取 JSON，请核对对象的字段名和数组下标。
+      </p>}
+      {targets.map(({ path, line, label }) => <button key={label} type="button" className="button compact"
+        onClick={() => onLocate?.(path, line, "test")}>
+        定位报错 · {label}
+      </button>)}
+    </div>}
     {output && <details className="task-diagnostic">
       <summary>查看测试诊断</summary><pre>{output}</pre>
     </details>}
   </>;
 }
 
-type Locate = (path: string, line?: number) => void;
+type Locate = (path: string, line?: number, origin?: "test" | "review") => void;
 const severity = new Map([["high", "高"], ["medium", "中"], ["low", "低"], ["other", "其他"]]);
 
 // Review excerpts use paths relative to src/. The file browser checks the
@@ -45,6 +55,23 @@ function sourcePath(file: string) {
   if (/[\\:?#\x00-\x1f\x7f]/.test(path) || path.startsWith("~") ||
       path.split("/").some(part => !part || part.startsWith("."))) return "";
   return /^(frontend|backend)\//.test(path) ? "src/" + path : path;
+}
+
+// Treat pytest output as untrusted text. Only relative Python paths can
+// become in-app targets. The artifact viewer still checks the file index.
+function pytestLocations(output: string) {
+  const rows = new Map<string, { path: string; line: number; label: string }>();
+  for (const raw of output.split(/\r?\n/)) {
+    const match = /^([\p{L}\p{M}\p{N}._/-]+\.py):([1-9]\d{0,6}):(?:\s|$)/u.exec(raw.trimStart());
+    if (!match) continue;
+    const file = sourcePath(match[1]);
+    if (!file || (file.startsWith("src/") && !file.startsWith("src/backend/"))) continue;
+    const relative = file.replace(/^src\/backend\//, "");
+    const label = relative + ":" + match[2];
+    rows.set(label, { path: "src/backend/" + relative, line: Number(match[2]), label });
+    if (rows.size === 6) break;
+  }
+  return [...rows.values()];
 }
 
 function firstLine(line: string) {

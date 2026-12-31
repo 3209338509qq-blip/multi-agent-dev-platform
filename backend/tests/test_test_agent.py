@@ -41,6 +41,24 @@ async def test_real_pytest_outcomes(tmp_path, source, expected, passed, failed):
     assert result.output_data["failed"] == failed
 
 
+async def test_failed_pytest_points_at_workspace_source_without_exposing_temp_paths(tmp_path):
+    result = await run_suite(tmp_path, "def test_state():\n    assert {'state': 'used'}[5]\n")
+    output = result.output_data["output"]
+    assert result.status == TaskStatus.FAILED and "KeyError: 5" in output
+    assert "tests/test_generated.py:2:" in output and ".madp-pytest-" not in output
+
+
+def test_diagnostic_mapping_only_uses_this_temporary_copy(tmp_path):
+    from app.agents.test_agent import _local_diagnostics
+
+    actual, link = tmp_path / "work", tmp_path / "alias"
+    actual.mkdir()
+    link.symlink_to(actual, target_is_directory=True)
+    for root in (actual, link):
+        log = f"{root}/src/backend/tests/test_api.py:9: KeyError\n{root}/venv/bin/python\n{root}-other/test.py"
+        assert _local_diagnostics(log, link) == f"src/backend/tests/test_api.py:9: KeyError\n<test>/venv/bin/python\n{root}-other/test.py"
+
+
 async def test_local_pytest_uses_a_clean_exportable_copy_on_every_run(tmp_path):
     from app.services.artifacts import workspace_revision
 
