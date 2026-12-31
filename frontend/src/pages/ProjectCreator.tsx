@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { createProject, listSkills, type AgentSkill } from "../api";
+import { createProject, errorMessage, listSkills, newSubmissionKey, type AgentSkill } from "../api";
 import Icon from "../components/Icon";
 import { PRESETS, type Preset } from "../templates/presets";
 import type { ReusableBrief } from "../useHashRoute";
@@ -9,7 +9,8 @@ import ScenarioPreview from "./ScenarioPreview";
 import TemplateGallery, { matchingTemplates, TemplateSearch } from "./TemplateGallery";
 import "./ProjectCreator.css";
 
-type Draft = { name: string; requirement: string; skillIds: string[] | null };
+type Submission = { key: string; skills: string[] };
+type Draft = { name: string; requirement: string; skillIds: string[] | null; submission?: Submission };
 const DRAFT_KEY = "madp:project-draft:v1";
 
 // The textarea selection API counts every line break as one LF, including
@@ -26,7 +27,11 @@ function readDraft(): Draft | null {
           (!Array.isArray(data.skillIds) || data.skillIds.some((id: unknown) => typeof id !== "string")))) {
       return null;
     }
-    return { ...data, requirement: editorText(data.requirement) };
+    const { submission } = data;
+    const valid = typeof submission?.key === "string" && /^[0-9a-f]{32}$/.test(submission.key) &&
+      Array.isArray(submission.skills) && submission.skills.every((id: unknown) => typeof id === "string");
+    return { name: data.name, requirement: editorText(data.requirement), skillIds: data.skillIds,
+      submission: valid ? submission : undefined };
   } catch {
     return null;
   }
@@ -166,6 +171,8 @@ export default function ProjectCreator({ onOpen, supportsSkills, empty, onDirtyC
   }>();
   const [name, setName] = useState(initialDraft?.name ?? "");
   const [req, setReq] = useState(initialDraft?.requirement ?? "");
+  const [sent, setSent] = useState(initialDraft?.submission ? initialDraft : undefined);
+  const retry = sent?.name === name && sent.requirement === req ? sent.submission : undefined;
   const [draftMessage, setDraftMessage] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -179,6 +186,7 @@ export default function ProjectCreator({ onOpen, supportsSkills, empty, onDirtyC
   const endpoints = useEndpoints(req);
   const missing = !name.trim() ? "请填写项目名称" : !hasRequirement ? "请填写软件需求" : "";
   const mounted = useRef(false);
+  const submitting = useRef(false);
   const toggle = useRef<HTMLButtonElement>(null);
   const file = useRef<HTMLInputElement>(null);
   const pick = useRef<HTMLButtonElement>(null);
@@ -197,8 +205,12 @@ export default function ProjectCreator({ onOpen, supportsSkills, empty, onDirtyC
   }, []);
 
   useEffect(() => {
+    if (!retry) {
+      setSent(undefined);
+      setError("");
+    }
     if (hasDraft) {
-      const { saved, message } = saveDraft({ name, requirement: req, skillIds: selectedSkillIds });
+      const { saved, message } = saveDraft({ name, requirement: req, skillIds: selectedSkillIds, submission: retry });
       setDraftMessage(message);
       onDirtyChange(!saved);
     } else {
@@ -206,10 +218,11 @@ export default function ProjectCreator({ onOpen, supportsSkills, empty, onDirtyC
       setDraftMessage("");
       onDirtyChange(false);
     }
-  }, [hasDraft, name, req, selectedSkillIds, onDirtyChange]);
+  }, [hasDraft, name, req, selectedSkillIds, retry, onDirtyChange]);
 
   function clearDraft() {
     discardDraft();
+    setSent(undefined);
     setSource(undefined);
     setPrevious(undefined);
     setLastApplied(undefined);
@@ -290,22 +303,30 @@ export default function ProjectCreator({ onOpen, supportsSkills, empty, onDirtyC
   }, [supportsSkills, showCreate]);
 
   const handleCreate = async () => {
-    if (loading || skillsLoading || missing || source) return;
+    if (submitting.current || loading || skillsLoading || missing || source) return;
+    submitting.current = true;
     setLoading(true);
     setError("");
     try {
+      // Bind the key to the exact skills sent, even if the catalog changes on reload.
+      const submission = retry ?? { key: newSubmissionKey(), skills: skillIds };
+      const draft = { name, requirement: req, skillIds: selectedSkillIds, submission };
+      setSent(draft);
+      // Persist before sending so an immediate reload can recover the same request.
+      saveDraft(draft);
       const p = await createProject({
         name, requirement: req,
-        ...(skillIds.length ? { config: { skill_ids: skillIds } } : {}),
-      });
+        ...(submission.skills.length ? { config: { skill_ids: submission.skills } } : {}),
+      }, submission.key);
       // A late response must not redirect a different project or erase a newer draft.
       if (!mounted.current) return;
       clearDraft();
       setShowCreate(false);
       onOpen(p.id);
     } catch (err) {
-      if (mounted.current) setError(String(err));
+      if (mounted.current) setError(errorMessage(err));
     } finally {
+      submitting.current = false;
       if (mounted.current) setLoading(false);
     }
   };
@@ -392,7 +413,9 @@ export default function ProjectCreator({ onOpen, supportsSkills, empty, onDirtyC
               <legend>Agent 技能</legend>
               {skillsLoading ? <p className="subtle" role="status">正在读取技能…</p> : skillError && (
                 <div className="actions">
-                  <p className="subtle" role="status">技能目录不可用，直接创建将不启用技能。</p>
+                  <p className="subtle" role="status">
+                    {retry ? "技能目录不可用，可按上次提交重试。" : "技能目录不可用，直接创建将不启用技能。"}
+                  </p>
                   <button type="button" className="button compact" onClick={() => window.dispatchEvent(new Event("madp:skills-changed"))}>重试加载技能</button>
                 </div>
               )}
@@ -401,9 +424,10 @@ export default function ProjectCreator({ onOpen, supportsSkills, empty, onDirtyC
                   <input
                     type="checkbox" id={"skill-" + skill.name}
                     checked={skillIds.includes(skill.name)}
-                    onChange={event => setSelectedSkillIds(
-                      event.target.checked ? [...skillIds, skill.name] : skillIds.filter(id => id !== skill.name),
-                    )}
+                    onChange={event => {
+                      setSent(undefined);
+                      setSelectedSkillIds(event.target.checked ? [...skillIds, skill.name] : skillIds.filter(id => id !== skill.name));
+                    }}
                   />
                   <span><strong>{skill.title}</strong><small>{skill.description}</small></span>
                 </label>
@@ -411,6 +435,17 @@ export default function ProjectCreator({ onOpen, supportsSkills, empty, onDirtyC
             </fieldset>
           )}
           {error && <p role="alert" className="error-note">{error}</p>}
+          {retry && !loading && <div className="actions">
+            <p className="subtle" role="status">
+              上次创建尚未确认。重试将沿用上次提交的 {retry.skills.length} 项技能，已创建的项目会直接打开。修改内容后将按新项目提交。
+            </p>
+            <button type="button" className="button compact" onClick={() => {
+              if (window.confirm("上次提交可能已创建项目，请先核对项目列表。保留草稿并按当前技能重新提交，可能产生重复项目。继续吗？")) {
+                setError("");
+                setSent(undefined);
+              }
+            }}>改为新提交</button>
+          </div>}
           <div className="actions creator-actions">
             <button type="submit" disabled={loading || skillsLoading || !!missing || !!source} className="button primary">{loading ? "创建中..." : "创建项目"}</button>
             <button type="button" disabled={loading} onClick={() => { setShowCreate(false); toggle.current?.focus(); }} className="button">收起</button>

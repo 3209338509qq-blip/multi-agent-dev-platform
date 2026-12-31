@@ -10,7 +10,7 @@ test("delivery filters keep run numbers, snapshot targets and per-version drafts
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 320, height: 860 }, colorScheme: "dark", reducedMotion: "reduce" });
   page.setDefaultTimeout(5000);
-  const errors = [], requests = [], writes = [];
+  const errors = [], requests = [], writes = [], forkKeys = [];
   page.on("pageerror", error => errors.push(error.message));
   let revision = 0;
   let zipHeaders = {};
@@ -35,7 +35,9 @@ test("delivery filters keep run numbers, snapshot targets and per-version drafts
         path: "app.py", status: "modified", patch: "+fresh-" + ++revision, workspace_revision: "revision-" + revision,
       }] });
       case "/deliveries/11/restore-file": return json({ status: "ok", path: "app.py", seq: 11 });
-      case "/deliveries/9/fork": return route.fulfill({ status: 409, json: { detail: "副本重名" } });
+      case "/deliveries/9/fork":
+        forkKeys.push(request.headers()["idempotency-key"]);
+        return route.fulfill({ status: 409, json: { detail: "副本重名" } });
       default: return route.fulfill({ status: 404, json: {} });
     }
   });
@@ -166,5 +168,30 @@ test("delivery filters keep run numbers, snapshot targets and per-version drafts
   await rows.getByText(/已恢复到工作区/).waitFor();
   assert.equal(writes.length, 2);
   assert.deepEqual(writes[1], ["/deliveries/11/restore-file", { path: "app.py", expected_revision: "revision-2" }]);
+  // The project owns each fork draft, including while the history view is unmounted.
+  const tab = name => page.getByRole("button", { name, exact: true });
+  await tab("任务协作").click();
+  assert(await page.evaluate(() => !window.dispatchEvent(new Event("beforeunload", { cancelable: true }))));
+  page.once("dialog", popup => popup.dismiss());
+  await page.getByRole("button", { name: /返回列表/ }).click();
+  await page.waitForURL(url => url.hash === "#/projects/demo");
+  await tab("交付记录").click();
+  await search.fill("#4");
+  assert.equal(await goal.inputValue(), "保留第 4 次的草稿");
+  await button("创建并打开副本").click();
+  await rows.getByRole("alert").filter({ hasText: "副本重名" }).waitFor();
+  assert.match(forkKeys[0], /^[a-f0-9]{32}$/);
+  assert.deepEqual(forkKeys, [forkKeys[0], forkKeys[0]]);
+  await goal.fill("新的项目需求");
+  await button("创建并打开副本").click();
+  await rows.getByRole("alert").filter({ hasText: "副本重名" }).waitFor();
+  assert.notEqual(forkKeys[0], forkKeys[2]);
+  for (const run of [4, 1]) {
+    await search.fill("#" + run);
+    page.once("dialog", popup => popup.accept());
+    await button("放弃副本草稿").click();
+    assert.equal(await goal.inputValue(), "");
+  }
+  assert(await page.evaluate(() => window.dispatchEvent(new Event("beforeunload", { cancelable: true }))));
   assert.deepEqual(errors, []);
 });

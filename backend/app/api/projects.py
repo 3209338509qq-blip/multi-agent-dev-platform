@@ -2,26 +2,29 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from base64 import b64encode
 from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
 import shutil
+from typing import Annotated
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
 from app import config, database
-from app.api.project_access import check_project_version, exclusive_workspace, require_project
+from app.api.project_access import check_project_version, exclusive_workspace, require_project, workspace_lock
 from app.config import get_settings as _get_settings
 from app.database import get_db
 from app.models import (
-    ACTIVE_PROJECT_STATUSES, AgentRole, AgentRun, Event, GitCommit, Project, ProjectStatus, Task, TaskDependency,
-    TaskStatus, TestResult,
+    ACTIVE_PROJECT_STATUSES, AgentRole, AgentRun, Event, GitCommit, Project, ProjectCreation, ProjectStatus,
+    Task, TaskDependency, TaskStatus, TestResult,
 )
 from app.schemas import (
     ArtifactUpdateRequest, GitHubPublishRequest, ProjectCreate, ProjectFork, ProjectOut, ProjectUpdate,
@@ -34,19 +37,44 @@ from app.services.preview_runner import preview_runner
 from app.skills import validate_skill_ids
 
 router = APIRouter(prefix="/api/projects", tags=["projects"])
+CreationKey = Annotated[str | None, Header(pattern=r"^[0-9a-f]{32}$")]
 
 
 @router.post("", response_model=ProjectOut, status_code=201)
-async def create_project(body: ProjectCreate):
+async def create_project(body: ProjectCreate, *, idempotency_key: CreationKey = None):
     if {"iterations", "github_url", "forked_from"}.intersection(body.config):
         raise HTTPException(422, "迭代历史、交付来源与 GitHub 链接由平台维护")
+    return await _create_once(body, idempotency_key)
+
+
+async def _create_once(
+    body: ProjectCreate, idempotency_key: str | None, source: tuple[Path, str] | None = None,
+):
+    if idempotency_key is None:
+        return await _create_workspace_project(body, source)
+
+    # Only serialize retries of this submission. Different projects can still
+    # prepare their workspaces concurrently. No requirement text in the receipt.
+    payload = json.dumps(body.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+    fingerprint = sha256(payload.encode()).hexdigest()
+    async with workspace_lock("create:" + idempotency_key):
+        async with database.async_session_factory() as db:
+            receipt = await db.get(ProjectCreation, idempotency_key)
+            if receipt is not None:
+                if receipt.fingerprint != fingerprint:
+                    raise HTTPException(409, "本次提交的内容已变化，请核对项目列表和草稿。")
+                return await require_project(db, receipt.project_id)
+        return await _create_workspace_project(
+            body, source, receipt=ProjectCreation(request_id=idempotency_key, fingerprint=fingerprint),
+        )
+
+
+def _validate_creation_skills(body: ProjectCreate) -> None:
     if "skill_ids" in body.config:
         try:
             validate_skill_ids(body.config["skill_ids"])
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
-
-    return await _create_workspace_project(body)
 
 
 def _seed_workspace(root: Path, files: dict[str, bytes]):
@@ -55,7 +83,13 @@ def _seed_workspace(root: Path, files: dict[str, bytes]):
         workspace_files.create_binary(root, Path(name), data)
 
 
-async def _create_workspace_project(body: ProjectCreate, files: dict[str, bytes] | None = None):
+async def _create_workspace_project(
+    body: ProjectCreate, source: tuple[Path, str] | None, *, receipt: ProjectCreation | None = None,
+):
+    _validate_creation_skills(body)
+    files = await deliveries.snapshot(*source) if source else {}
+    if source and not files:
+        raise HTTPException(409, "此交付没有可复制的成果文件")
     settings = _get_settings()
     project_id = _generate_id()
     workspace_path = Path(settings.workspace_root) / "projects" / project_id
@@ -66,9 +100,12 @@ async def _create_workspace_project(body: ProjectCreate, files: dict[str, bytes]
     except OSError as exc:
         raise HTTPException(409, "无法创建项目目录，请检查工作区及写入权限") from exc
     try:
-        await run_in_threadpool(_seed_workspace, workspace_path, files or {})
+        await run_in_threadpool(_seed_workspace, workspace_path, files)
         async with event_bus.transaction() as (db, events):
             project = await _insert_project(body, db, project_id, workspace_path, settings.task_max_retries)
+            if receipt is not None:
+                receipt.project_id = project_id
+                db.add(receipt)
             events.append(BusEvent(
                 type=PROJECT_CREATED, project_id=project_id,
                 payload={"name": body.name, "task_count": 1},
@@ -189,7 +226,7 @@ async def delete_project(project_id: str, request: Request, expected_updated_at:
         task_ids = select(Task.id).where(Task.project_id == project_id)
         await db.execute(delete(TaskDependency).where(TaskDependency.task_id.in_(task_ids)))
         # Existing SQLite workspaces may have foreign-key cascades disabled.
-        for model in (AgentRun, Event, TestResult, GitCommit, Task, Project):
+        for model in (AgentRun, Event, TestResult, GitCommit, Task, ProjectCreation, Project):
             key = model.id if model is Project else model.project_id
             await db.execute(delete(model).where(key == project_id))
         await db.commit()
@@ -251,8 +288,12 @@ async def download_artifacts(project_id: str, path: str | None = None, db: Async
 
 async def _artifacts(project_id, db, mode, path=""):
     project = await require_project(db, project_id)
+    workspace_path = project.workspace_path
+    # Git and filesystem operations can outlast a whole HTTP request. Once
+    # authorized, keep the path/commit, not a connection or a read transaction.
+    await db.rollback()
     return await run_in_threadpool(
-        artifacts.artifacts, _get_settings().workspace_root, project.id, project.workspace_path, mode, path
+        artifacts.artifacts, _get_settings().workspace_root, project_id, workspace_path, mode, path
     )
 
 
@@ -274,7 +315,9 @@ async def _delivery_source(db: AsyncSession, project_id: str, seq: int) -> tuple
     if not project:
         raise HTTPException(404, "项目不存在")
     commit = await deliveries.delivery_commit(db, project_id, seq)
-    return _resolve_project_workspace(project), commit
+    repo = _resolve_project_workspace(project)
+    await db.rollback()
+    return repo, commit
 
 
 async def _delivery_files(db: AsyncSession, project_id: str, seq: int) -> dict[str, bytes]:
@@ -282,17 +325,16 @@ async def _delivery_files(db: AsyncSession, project_id: str, seq: int) -> dict[s
 
 
 @router.post("/{project_id}/deliveries/{seq}/fork", response_model=ProjectOut, status_code=201)
-async def fork_delivery(project_id: str, seq: int, body: ProjectFork, db: AsyncSession = Depends(get_db)):
+async def fork_delivery(
+    project_id: str, seq: int, body: ProjectFork, db: AsyncSession = Depends(get_db),
+    idempotency_key: CreationKey = None,
+):
     repo, commit = await _delivery_source(db, project_id, seq)
-    files = await deliveries.snapshot(repo, commit)
-    if not files:
-        raise HTTPException(409, "此交付没有可复制的成果文件")
     project = ProjectCreate(
         name=body.name, requirement=body.requirement,
         config={"forked_from": {"project_id": project_id, "seq": seq, "commit": commit}},
     )
-    await db.rollback()  # release the source snapshot before starting a new transaction
-    return await _create_workspace_project(project, files)
+    return await _create_once(project, idempotency_key, (repo, commit))
 
 
 @router.get("/{project_id}/deliveries/{seq}/artifacts")
@@ -321,6 +363,24 @@ async def download_delivery(
     return await _zip_attachment(f"project-{project_id}-delivery-{seq}.zip", data, source[1])
 
 
+async def _reserve_workspace_change(db: AsyncSession, project_id: str, expected: datetime) -> None:
+    """Invalidate destructive actions from older tabs before publishing a file.
+
+    The caller holds exclusive_workspace. A DB failure must leave the file
+    untouched. A later disk error can only require refreshing the project.
+    """
+    try:
+        claimed = await db.scalar(update(Project).where(
+            Project.id == project_id, Project.updated_at == expected,
+            Project.status.not_in(ACTIVE_PROJECT_STATUSES),
+        ).values(updated_at=datetime.now(timezone.utc)).returning(Project.id))
+        if not claimed:
+            raise HTTPException(409, "项目已变化，请刷新工作区后再操作。")
+        await db.commit()
+    except SQLAlchemyError as exc:
+        raise HTTPException(503, "无法记录项目版本，文件未写入。请稍后重试。") from exc
+
+
 @router.put("/{project_id}/artifacts/file", dependencies=[Depends(exclusive_workspace)])
 async def update_artifact(project_id: str, body: ArtifactUpdateRequest, request: Request):
     path = body.path
@@ -343,14 +403,16 @@ async def update_artifact(project_id: str, body: ArtifactUpdateRequest, request:
             raise HTTPException(409, "项目正在运行中，请先停止后再编辑文件")
 
         workspace = _resolve_project_workspace(project)
+        expected = project.updated_at
         try:
-            preview = await run_in_threadpool(
-                artifacts.artifacts, _get_settings().workspace_root, project.id, project.workspace_path, "preview", path
-            )
+            preview = await _artifacts(project_id, db, "preview", path)
         except HTTPException as exc:
             if body.expected_revision is not None and exc.status_code in (404, 413, 415):
                 raise HTTPException(409, "文件已删除或不再可编辑，请检查工作区。") from exc
             raise
+        if body.expected_revision is not None and body.expected_revision != preview["revision"]:
+            raise HTTPException(409, "文件已变化，请核对最新内容后再保存。")
+        await _reserve_workspace_change(db, project_id, expected)
         try:
             await run_in_threadpool(
                 workspace_files.write_bytes, workspace, Path(path), encoded, create=False,
@@ -379,9 +441,11 @@ async def restore_delivery_file(project_id: str, seq: int, body: RestoreFileRequ
         if project.status in ACTIVE_PROJECT_STATUSES:
             raise HTTPException(409, "项目正在运行中，请先停止后再恢复文件")
 
+        expected = project.updated_at
         repo, commit = await _delivery_source(db, project_id, seq)
         files = await deliveries.snapshot(repo, commit, path=body.path)
         data = files[body.path]
+        await _reserve_workspace_change(db, project_id, expected)
         try:
             await run_in_threadpool(
                 workspace_files.write_bytes, repo, Path(body.path), data, create=True,
@@ -408,8 +472,8 @@ async def diff_delivery(
 ):
     if base_seq is not None and base_seq >= seq:
         raise HTTPException(422, "请选择更早的交付记录进行比较")
-    repo, commit = await _delivery_source(db, project_id, seq)
     base_commit = await deliveries.delivery_commit(db, project_id, base_seq) if base_seq is not None else None
+    repo, commit = await _delivery_source(db, project_id, seq)
     changes = await deliveries.compare_commits(repo, commit, base_commit)
     return JSONResponse(changes, headers={"Cache-Control": "no-store"})
 
@@ -439,6 +503,8 @@ async def preview_start(project_id: str, mode: str = "auto", db: AsyncSession = 
     if project.status in ACTIVE_PROJECT_STATUSES:
         raise HTTPException(409, "请等待项目运行结束后再试跑")
     workspace = _resolve_project_workspace(project)
+    # Release the read-only connection before dependency installation and process startup.
+    await db.rollback()
     try:
         return await preview_runner.start(project_id, workspace, mode=mode, python=_get_settings().test_python)
     except ValueError as exc:
@@ -450,6 +516,7 @@ async def preview_start(project_id: str, mode: str = "auto", db: AsyncSession = 
 @router.post("/{project_id}/preview/stop")
 async def preview_stop(project_id: str, db: AsyncSession = Depends(get_db)):
     await require_project(db, project_id)
+    await db.rollback()
     return await preview_runner.stop(project_id)
 
 
@@ -471,15 +538,17 @@ async def publish_project_to_github(
         raise HTTPException(503, "请先安装 GitHub CLI 并执行 gh auth login")
     commit = await deliveries.delivery_commit(db, project_id, None)
     if commit:
-        files = await deliveries.snapshot(_resolve_project_workspace(project), commit)
+        repo = _resolve_project_workspace(project)
+        await db.rollback()
+        files = await deliveries.snapshot(repo, commit)
         data = await asyncio.to_thread(deliveries.archive, files)
     else:
         data = await _artifacts(project_id, db, "zip")
     repo_url = await publish_snapshot(gh, data, body)
-    cfg = dict(project.config or {})
     if repo_url:
-        cfg["github_url"] = repo_url
-        project.config = cfg
+        # Re-read after the external command. The workspace lock is still held.
+        project = await require_project(db, project_id)
+        project.config = {**(project.config or {}), "github_url": repo_url}
         await db.commit()
     return {"repo_url": repo_url, "repo_name": body.repo_name, "private": body.private, "output": repo_url}
 

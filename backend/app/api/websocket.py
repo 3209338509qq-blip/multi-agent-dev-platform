@@ -5,17 +5,19 @@ import asyncio
 import logging
 
 from anyio import CancelScope
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
 
 from app import database
-from app.services.event_bus import EVENT_PAGE_SIZE, Event, event_bus, read_project_events
+from app.services.event_bus import EVENT_PAGE_SIZE, MAX_EVENT_CURSOR, Event, event_bus, read_project_events
 
 logger = logging.getLogger("madp.api.websocket")
 router = APIRouter(tags=["websocket"])
 
 
 @router.websocket("/ws/projects/{project_id}")
-async def project_events_ws(websocket: WebSocket, project_id: str, after_seq: int = 0):
+async def project_events_ws(
+    websocket: WebSocket, project_id: str, after_seq: int = Query(0, ge=0, le=MAX_EVENT_CURSOR),
+):
     await websocket.accept()
     events_available = asyncio.Event()
     events_available.set()
@@ -34,14 +36,14 @@ async def project_events_ws(websocket: WebSocket, project_id: str, after_seq: in
             if receive in done:
                 try:
                     message = receive.result()
-                except ValueError:
+                except (ValueError, KeyError):  # malformed JSON or a non-text frame
                     message = None
                 if isinstance(message, dict):
                     if message.get("type") == "ping":
                         await websocket.send_json({"type": "pong"})
                     elif message.get("type") == "subscribe":
                         requested = message.get("after_seq", 0)
-                        if type(requested) is int and requested >= 0:
+                        if type(requested) is int and 0 <= requested <= MAX_EVENT_CURSOR:
                             after_seq = requested
                             events_available.set()
                 receive = asyncio.create_task(websocket.receive_json())

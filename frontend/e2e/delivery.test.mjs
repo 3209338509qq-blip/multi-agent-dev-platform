@@ -237,6 +237,34 @@ describe("integrated demo with FastAPI, SQLite, Vite and " + browserType.name(),
     await page.getByText("第 1 / 2 页").waitFor();
     await page.reload();
     await page.locator('.project-list[data-layout="list"]').waitFor();
+
+    // A committed create can lose its response on the way back to the browser.
+    // Reload the draft and retry against the real API, not a stubbed receipt.
+    await button("新建项目").click();
+    await page.locator("#project-name").fill("断线重试");
+    await page.locator("#project-requirement").fill("验收创建时断线");
+    let created;
+    const keys = [];
+    await page.route("**/api/projects", async route => {
+      keys.push(route.request().headers()["idempotency-key"]);
+      if (keys.length > 1) return route.continue();
+      const result = await route.fetch();
+      created = await json(result, 201);
+      return route.abort();
+    });
+    await button("创建项目").click();
+    await page.getByText(/上次创建尚未确认/).waitFor();
+    await page.reload();
+    await page.getByText(/上次创建尚未确认/).waitFor();
+    assert.equal(await page.locator("#project-name").inputValue(), "断线重试");
+    await button("创建项目").click();
+    await page.getByRole("heading", { name: "断线重试" }).waitFor();
+    assert.equal(new URL(page.url()).hash, "#/projects/" + created.id);
+    assert.match(keys[0], /^[a-f0-9]{32}$/);
+    assert.deepEqual(keys, [keys[0], keys[0]]);
+    assert.equal(await page.evaluate(() => sessionStorage.getItem("madp:project-draft:v1")), null);
+    const projects = await json(await page.request.get("/api/projects"));
+    assert.equal(projects.filter(p => p.name === "断线重试").length, 1);
   });
 
   scenario("concurrent project edits merge selected fields without losing the latest plan", async s => {
@@ -320,7 +348,7 @@ describe("integrated demo with FastAPI, SQLite, Vite and " + browserType.name(),
     s.after(() => page.context().close());
     const { id, name } = await createProject(page, "详情恢复验收", "等待网络恢复");
     let offline = true;
-    await page.route("**" + projectAPI(id), (route) => offline
+    await page.route("**" + projectAPI(id) + "?include_inputs=false", (route) => offline
       ? route.fulfill({ status: 503, json: { detail: "详情暂不可用" } })
       : route.continue());
     await page.routeWebSocket(/\/ws\/projects\//, (socket) => {

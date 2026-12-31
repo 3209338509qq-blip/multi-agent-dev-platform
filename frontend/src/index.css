@@ -142,6 +142,18 @@ h2 {
 .workspace {
   padding-block: 28px max(56px, env(safe-area-inset-bottom, 0px));
 }
+.demo-guide {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 20px;
+  margin-bottom: 18px;
+}
+.demo-guide > div { flex: 1 1 420px; min-width: 0; }
+.demo-guide p { margin: 4px 0 0; }
+.demo-guide a { min-height: 44px; text-decoration: none; }
 .page-stack {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

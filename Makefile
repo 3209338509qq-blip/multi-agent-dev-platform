@@ -23,6 +23,16 @@ test: test-backend ## 运行后端回归测试
 
 check: test-backend build test-frontend ## 后端回归、生产构建和 Chromium 验收
 
+MADP_DOCKER_TMPDIR ?= $(CURDIR)/dist/live
+ifeq ($(MADP_DOCKER_TEST),1)
+test-backend: export TMPDIR := $(MADP_DOCKER_TMPDIR)
+test-backend: docker-test-dir
+endif
+
+.PHONY: docker-test-dir
+docker-test-dir:
+	mkdir -p "$(MADP_DOCKER_TMPDIR)"
+
 test-backend: ## 后端 pytest
 	cd backend && uv run --frozen python -m pytest -v
 
@@ -130,9 +140,8 @@ verify-inventory: ## 重新部署库存台账并验收已有 ZIP（指定 RUN_DI
 test-compose-live: ## 真实模型 + Compose 完整交付与独立 Docker 验收（会调用模型）
 	cd backend && COMPOSE="$(COMPOSE)" uv run --frozen python -u ../scripts/live_compose.py
 
-test-docker: sandbox-image ## 构建镜像并运行真实 Docker 验收
-	mkdir -p dist/live
-	cd backend && TMPDIR="$(CURDIR)/dist/live" MADP_DOCKER_TEST=1 uv run --frozen python -m pytest -q tests/test_sandbox.py
+test-docker: sandbox-image docker-test-dir ## 构建镜像并运行真实 Docker 验收
+	cd backend && TMPDIR="$(MADP_DOCKER_TMPDIR)" MADP_DOCKER_TEST=1 uv run --frozen python -m pytest -q tests/test_sandbox.py
 
 .PHONY: test-webkit
 test-frontend: ## 运行 Chromium 端到端测试（需先安装浏览器）
@@ -168,6 +177,11 @@ macos-app: ## 打包 macOS 桌面应用 dist/MADP.app
 
 demo: ## 启动离线示例工作台（无需模型密钥）
 	./scripts/run-offline-demo.command
+
+.PHONY: test-demo
+test-demo: ## 从空目录验收离线演示、真实词汇测试与重启恢复
+	./scripts/run-offline-demo.command --prepare
+	node --test frontend/scripts/check-offline-demo.mjs
 
 clean: ## 清理构建产物（保留 workspace 与源码）
 	rm -rf backend/.venv frontend/node_modules frontend/dist backend/.pytest_cache

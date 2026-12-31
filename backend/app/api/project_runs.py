@@ -109,8 +109,14 @@ async def _start(project_id: str, runs: dict, expected: datetime | None, feedbac
 
 
 @router.post("/{project_id}/cancel")
-async def cancel_project(project_id: str, request: Request):
+async def cancel_project(project_id: str, request: Request, expected_updated_at: datetime | None = None):
     async with workspace_lock(project_id):
+        if expected_updated_at is not None:
+            async with database.async_session_factory() as db:
+                project = await require_project(db, project_id)
+                if project.status == ProjectStatus.CANCELLED:
+                    return {"status": "cancelled", "project_id": project_id}
+                check_project_version(project, expected_updated_at)
         running = request.app.state.project_runs.get(project_id)
         if running:
             orch, task = running

@@ -9,6 +9,7 @@ from urllib.parse import unquote
 import pytest
 from fastapi import HTTPException
 from httpx import AsyncClient, ASGITransport
+from sqlalchemy.exc import OperationalError
 
 from app import database
 from app.agents import AgentContext
@@ -242,11 +243,36 @@ async def test_history_authorizes_only_project_completion_events(history, monkey
     assert (await client.get(f"{path}/deliveries/{last}/diff")).status_code == 409
 
 
+async def test_disk_and_git_reads_release_the_db_connection(history, monkeypatch):
+    client, path, _, (first, last) = history
+    observed = set()
+    read = artifacts.artifacts
+    git = deliveries._git
+
+    def check_disk(*args, **kwargs):
+        observed.add("disk")
+        assert database.engine.sync_engine.pool.checkedout() == 0
+        return read(*args, **kwargs)
+
+    async def check_git(*args, **kwargs):
+        observed.add("git")
+        assert database.engine.sync_engine.pool.checkedout() == 0
+        return await git(*args, **kwargs)
+
+    monkeypatch.setattr(artifacts, "artifacts", check_disk)
+    monkeypatch.setattr(deliveries, "_git", check_git)
+    for suffix in ("artifacts/download", f"deliveries/{last}/download",
+                   f"deliveries/{last}/diff?base_seq={first}", f"deliveries/{last}/workspace-diff"):
+        assert (await client.get(f"{path}/{suffix}")).status_code == 200
+    assert observed == {"disk", "git"}
+
+
 async def test_publish_uses_verified_commit_even_if_workspace_is_dirty(history, monkeypatch):
     client, path, ws, _ = history
     import shutil
 
     async def capture(gh, data, body):
+        assert database.engine.sync_engine.pool.checkedout() == 0
         with zipfile.ZipFile(io.BytesIO(data)) as z:
             assert z.read("src/页面.html") == b"new\n"
             assert "src/extra.py" not in z.namelist()
@@ -304,6 +330,24 @@ async def test_fork_uses_historical_files_and_fresh_project_state(history):
     tasks = (await client.get("/api/projects/" + new["id"])).json()["tasks"]
     assert len(tasks) == 1 and tasks[0]["input_data"]["requirement"] == "保留旧版，添加搜索"
     assert (await client.post(f"/api/projects/{new['id']}/deliveries/{last}/fork", json=body)).status_code == 404
+
+
+async def test_fork_replay_never_reseeds_an_edited_copy_or_switches_versions(history):
+    client, path, ws, (first, last) = history
+    headers = {"Idempotency-Key": "f" * 32}
+    body = {"name": "复用", "requirement": "保留本地修改"}
+    url = f"{path}/deliveries/{first}/fork"
+    first_copy = await client.post(url, headers=headers, json=body)
+    assert first_copy.status_code == 201
+    root = ws.parent / first_copy.json()["id"]
+    target = root / "src/页面.html"
+    target.write_text("我的修改")
+    retry = await client.post(url, headers=headers, json=body)
+    assert retry.json() == first_copy.json()
+    assert target.read_text() == "我的修改"
+    for other in (f"{path}/deliveries/{last}/fork", "/api/projects"):
+        assert (await client.post(other, headers=headers, json=body)).status_code == 409
+    assert len((await client.get("/api/projects")).json()) == 2
 
 
 async def test_fork_copy_failure_cleans_up(history, monkeypatch):
@@ -379,6 +423,53 @@ async def test_edit_requires_matching_preview_when_revision_supplied(history):
     target.unlink()
     assert (await client.put(endpoint, json=edit)).status_code == 409
     assert not target.exists()
+
+
+@pytest.mark.parametrize("restore", [False, True])
+async def test_workspace_changes_block_stale_project_actions(history, restore):
+    client, path, ws, (_, last) = history
+    target = ws / "src/added.txt"
+    target.write_bytes(b"local")
+    old = {"expected_updated_at": (await client.get(path)).json()["updated_at"]}
+    edit = {"path": "src/added.txt", "expected_revision": sha256(b"local").hexdigest()}
+    if restore:
+        response = await client.post(f"{path}/deliveries/{last}/restore-file", json=edit)
+    else:
+        response = await client.put(path + "/artifacts/file", json={**edit, "content": "edited"})
+    assert response.status_code == 200
+    assert (await client.delete(path, params=old)).status_code == 409
+    assert (await client.post(path + "/iterate", params=old, json={"feedback": "change"})).status_code == 409
+    assert target.read_bytes() == (b"new" if restore else b"edited")
+    fresh = (await client.get(path)).json()["updated_at"]
+    assert fresh != old["expected_updated_at"]
+    assert (await client.delete(path, params={"expected_updated_at": fresh})).status_code == 200
+
+
+@pytest.mark.parametrize("restore", [False, True])
+async def test_unavailable_version_store_cannot_publish_file(history, monkeypatch, restore):
+    client, path, ws, (_, last) = history
+    target = ws / "src/added.txt"
+    target.write_bytes(b"local")
+    before = (await client.get(path)).json()["updated_at"]
+    edit = {"path": "src/added.txt", "expected_revision": sha256(b"local").hexdigest()}
+
+    async def unavailable(self):
+        raise OperationalError("UPDATE", {}, RuntimeError("sensitive database details"))
+
+    async def save():
+        if restore:
+            return await client.post(f"{path}/deliveries/{last}/restore-file", json=edit)
+        return await client.put(path + "/artifacts/file", json={**edit, "content": "edited"})
+
+    with monkeypatch.context() as patch:
+        patch.setattr(database.AsyncSession, "commit", unavailable)
+        response = await save()
+    assert response.status_code == 503
+    assert "未写入" in response.json()["detail"] and "sensitive" not in response.text
+    assert target.read_bytes() == b"local"
+    assert (await client.get(path)).json()["updated_at"] == before
+    assert (await save()).status_code == 200
+    assert target.read_bytes() == (b"new" if restore else b"edited")
 
 
 async def test_restore_rechecks_workspace_diff_including_binary_and_missing(history):

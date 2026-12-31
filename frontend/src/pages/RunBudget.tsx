@@ -1,6 +1,7 @@
 import { ROLES } from "../components/taskGraph";
 import type { Usage } from "./runTimeline";
 import "./RunBudget.css";
+import { offlineDemo } from "../workbenchMode";
 
 const format = (value: number) => value.toLocaleString("zh-CN");
 
@@ -8,6 +9,7 @@ export default function RunBudget({ used, limit, estimated, roles, startSeq, onI
   onInspect: (seq: number) => void; onSettings?: () => void;
 }) {
   const reached = limit > 0 && used >= limit;
+  if (offlineDemo) return null;
   const reported = estimated === undefined ? undefined : used - estimated;
   const remaining = !limit ? "未设上限" : used > limit ? "超出预算 " + format(used - limit)
     : reached ? "已达到预算" : "剩余 " + format(limit - used);

@@ -58,7 +58,7 @@ export default function useHashRoute() {
       const withinProject = page.type === "project" && next.type === "project" && page.id === next.id;
       if (page.type === "home" && next.type === "home") return;
       const message = page.type === "home" ? "新建项目的草稿未能暂存，离开将丢失内容。确定离开？"
-        : "离开项目将丢失未保存的文件草稿、项目信息或迭代需求，确定离开？";
+        : "离开项目将丢失未保存的文件草稿、项目信息、迭代需求或副本草稿，确定离开？";
       if (!withinProject && unsaved.current && !window.confirm(message)) {
         window.history.replaceState(null, "", event.oldURL);
         return;

@@ -108,7 +108,8 @@ type Props = {
 };
 
 export default function ProjectList({ onOpen, onDirtyChange, supportsSkills, filters, setFilters, brief }: Props) {
-  const { stats, results, error, refresh } = useProjectDirectory(filters, setFilters);
+  const [composing, setComposing] = useState(false);
+  const { stats, results, error, refresh } = useProjectDirectory(filters, setFilters, composing);
   const { query, scope, category, sort, stage } = filters;
   const term = query.trim();
   const pattern = term ? new RegExp("(" + escapeSearch(term) + ")", "iu") : undefined;
@@ -120,9 +121,16 @@ export default function ProjectList({ onOpen, onDirtyChange, supportsSkills, fil
   const pages = Math.ceil((results?.matched ?? 0) / PAGE_SIZE);
   const update = (values: Partial<Filters>) => {
     const next = { ...filters, page: 1, ...values };
-    if (!next.query.trim()) next.scope = "all";
+    // An IME can briefly clear the input while replacing selected text.
+    if (!next.query.trim() && !composing) next.scope = "all";
     if (next.category !== category) next.stage = null;
     setFilters(next);
+  };
+  const finishComposition = (value: string) => {
+    setComposing(false);
+    if (value !== query || (!value.trim() && scope === "name")) {
+      update({ query: value, scope: value.trim() ? scope : "all" });
+    }
   };
   const reveal = (values: Partial<Filters>) => {
     update(values);
@@ -149,6 +157,9 @@ export default function ProjectList({ onOpen, onDirtyChange, supportsSkills, fil
               <Icon name="search" />
               <input type="search" aria-label="搜索项目" placeholder="搜索名称或需求" maxLength={255}
                 autoCapitalize="none" spellCheck={false}
+                onCompositionStart={() => setComposing(true)}
+                onCompositionEnd={event => finishComposition(event.currentTarget.value)}
+                onBlur={event => composing && finishComposition(event.currentTarget.value)}
                 value={query} onChange={event => update({ query: event.target.value })} />
             </label>
             <select aria-label="项目排序" value={sort} onChange={e => update({ sort: e.target.value as ProjectSort })}>
@@ -169,8 +180,10 @@ export default function ProjectList({ onOpen, onDirtyChange, supportsSkills, fil
         </div>
       )}
       {error && <div role="alert" className="error-note">
-        项目列表读取失败，{error} {results && "当前显示上次加载的结果。"}
-        <button className="button compact" onClick={refresh}>重试</button>
+        项目列表读取失败，{error.message} {results && "当前显示上次加载的结果。"}
+        <button className="button compact" disabled={error.retrying} onClick={refresh}>
+          {error.retrying ? "正在重试…" : "重试"}
+        </button>
       </div>}
       {(term || category !== "all") && <div className="project-matches">
         <span role="status">{results && `匹配 ${results.matched} / ${results.total} 个项目`}</span>
@@ -190,7 +203,7 @@ export default function ProjectList({ onOpen, onDirtyChange, supportsSkills, fil
         </label>}
         <button type="button" className="button compact" onClick={() => reveal({ category: "all", query: "" })}>清空筛选</button>
       </div>}
-      {!results && !error && <p className="empty" role="status">正在读取项目…</p>}
+      {!results && !error && !composing && <p className="empty" role="status">正在读取项目…</p>}
       {results && results.total > 0 && (
         <section className="project-list" data-layout={layout} aria-label="项目">
           {!results.matched && <p className="panel empty">没有匹配当前筛选条件的项目</p>}

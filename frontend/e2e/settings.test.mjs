@@ -22,6 +22,75 @@ async function setup(t) {
   return { origin: appOrigin, page, errors, config };
 }
 
+test("settings remain reachable after a status failure and reject writes from stale tabs",
+  { timeout: 30000 }, async t => {
+    const { page, errors, origin, config } = await setup(t);
+    const current = { ...config, revision: "a".repeat(32) };
+    const calls = [];
+    let failedRead = false;
+    await page.route("**/api/**", route => {
+      const req = route.request();
+      const url = new URL(req.url());
+      const json = (data, status = 200) => route.fulfill({ status, json: data });
+      if (url.pathname === "/api/system/status") return json({}, 503);
+      if (url.pathname === "/api/projects/search") {
+        return json({ items: [], page: 1, total: 0, matched: 0, active: 0, failed: 0, completed: 0 });
+      }
+      if (req.method() === "GET" && url.pathname === "/api/system/config") {
+        return failedRead ? json({}, 503) : json(current);
+      }
+      const remove = req.method() === "DELETE" && url.pathname === "/api/system/config/api-key";
+      const revision = remove ? url.searchParams.get("expected_revision") : req.postDataJSON()?.expected_revision;
+      calls.push([req.method(), url.pathname, revision]);
+      if (current.revision !== revision) return json({ detail: "已变化" }, 409);
+      if (!remove) return json({}, 400);
+      current.has_api_key = false;
+      current.revision = "c".repeat(32);
+      return json(current);
+    });
+    await page.goto(origin);
+    const button = name => page.getByRole("button", { name, exact: true });
+    await button("模型设置").click();
+    const model = page.locator("#cfg-model");
+    await model.fill("keep-this");
+    current.revision = "b".repeat(32);
+    current.llm_model = "changed-elsewhere";
+    await button("保存并热生效").click();
+    await page.getByText(/当前输入已保留/).waitFor();
+    assert(await button("保存并热生效").isDisabled());
+    assert(await button("测试连通性").isDisabled());
+    assert.equal(await model.inputValue(), "keep-this");
+    const dialog = page.getByRole("dialog");
+    await page.setViewportSize({ width: 320, height: 640 });
+    assert(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth));
+    page.once("dialog", d => d.dismiss());
+    await button("重新读取设置").click();
+    assert.equal(await model.inputValue(), "keep-this");
+    failedRead = true;
+    page.once("dialog", d => d.accept());
+    await button("重新读取设置").click();
+    await page.getByText(/读取失败，当前输入仍保留/).waitFor();
+    assert.equal(await model.inputValue(), "keep-this");
+    failedRead = false;
+    page.once("dialog", d => d.accept());
+    await button("重新读取设置").click();
+    const forget = button("清除已保存的密钥");
+    await forget.waitFor();
+    assert.equal(await model.inputValue(), "changed-elsewhere");
+    page.once("dialog", d => d.dismiss());
+    await forget.click();
+    assert.deepEqual(calls, [["PUT", "/api/system/config", "a".repeat(32)]]);
+    page.once("dialog", d => d.accept());
+    await forget.click();
+    await page.getByText(/已清除工作台密钥/).waitFor();
+    assert.deepEqual(calls[1], ["DELETE", "/api/system/config/api-key", "b".repeat(32)]);
+    assert(await forget.isHidden());
+    await button("测试连通性").click();
+    await page.getByText(/请填写当前接口地址对应的 API Key/).waitFor();
+    assert.equal(calls.length, 2);
+    assert.deepEqual(errors, []);
+  });
+
 test("settings bind credentials to endpoints and skill changes preserve a project draft", { timeout: 30000 }, async t => {
   const { origin, page, errors, config } = await setup(t);
   const builtIn = { name: "webapp-testing", title: "可测性", roles: ["backend"], description: "验证", builtin: true };

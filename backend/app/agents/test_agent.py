@@ -212,9 +212,14 @@ class TestAgent(BaseAgent):
                         with suppress(OSError, asyncio.TimeoutError):
                             await _run_command([docker, "rm", "-f", name], backend_dir, timeout=5)
                         raise
+                    if code == 125 and "mount" in output.lower():
+                        return self._environment_error(
+                            "Docker 无法挂载源码或报告目录。请确认项目工作区已共享给当前 Docker 环境，且允许写入测试报告。",
+                            output, code,
+                        )
                     if code in (125, 126, 127) or not report_path.exists():
                         return self._environment_error(
-                            "Docker 测试未生成报告，请检查 Docker 并执行 make sandbox-image", output, code,
+                            "Docker 测试未生成报告，请检查工作区共享与写权限，并确认已执行 make sandbox-image", output, code,
                         )
                 elif self._sandbox == "local":
                     environment = {"runtime_revision": self._local_revision()}

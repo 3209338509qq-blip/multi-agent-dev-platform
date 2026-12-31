@@ -2,6 +2,7 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "rea
 import TaskDag from "../components/TaskDag";
 import type { AgentRun, Connection, Event, ProjectMetrics, Task } from "../api";
 import { buildTaskGraph, ROLES, TASK_STATUS } from "../components/taskGraph";
+import { offlineDemo } from "../workbenchMode";
 import { projectStatus } from "../status";
 import { backendStage, runTimeline } from "./runTimeline";
 import { escapeSearch } from "./textSearch";
@@ -93,10 +94,10 @@ export function ProjectMetricsBar({ metrics }: { metrics: ProjectMetrics }) {
         <span title="各 Agent 执行耗时之和，含并行任务">累计耗时</span>
         <strong className="metric-duration" data-long={duration.length > 6}>{duration}</strong>
       </div>
-      <div>
+      {offlineDemo ? <div><span>模型调用</span><strong>无</strong></div> : <div>
         <span title="服务商上报 Token"><span className="metric-prefix">服务商</span>上报 Token</span>
         <strong>{reported ? metrics.total_tokens.toLocaleString("zh-CN") : pending ? "待上报" : "未提供"}</strong>
-      </div>
+      </div>}
       {(active > 0 || (reported && missing) || estimated > 0) && <small className="usage-estimate">
         {active > 0 && `${active} 次执行中，耗时和用量将在结束后更新。`}
         {reported && missing && "部分模型执行未上报用量。"}

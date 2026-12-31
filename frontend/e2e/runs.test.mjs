@@ -330,7 +330,7 @@ test("run history", { timeout: 30000 }, async t => {
     const read = page.waitForRequest("**/runs?*status=running");
     send(1);
     await read;
-    const update = page.waitForResponse("**/api/projects/demo");
+    const update = page.waitForResponse("**/api/projects/demo?include_inputs=false");
     for (let seq = 2; seq <= 30; seq++) send(seq);
     await update;
     assert.deepEqual(offsets, [0, 10, 10]);

@@ -13,7 +13,7 @@ from shutil import which
 
 import httpx
 from dotenv.parser import parse_stream
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field, field_validator
@@ -54,6 +54,7 @@ _UNSAFE_ENV_CHARS = re.compile(r"[\x00-\x1f\x7f]|\$\{")
 
 class _KeyInput(BaseModel):
     llm_api_key: str | None = Field(default=None, max_length=500, repr=False)
+    expected_revision: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
 
     @field_validator("llm_api_key")
     @classmethod
@@ -207,10 +208,15 @@ async def system_status() -> dict[str, object]:
     }
 
 
-@router.get("/config")
-async def get_system_config() -> dict[str, object]:
+def _check_revision(expected: str | None) -> None:
+    if expected is not None and expected != get_settings().revision:
+        raise HTTPException(409, "模型设置已变化或服务已重启。请重新读取设置后再操作。")
+
+
+def _public_config() -> dict[str, object]:
     settings = get_settings()
     return {
+        "revision": settings.revision,
         "compose_mode": config_module.IN_COMPOSE,
         "llm_provider": settings.llm_provider.strip(),
         "llm_base_url": settings.llm_base_url.strip(),
@@ -224,8 +230,16 @@ async def get_system_config() -> dict[str, object]:
     }
 
 
+@router.get("/config")
+async def get_system_config(response: Response) -> dict[str, object]:
+    # Protect this endpoint even when another application mounts only the router.
+    response.headers["Cache-Control"] = "no-store"
+    return _public_config()
+
+
 @router.put("/config")
 async def update_system_config(body: SystemConfigUpdate) -> dict[str, object]:
+    _check_revision(body.expected_revision)
     if config_module.IN_COMPOSE and body.sandbox_backend == "docker":
         raise HTTPException(422, "Compose 后端未连接宿主 Docker，请在本机启动平台使用 Docker 沙箱")
     base_url = _validate_base_url(body.llm_base_url)
@@ -243,7 +257,18 @@ async def update_system_config(body: SystemConfigUpdate) -> dict[str, object]:
             updates[field.upper()] = str(getattr(body, field))
     if body.llm_api_key:
         updates["LLM_API_KEY"] = body.llm_api_key
+    return _apply_updates(updates)
 
+
+@router.delete("/config/api-key")
+async def clear_model_key(expected_revision: str = Query(pattern=r"^[0-9a-f]{32}$")) -> dict[str, object]:
+    _check_revision(expected_revision)
+    return _apply_updates({"LLM_API_KEY": ""})
+
+
+def _apply_updates(updates: dict[str, str]) -> dict[str, object]:
+    # No await between checking the revision, swapping the file and
+    # invalidating the caches in the single backend process.
     try:
         _write_env_updates(config_module.ENV_FILE, updates)
     except (OSError, UnicodeError):
@@ -256,13 +281,14 @@ async def update_system_config(body: SystemConfigUpdate) -> dict[str, object]:
 
     get_settings.cache_clear()
     registry_module._registry = None
-    return await get_system_config()
+    return _public_config()
 
 
 @router.post("/test-llm")
 async def test_llm_connection(body: LLMTestRequest | None = None) -> dict[str, object]:
     settings = get_settings()
     body = body or LLMTestRequest()
+    _check_revision(body.expected_revision)
     base_url = _validate_base_url(body.llm_base_url if body.llm_base_url is not None else settings.llm_base_url)
     model = _validate_model(body.llm_model if body.llm_model is not None else settings.llm_model)
     _require_key_for_new_endpoint(base_url, body.llm_api_key)

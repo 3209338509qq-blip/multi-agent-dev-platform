@@ -16,7 +16,7 @@ test("proxy preserves health status and rejects HTML in API reads and downloads"
     if (req.url === "/api/projects/ok/report?format=markdown") {
       return res.writeHead(200, { "Content-Type": "text/markdown; charset=utf-8" }).end("# 报告");
     }
-    res.writeHead(req.url === "/api/projects/down" ? 502 : 200, { "Content-Type": "text/html" });
+    res.writeHead(req.url === "/api/projects/down?include_inputs=false" ? 502 : 200, { "Content-Type": "text/html" });
     res.end("<!doctype html><title>Fallback</title>");
   });
   backend.listen(0, "127.0.0.1");

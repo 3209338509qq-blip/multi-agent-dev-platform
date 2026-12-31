@@ -44,6 +44,43 @@ async function openCreator(t) {
   return { page, button, errors, submissions, form, requirement, fits, evidence };
 }
 
+test("an uncertain submission can be retried with its original skills or explicitly started over", { timeout: 30000 }, async t => {
+  const { page, button, errors, submissions, form, requirement, fits } = await openCreator(t);
+  await button("新建项目").click();
+  await page.locator("#project-name").fill("技能变动");
+  await requirement.fill("保留我的需求");
+  const keys = [];
+  await page.route("**/api/projects", route => {
+    keys.push(route.request().headers()["idempotency-key"]);
+    return route.fallback();
+  });
+  await button("创建项目").click();
+  await form.getByRole("alert").waitFor();
+  await page.route("**/api/skills", route => route.fulfill({ status: 503, json: {} }));
+  await page.setViewportSize({ width: 320, height: 700 });
+  await page.reload();
+  await form.getByText(/重试将沿用上次提交的 1 项技能/).waitFor();
+  assert(await fits());
+  await button("创建项目").click();
+  await form.getByRole("alert").waitFor();
+  assert.equal(keys[0], keys[1]);
+  assert.deepEqual(submissions[1].config.skill_ids, ["review"]);
+  const restart = button("改为新提交");
+  page.once("dialog", dialog => dialog.dismiss());
+  await restart.click();
+  await restart.waitFor();
+  page.once("dialog", dialog => dialog.accept());
+  await restart.click();
+  await form.getByText(/直接创建将不启用技能/).waitFor();
+  assert.equal(await form.getByRole("alert").count(), 0);
+  assert.equal(await requirement.inputValue(), "保留我的需求");
+  await button("创建项目").click();
+  await form.getByRole("alert").waitFor();
+  assert.notEqual(keys[1], keys[2]);
+  assert.equal(submissions[2].config, undefined);
+  assert.deepEqual(errors, []);
+});
+
 test("production fulfillment template previews the complete contract without submitting or losing edits", { timeout: 30000 }, async t => {
   const { page, button, errors, submissions, requirement, fits, evidence } = await openCreator(t);
   const spec = JSON.parse(await readFile(new URL("../src/templates/fulfillment.json", import.meta.url), "utf8"));

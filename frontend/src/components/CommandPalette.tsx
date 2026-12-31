@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { searchProjects, type ProjectPage } from "../api";
+import type { ProjectPage } from "../api";
+import { PAGE_SIZE, readDirectoryPage } from "../pages/useProjectDirectory";
 import { projectStatus } from "../status";
 import { projectViews, type ProjectView } from "../useHashRoute";
 import Icon from "./Icon";
@@ -24,7 +25,6 @@ interface CommandItem {
   run: () => void;
 }
 
-const pageSize = 12;
 type Search = { query: string; page?: number };
 
 export default function CommandPalette({
@@ -56,6 +56,7 @@ export default function CommandPalette({
   const [activeId, setActiveId] = useState<string>();
   const dialog = useModalDialog(onClose);
   const input = useRef<HTMLInputElement>(null);
+  const pointer = useRef<{ x: number; y: number }>(null);
   const listId = useId();
   const { query } = search;
   const term = query.trim();
@@ -64,13 +65,13 @@ export default function CommandPalette({
   const current = !composing && result?.search === search ? result : undefined;
   const data = current?.data;
   const page = data?.page ?? search.page ?? 1;
-  const pages = data ? Math.ceil(data.matched / pageSize) : 0;
+  const pages = data ? Math.ceil(data.matched / PAGE_SIZE) : 0;
 
   useEffect(() => {
     if (composing) return;
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
-      searchProjects({ query: term, scope: "name", page: search.page, limit: pageSize }, controller.signal).then(
+      readDirectoryPage({ query: term, scope: "name", page: search.page }, controller.signal).then(
         data => { if (!controller.signal.aborted) setResult({ search, data }); },
         () => { if (!controller.signal.aborted) setResult({ search }); },
       );
@@ -133,6 +134,16 @@ export default function CommandPalette({
     dialog.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
   }, [dialog, active?.id]);
 
+  function onMouseMove(event: React.MouseEvent) {
+    // WebKit dispatches mousemove under a stationary cursor after keyboard scrolling.
+    // Track the whole overlay, including gaps between options.
+    const { clientX: x, clientY: y } = event;
+    if (pointer.current?.x === x && pointer.current.y === y) return;
+    pointer.current = { x, y };
+    const option = (event.target as Element).closest<HTMLElement>("[data-command-id]");
+    if (option) setActiveId(option.dataset.commandId);
+  }
+
   function onKeyDown(e: React.KeyboardEvent) {
     if (composing || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) {
       e.stopPropagation();
@@ -160,7 +171,8 @@ export default function CommandPalette({
   }
 
   return (
-    <div className="modal-backdrop" role="presentation" onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
+    <div className="modal-backdrop" role="presentation" onMouseMove={onMouseMove}
+      onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
       <div ref={dialog} tabIndex={-1} className="panel modal-card cmd-palette" role="dialog" aria-modal="true" aria-label="快捷命令面板">
         <div className="cmd-input-row">
           <input
@@ -200,7 +212,7 @@ export default function CommandPalette({
                   aria-current={item.current || undefined}
                   className="cmd-item"
                   data-active={item === active}
-                  onMouseMove={() => setActiveId(item.id)}
+                  data-command-id={item.id}
                   onMouseDown={e => e.preventDefault()}
                   onClick={item.run}
                 >

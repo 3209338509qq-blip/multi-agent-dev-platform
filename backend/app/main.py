@@ -8,6 +8,7 @@ from starlette.requests import HTTPConnection
 from fastapi.middleware.cors import CORSMiddleware
 
 from app import __version__
+from app.api.headers import PrivateAPIResponses
 from app.config import get_settings
 from app.database import init_db
 from app.services.event_bus import event_bus
@@ -68,6 +69,7 @@ app.add_middleware(
     allow_headers=["*"],
     expose_headers=["Content-Digest", "X-Delivery-Commit"],
 )
+app.add_middleware(PrivateAPIResponses)
 
 # 挂载 API 路由
 from app.api.project_queries import router as queries_router

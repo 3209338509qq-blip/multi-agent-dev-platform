@@ -43,6 +43,38 @@ test("project navigation, diagnostics and draft protection", { timeout: 45000 },
     return { page, nav, tab, send: event => socket.send(JSON.stringify(event)) };
   }
 
+  await t.test("unsaved code is never silently excluded from an iteration or rerun", async s => {
+    const { page } = await open(s, { status: "failed" }, "/files");
+    const click = name => page.getByRole("button", { name, exact: true }).click();
+    const writes = [], messages = [];
+    await page.route("**/api/projects/a/**", route => {
+      if (route.request().method() !== "POST") return route.fallback();
+      writes.push(route.request().url());
+      return route.fulfill({ json: { status: "started", project_id: "different", iteration: 2 } });
+    });
+    page.on("dialog", dialog => {
+      messages.push(dialog.message());
+      return messages.length <= 2 ? dialog.dismiss() : dialog.accept();
+    });
+    await click(path);
+    await click("编辑文件");
+    const draft = page.getByLabel("编辑文件内容");
+    await draft.fill("新代码，尚未保存");
+    await click("重新运行");
+    await click("继续迭代");
+    const feedback = page.locator("#iterate-feedback");
+    await feedback.fill("保留迭代需求");
+    await click("提交迭代并运行");
+    assert.equal(messages.length, 2);
+    for (const message of messages) assert.match(message, /未保存的文件/);
+    assert.deepEqual(writes, []);
+    await click("提交迭代并运行");
+    await page.getByText(/无法确认迭代是否启动/).waitFor();
+    assert.equal(await feedback.inputValue(), "保留迭代需求");
+    assert.equal(await draft.inputValue(), "新代码，尚未保存");
+    assert.equal(writes.length, 1);
+  });
+
   await t.test("file links and browser history retain edits, only leaving the project prompts", async s => {
     const { page, tab } = await open(s, {}, "/files");
     assert.equal(await tab("成果文件").getAttribute("aria-current"), "page");

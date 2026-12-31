@@ -69,6 +69,50 @@ async def test_compose_recreation_preserves_settings_and_endpoint_binding(client
     assert config.get_settings().llm_api_key == "saved-key"
 
 
+async def test_changed_key_blocks_old_settings_writes_probes_and_removal(client):
+    current = await client.get("/api/system/config")
+    assert current.headers["cache-control"] == "no-store"
+    old = current.json()["revision"]
+    assert KEY not in current.text
+    body = {**CONFIG, "expected_revision": old}
+    saved = await client.put("/api/system/config", json={**body, "llm_api_key": "updated-credential"})
+    assert saved.status_code == 200 and "updated-credential" not in saved.text
+    assert saved.json()["revision"] != old
+    before = config.ENV_FILE.read_bytes()
+    for response in (
+        await client.put("/api/system/config", json={**body, "llm_model": "stale"}),
+        await client.post("/api/system/test-llm", json=body),
+        await client.delete("/api/system/config/api-key", params={"expected_revision": old}),
+    ):
+        assert response.status_code == 409
+        assert "updated-credential" not in response.text and KEY not in response.text
+    assert config.ENV_FILE.read_bytes() == before
+    assert config.get_settings().llm_api_key == "updated-credential"
+
+
+@pytest.mark.parametrize("compose", [False, True])
+async def test_forget_key_persists_even_with_compose_bootstrap(client, monkeypatch, compose):
+    if compose:
+        monkeypatch.setattr(config, "IN_COMPOSE", True)
+        monkeypatch.setattr(config, "ENV_FILE", config.ENV_FILE.parent / "data" / "settings.env")
+        os.environ.update(LLM_API_KEY=KEY, LLM_BASE_URL=URL, LLM_MODEL="bootstrap")
+    before = (await client.get("/api/system/config")).json()
+    assert before["has_api_key"]
+    url = "/api/system/config/api-key"
+    assert (await client.delete(url)).status_code == 422
+    result = await client.delete(url, params={"expected_revision": before["revision"]})
+    assert result.status_code == 200 and KEY not in result.text
+    after = result.json()
+    assert after["revision"] != before["revision"]
+    assert after == {**before, "has_api_key": False, "revision": after["revision"]}
+    assert KEY not in config.ENV_FILE.read_text()
+    config.get_settings.cache_clear()
+    assert not config.get_settings().llm_api_key
+    assert (await client.post("/api/system/test-llm", json=CONFIG)).status_code == 422
+    if compose:
+        assert os.environ["LLM_API_KEY"] == KEY
+
+
 async def test_config_preserves_omitted_options_and_dotenv_literals(client):
     model = 'model #1 "quoted" \\t'
     changed = await client.put("/api/system/config", json={**CONFIG, "llm_model": model})

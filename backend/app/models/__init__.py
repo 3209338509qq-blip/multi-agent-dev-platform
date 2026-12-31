@@ -1,4 +1,4 @@
-"""SQLAlchemy ORM 模型（7 张表）。
+"""SQLAlchemy ORM 模型。
 
 设计原则：
 - 所有 JSON 字段用 sa.JSON（PostgreSQL 上映射为 jsonb）
@@ -99,6 +99,15 @@ class Project(Base):
     tasks = relationship("Task", back_populates="project", cascade="all, delete-orphan")
     runs = relationship("AgentRun", back_populates="project", cascade="all, delete-orphan")
     events = relationship("Event", back_populates="project", cascade="all, delete-orphan")
+
+
+class ProjectCreation(Base):
+    """A request receipt belongs to its project, not to the mutable project fields."""
+    __tablename__ = "project_creations"
+
+    request_id = Column(String(32), primary_key=True)
+    project_id = Column(String(32), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, unique=True)
+    fingerprint = Column(String(64), nullable=False)
 
 
 class Task(Base):

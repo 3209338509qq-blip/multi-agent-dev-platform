@@ -384,7 +384,8 @@ async def test_v12_custom_skills_crud_and_docker_sandbox(tmp_path, monkeypatch):
         cmd = build_docker_pytest_command("/usr/local/bin/docker", tmp_path / "src", tmp_path / "out", "tests")
         assert "--network" in cmd and "none" in cmd
         assert "--memory" in cmd and "512m" in cmd
-        assert any(arg.endswith(":/work:ro") for arg in cmd)
+        assert cmd.count("--mount") == 2
+        assert any(arg.endswith(",target=/work,readonly") for arg in cmd)
     finally:
         get_settings.cache_clear()
         await db_module.engine.dispose()

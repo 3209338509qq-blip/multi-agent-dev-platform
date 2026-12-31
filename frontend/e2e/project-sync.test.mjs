@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { browserType } from "./browser.mjs";
 import { workbenchOrigin } from "./workbench.mjs";
 
+const detailsUrl = "**/api/projects/a?include_inputs=false";
 const project = (id, name = id) => ({
   id, name, updated_at: "2026-05-01T00:00:00Z", status: "planning", tasks: [], config: {},
 });
@@ -151,7 +152,7 @@ test("project synchronization", { timeout: 30000 }, async t => {
       if (!submitted) await metrics.promise;
       return route.fulfill({ json: { total_runs: runs, total_tokens: runs * 100, total_duration_ms: 42, runs: [] } });
     });
-    await page.route("**/api/projects/a", async route => {
+    await page.route(detailsUrl, async route => {
       details++;
       const snapshot = project("a", submitted ? "新项目状态" : "原项目状态");
       if (holdDetails && !submitted) await background.promise;
@@ -166,7 +167,7 @@ test("project synchronization", { timeout: 30000 }, async t => {
     await page.getByText(/实时同步/).waitFor();
     const send = seq => socket.send(JSON.stringify({ type: "task_started", seq, ts: new Date().toISOString() }));
     holdDetails = true;
-    const first = page.waitForRequest("**/api/projects/a");
+    const first = page.waitForRequest(detailsUrl);
     send(1);
     await first;
     for (let seq = 2; seq <= 50; seq++) send(seq);
@@ -179,7 +180,7 @@ test("project synchronization", { timeout: 30000 }, async t => {
     await page.getByRole("heading", { name: "新项目状态" }).waitFor();
     const tokens = page.locator(".metrics-mini strong").last();
     await tokens.filter({ hasText: "200" }).waitFor();
-    const late = [page.waitForResponse("**/api/projects/a"), page.waitForResponse("**/api/projects/a/metrics")];
+    const late = [page.waitForResponse(detailsUrl), page.waitForResponse("**/api/projects/a/metrics")];
     metrics.resolve();
     background.resolve();
     for (const response of await Promise.all(late)) await response.finished();
@@ -194,7 +195,7 @@ test("project synchronization", { timeout: 30000 }, async t => {
     let socket, reads = 0;
     await page.routeWebSocket(/\/ws\/projects\//, ws => { socket = ws; });
     const pending = Promise.withResolvers();
-    await page.route("**/api/projects/a", async route => {
+    await page.route(detailsUrl, async route => {
       const n = ++reads;
       if (n === 2) await pending.promise;
       return route.fulfill({ json: {
@@ -207,7 +208,7 @@ test("project synchronization", { timeout: 30000 }, async t => {
     const send = (seq, type, payload = {}) => socket.send(JSON.stringify({
       type, seq, task_id: "1", ts: new Date().toISOString(), payload,
     }));
-    const active = page.waitForRequest("**/api/projects/a");
+    const active = page.waitForRequest(detailsUrl);
     send(1, "agent_started", { skill_ids: ["first"], run_tokens: 12, token_budget: 500 });
     await active;
     await page.getByText("技能 · first").waitFor();
@@ -236,7 +237,7 @@ test("project synchronization", { timeout: 30000 }, async t => {
       metrics++;
       return route.fallback();
     });
-    await page.route("**/api/projects/a", route => {
+    await page.route(detailsUrl, route => {
       const n = ++reads;
       if (n === 2) return route.fulfill({ status: 503, json: { detail: "详情服务忙" } });
       return route.fulfill({ json: { ...project("a"), status: n === 1 ? "reviewing" : "completed" } });
@@ -257,7 +258,7 @@ test("project synchronization", { timeout: 30000 }, async t => {
     const page = await open(s);
     let reads = 0, metrics = 0;
     await page.routeWebSocket(/\/ws\/projects\//, () => {});
-    await page.route("**/api/projects/a", route => {
+    await page.route(detailsUrl, route => {
       reads++;
       return route.fallback();
     });
@@ -270,12 +271,44 @@ test("project synchronization", { timeout: 30000 }, async t => {
     assert.equal(metrics, 2);
   });
 
+  await t.test("an invalid metrics response cannot blank the editor or trigger another project load", async s => {
+    const page = await open(s);
+    let reads = 0;
+    let damaged = true;
+    const errors = [];
+    page.on("pageerror", error => errors.push(error.message));
+    await page.routeWebSocket(/\/ws\/projects\//, () => {});
+    await page.route(detailsUrl, route => {
+      reads++;
+      return route.fallback();
+    });
+    await page.route("**/api/projects/a/metrics", route => route.fulfill({ json: {
+      total_runs: 1, runs: damaged ? [null] : [], total_tokens: 777,
+    } }));
+    await page.goto(url);
+    const retry = page.getByRole("button", { name: "重试读取指标" });
+    await retry.waitFor();
+    await page.getByRole("heading", { name: "a", exact: true }).waitFor();
+    assert.equal(await page.locator(".metrics-mini").count(), 0);
+    damaged = false;
+    await retry.click();
+    await page.locator(".metrics-mini").getByText("777").waitFor();
+    assert.equal(await retry.count(), 0);
+    assert.equal(reads, 1);
+    assert.deepEqual(errors, []);
+  });
+
   await t.test("persistent failures stop retrying and leave manual reload available", async s => {
     const page = await open(s);
     await page.clock.install();
-    await page.routeWebSocket(/\/ws\/projects\//, () => {});
+    // This case isolates detail retries on a healthy but quiet connection.
+    await page.routeWebSocket(/\/ws\/projects\//, ws => {
+      ws.onMessage(data => {
+        if (JSON.parse(data).type === "ping") ws.send(JSON.stringify({ type: "pong" }));
+      });
+    });
     let reads = 0;
-    await page.route("**/api/projects/a", route => ++reads <= 4
+    await page.route(detailsUrl, route => ++reads <= 4
       ? route.fulfill({ status: 503, json: { detail: "服务忙 " + reads } })
       : route.fallback());
     await page.goto(url);
@@ -306,7 +339,7 @@ test("project synchronization", { timeout: 30000 }, async t => {
       offline = false;
       return route.fallback();
     });
-    await page.route("**/api/projects/a", route => offline
+    await page.route(detailsUrl, route => offline
       ? route.fulfill({ status: 503, json: { detail: "临时不可用" } }) : route.fallback());
     await page.goto(url);
     await page.getByRole("alert").filter({ hasText: "临时不可用" }).waitFor();
@@ -324,7 +357,7 @@ test("project synchronization", { timeout: 30000 }, async t => {
       return route.fulfill({ json: { total_runs: 0 } });
     });
     let name = "初始名称";
-    await page.route("**/api/projects/a", route => route.fulfill({ json: project("a", name) }));
+    await page.route(detailsUrl, route => route.fulfill({ json: project("a", name) }));
     const metrics = page.waitForRequest("**/api/projects/a/metrics");
     await page.goto(url);
     await metrics;
@@ -346,7 +379,7 @@ test("project synchronization", { timeout: 30000 }, async t => {
     const page = await open(s);
     await page.routeWebSocket(/\/ws\/projects\//, socket => socket.onMessage(() => {}));
     const remove = Promise.withResolvers();
-    await page.route("**/api/projects/a?*", async route => {
+    await page.route("**/api/projects/a?expected_updated_at=*", async route => {
       assert.equal(route.request().method(), "DELETE");
       await remove.promise;
       return route.fulfill({ json: { status: "deleted", project_id: "a" } });

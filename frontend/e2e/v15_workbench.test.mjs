@@ -104,7 +104,12 @@ test("v1.5.0 workbench: edit project, export report, inline edit artifact, comma
   page.on("pageerror", err => pageErrors.push(err.message));
 
   // 1. 创建项目并测试「编辑项目」修改名称与需求
-  await page.goto(base);
+  const entry = await page.goto(base);
+  const headers = entry.headers();
+  assert.match(headers["content-security-policy"], /frame-ancestors 'self'/);
+  assert.equal(headers["x-frame-options"], "SAMEORIGIN");
+  assert.equal(headers["referrer-policy"], "same-origin");
+  assert.equal(headers["x-content-type-options"], "nosniff");
   await page.getByRole("button", { name: /新建项目/ }).click();
   await page.getByPlaceholder("项目名称").fill("原始项目名");
   await page.getByPlaceholder("描述你的软件需求...").fill("验收初始需求");
@@ -113,13 +118,27 @@ test("v1.5.0 workbench: edit project, export report, inline edit artifact, comma
   const created = await (await createdResp).json();
 
   await page.getByRole("button", { name: "编辑项目" }).click();
-  await page.locator("#edit-project-name").fill("已编辑工作台项目");
-  await page.locator("#edit-project-req").fill("验收编辑后的需求");
+  const changes = { name: "已编辑工作台项目", requirement: "验收编辑后的需求" };
+  await page.locator("#edit-project-name").fill(changes.name);
+  await page.locator("#edit-project-req").fill(changes.requirement);
+  await page.locator("#project-draft-summary").getByText("软件需求", { exact: true }).waitFor();
+  assert.equal(await page.locator("#edit-project-req").inputValue(), changes.requirement);
+  const savedResponse = page.waitForResponse(r => r.request().method() === "PATCH" &&
+    new URL(r.url()).pathname === "/api/projects/" + created.id);
   await page.getByRole("button", { name: "保存修改" }).click();
+  const saved = await savedResponse;
+  assert.deepEqual(saved.request().postDataJSON(), changes);
+  assert.equal(saved.status(), 200);
+  const acknowledgement = await saved.json();
+  assert.equal(acknowledgement.name, changes.name);
+  assert.equal(acknowledgement.requirement, changes.requirement);
   await page.getByText("项目信息已更新").waitFor();
+  const persisted = await page.request.get("/api/projects/" + created.id + "?include_inputs=false");
+  assert.equal((await persisted.json()).requirement, changes.requirement);
   await page.reload();
-  await page.getByRole("heading", { name: "已编辑工作台项目" }).waitFor();
-  await page.getByText("验收编辑后的需求").waitFor();
+  await page.getByRole("heading", { name: changes.name }).waitFor();
+  await page.locator("#project-brief").waitFor();
+  assert.equal(await page.locator("#project-brief").textContent(), changes.requirement);
 
   // 2. 运行项目并验证「导出报告 (.md)」
   await page.getByRole("button", { name: "运行 Agent" }).click();

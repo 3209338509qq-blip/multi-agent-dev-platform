@@ -168,7 +168,8 @@ function ReviewResult({ data, onLocate }: { data: Record<string, unknown>; onLoc
   const report = asText(data.report);
   const list = Array.isArray(issues) ? issues : [];
   return <>
-    <strong>{verdict === "APPROVE" ? "审查通过" : verdict === "REQUEST_CHANGES" ? "需要修改" : "暂无审查结论"}</strong>
+    <strong>{verdict === "APPROVE" ? "审查通过" : verdict === "REQUEST_CHANGES" ? "需要修改"
+      : verdict === "FILES_CHECKED" ? "仅核对示例文件" : "暂无审查结论"}</strong>
     {summary && <p>{summary}</p>}
     {list.length > 0 && <ReviewIssues issues={list} onLocate={onLocate} />}
     {report && report !== summary && <details className="task-diagnostic">

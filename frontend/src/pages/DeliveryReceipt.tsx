@@ -58,7 +58,8 @@ function Receipt({ projectId, version, data, onDetails }: {
       <div className="receipt-evidence">
         {data.tests ? <TestEvidence test={data.tests} /> : <span>未记录测试结果</span>}
         {data.verdict === "APPROVE" ? <span>{data.review_reused ? "沿用上次审查" : "审查通过"}</span>
-          : data.verdict === "REQUEST_CHANGES" ? <span data-kind="failed">审查要求修改</span> : <span>未记录审查结论</span>}
+          : data.verdict === "REQUEST_CHANGES" ? <span data-kind="failed">审查要求修改</span>
+          : <span>{data.verdict === "FILES_CHECKED" ? "仅核对示例文件" : "未记录审查结论"}</span>}
         {Array.isArray(data.files) && <span>{data.files.length ? data.files.length + " 个文件变更" : "源码未变更"}</span>}
       </div>
     </div>

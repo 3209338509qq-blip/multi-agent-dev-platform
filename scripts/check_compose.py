@@ -1,10 +1,12 @@
 """Run a full delivery on disposable Compose volumes, without using the user's model or workspace."""
 from base64 import b64encode
+import gzip
 from hashlib import sha256
 import io
 import os
 from contextlib import contextmanager
 from pathlib import Path
+import re
 import shlex
 import subprocess
 from tempfile import TemporaryDirectory
@@ -101,6 +103,13 @@ def verify_delivery(client, path, event, *, split=False):
         assert local == 0
     report = client.get(path + "/report").raise_for_status()
     assert "text/markdown" in report.headers["content-type"] and delivery["commit"] in report.text
+    full = client.get(path).raise_for_status()
+    light = client.get(path, params={"include_inputs": False}).raise_for_status()
+    detail = full.json()
+    for task in detail["tasks"]:
+        task["input_data"] = None
+    assert light.json() == detail and len(light.content) < len(full.content)
+    assert light.headers["cache-control"] == "no-store"
     # Stable Python sort keeps the API's start-time and ID tie-break order.
     expected = sorted(runs, key=lambda run: run["duration_ms"], reverse=True)
     paged = []
@@ -173,6 +182,63 @@ def check_stage_search(compose, client, path):
     print("PostgreSQL literal Unicode requirement excerpts verified")
 
 
+def check_retry_guards(client):
+    """Use only the disposable stack, before any model endpoint is started."""
+    key = {"Idempotency-Key": uuid4().hex}
+    payload = {"name": "提交回执", "requirement": "请勿重复创建"}
+    first = client.post("/api/projects", json=payload, headers=key).raise_for_status().json()
+    second = client.post("/api/projects", json=payload, headers=key).raise_for_status().json()
+    assert first == second
+    conflict = client.post("/api/projects", json={**payload, "name": "修改"}, headers=key)
+    assert conflict.status_code == 409
+    assert len(client.get("/api/projects").raise_for_status().json()) == 1
+    path = "/api/projects/" + first["id"]
+    old = {"expected_updated_at": first["updated_at"]}
+    current = client.patch(path, params=old, json={"name": "新版"}).raise_for_status().json()
+    assert client.post(path + "/cancel", params=old).status_code == 409
+    client.delete(path, params={"expected_updated_at": current["updated_at"]}).raise_for_status()
+    assert not client.get("/api/projects").raise_for_status().json()
+
+    url = "/api/system/config"
+    initial = client.get(url).raise_for_status().json()
+    saved = client.put(url, json={
+        "llm_base_url": "https://example.invalid/v1", "llm_model": "test",
+        "llm_api_key": "temporary-fixture", "expected_revision": initial["revision"],
+    }).raise_for_status()
+    assert saved.json()["has_api_key"] and "temporary-fixture" not in saved.text
+    assert client.delete(url + "/api-key", params={"expected_revision": initial["revision"]}).status_code == 409
+    cleared = client.delete(url + "/api-key", params={"expected_revision": saved.json()["revision"]})
+    assert not cleared.raise_for_status().json()["has_api_key"]
+    print("PostgreSQL create replay, stale cancellation and settings revision guards verified")
+
+
+def check_static_assets(client):
+    page = client.get("/").raise_for_status()
+    assert "frame-ancestors 'self'" in page.headers["content-security-policy"]
+    assert page.headers["x-frame-options"] == "SAMEORIGIN"
+    assert page.headers["referrer-policy"] == "same-origin"
+    assert page.headers["x-content-type-options"] == "nosniff"
+    html = page.text
+    paths = re.findall(r'(?:href|src)="(/assets/[^"]+\.(?:js|css))"', html)
+    assert {Path(p).suffix for p in paths} == {".css", ".js"}
+    raw = compressed = 0
+    for path in paths:
+        plain = client.get(path, headers={"Accept-Encoding": "identity"}).raise_for_status().content
+        if len(plain) < 1024:
+            continue
+        with client.stream("GET", path, headers={"Accept-Encoding": "gzip"}) as response:
+            response.raise_for_status()
+            assert response.headers.get("content-encoding") == "gzip"
+            assert "accept-encoding" in response.headers["vary"].lower()
+            assert "immutable" in response.headers["cache-control"]
+            body = b"".join(response.iter_raw())
+        assert gzip.decompress(body) == plain
+        raw += len(plain)
+        compressed += len(body)
+    assert 0 < compressed < raw
+    print(f"Verified identical static JS/CSS assets: {raw} -> {compressed} bytes")
+
+
 def check_stack(compose):
     compose(*UP, "--build")
     web = "http://" + compose("port", "frontend", "80").strip()
@@ -182,7 +248,9 @@ def check_stack(compose):
     with httpx.Client(base_url=web, headers={"Origin": web}, trust_env=False, timeout=15) as client:
         wait_ready(client)
         assert client.get("/assets/missing.js").status_code == 404
+        check_static_assets(client)
         assert client.get("/api/projects").json() == []
+        check_retry_guards(client)
         fixture = (ROOT / "scripts/compose_fixture.py").read_text(encoding="utf-8")
         compose("exec", "-T", "-d", "backend", "python", "-c", fixture)
         path, event = run_project(client)
@@ -198,6 +266,8 @@ def check_stack(compose):
         verify_delivery(client, path, event)
         subprocess.run(["node", "frontend/scripts/check-compose.mjs", web, path.split("/")[-1], NAME, "double"],
                        check=True, cwd=ROOT, timeout=60)
+        subprocess.run(["node", "frontend/scripts/check-compose-recovery.mjs", web, path.split("/")[-1], NAME],
+                       check=True, cwd=ROOT, timeout=90)
         check_historical_usage(compose, client, path)
         check_stage_search(compose, client, path)
         # The browser enabled split generation. Confirm it survives a backend

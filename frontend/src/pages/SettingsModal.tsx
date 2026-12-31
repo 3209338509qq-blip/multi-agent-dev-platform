@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useModalDialog } from "../components/useModalDialog";
-import { getSystemConfig, updateSystemConfig, testLLMConnection, type SystemConfig } from "../api";
+import { ApiError, clearModelKey, getSystemConfig, updateSystemConfig, testLLMConnection, type SystemConfig } from "../api";
 import "./SettingsModal.css";
 
 const PROVIDER_PRESETS = [
@@ -55,12 +55,14 @@ export default function SettingsModal({ onClose, onSaved }: {
   const [apiKey, setApiKey] = useState("");
   const [attempt, setAttempt] = useState(0);
   const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
+  const [writing, setWriting] = useState<"save" | "clear" | "refresh">();
+  const [conflict, setConflict] = useState(false);
   const [testing, setTesting] = useState(false);
   const [error, setError] = useState("");
   const [issue, setIssue] = useState<{ field: string; text: string } | null>(null);
   const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
   const [savedMsg, setSavedMsg] = useState("");
+  const saving = !!writing;
   const busy = saving || testing;
   const compose = saved?.compose_mode;
   const baseline = saved && draftOf(saved);
@@ -160,7 +162,8 @@ export default function SettingsModal({ onClose, onSaved }: {
     if (!model || /\$\{/.test(model)) return invalid("model", "请填写有效的模型名称。");
     if (!reuseKey && !key) return invalid("api-key", "请填写当前接口地址对应的 API Key。");
     if (/[^\x20-\x7e]|\$\{/.test(key)) return invalid("api-key", "API Key 格式无效，请检查是否包含非法字符。");
-    return { llm_base_url: url, llm_model: model, ...(key ? { llm_api_key: key } : {}) };
+    return { llm_base_url: url, llm_model: model, expected_revision: saved?.revision,
+      ...(key ? { llm_api_key: key } : {}) };
   }
 
   function redact(message: string) {
@@ -168,8 +171,56 @@ export default function SettingsModal({ onClose, onSaved }: {
     return key ? message.split(key).join("***") : message;
   }
 
+  function handleConflict(err: unknown) {
+    if (!(err instanceof ApiError) || err.status !== 409) return false;
+    setConflict(true);
+    setTestResult(null);
+    setSavedMsg("");
+    setError("");
+    return true;
+  }
+
+  function acceptConfig(updated: SystemConfig, message: string) {
+    setSaved(updated);
+    setDraft(draftOf(updated));
+    setApiKey("");
+    setSavedMsg(message);
+    setConflict(false);
+    onSaved();
+  }
+
+  async function refreshConfig() {
+    if (busy || (dirty && !window.confirm("重新读取会丢弃本窗口未保存的设置和输入的密钥。继续吗？"))) return;
+    setWriting("refresh");
+    clearFeedback();
+    try {
+      acceptConfig(await getSystemConfig(), "已读取最新设置。请核对后再操作。");
+    } catch (err) {
+      setError("读取失败，当前输入仍保留。" + redact(messageOf(err)));
+    } finally {
+      setWriting(undefined);
+    }
+  }
+
+  async function forgetKey() {
+    if (busy || dirty || conflict || !saved?.revision || !saved.has_api_key) return;
+    if (!window.confirm("清除工作台保存的 API Key？新运行需重新填写密钥。已启动的任务可能继续使用原密钥，服务商处的密钥仍有效。")) return;
+    setWriting("clear");
+    setTestResult(null);
+    clearFeedback();
+    try {
+      const updated = await clearModelKey(saved.revision);
+      if (updated.has_api_key) throw new Error("工作台仍显示已配置密钥，请重新读取。");
+      acceptConfig(updated, "已清除工作台密钥。外部环境变量和服务商设置不受影响。");
+    } catch (err) {
+      if (!handleConflict(err)) setError("未能确认清除结果，请重新读取设置。" + messageOf(err));
+    } finally {
+      setWriting(undefined);
+    }
+  }
+
   async function handleTest() {
-    if (busy) return;
+    if (busy || conflict) return;
     const params = connection();
     if (!params) return;
     setTesting(true);
@@ -180,7 +231,7 @@ export default function SettingsModal({ onClose, onSaved }: {
         ? `连通成功 · ${redact(res.model)} · 延迟 ${res.latency_ms}ms`
         : `连通失败（${res.latency_ms}ms） · ${redact(res.error || "请检查地址与密钥")}` });
     } catch (err) {
-      setTestResult({ ok: false, text: "连通失败 · " + redact(messageOf(err)) });
+      if (!handleConflict(err)) setTestResult({ ok: false, text: "连通失败 · " + redact(messageOf(err)) });
     } finally {
       setTesting(false);
     }
@@ -188,7 +239,7 @@ export default function SettingsModal({ onClose, onSaved }: {
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
-    if (busy || !draft) return;
+    if (busy || !draft || conflict) return;
     const params = connection();
     if (!params) return;
     for (const { field, label, min, max } of limits) {
@@ -197,7 +248,7 @@ export default function SettingsModal({ onClose, onSaved }: {
         return invalid(field, `${label}须为 ${min} 至 ${max} 的整数。`);
       }
     }
-    setSaving(true);
+    setWriting("save");
     clearFeedback();
     try {
       const updated = await updateSystemConfig({
@@ -207,15 +258,11 @@ export default function SettingsModal({ onClose, onSaved }: {
       });
       if (!updated.has_api_key || updated.llm_model !== params.llm_model ||
           endpoint(updated.llm_base_url) !== endpoint(params.llm_base_url)) setTestResult(null);
-      setSaved(updated);
-      setDraft(draftOf(updated));
-      setApiKey("");
-      setSavedMsg(`已保存到 ${updated.compose_mode ? "Compose 数据卷" : ".env"}，下次运行将使用新设置。`);
-      onSaved();
+      acceptConfig(updated, `已保存到 ${updated.compose_mode ? "Compose 数据卷" : ".env"}，下次运行将使用新设置。`);
     } catch (err) {
-      setError("保存失败 · " + redact(messageOf(err)));
+      if (!handleConflict(err)) setError("保存失败 · " + redact(messageOf(err)));
     } finally {
-      setSaving(false);
+      setWriting(undefined);
     }
   }
 
@@ -267,12 +314,19 @@ export default function SettingsModal({ onClose, onSaved }: {
             {saved.has_api_key && endpointChanged && <small id="cfg-new-key" className="subtle">地址已更改，请填写新地址的密钥。原密钥不会发送至新地址。</small>}
 
             <div className="cfg-test">
-              <button type="button" onClick={handleTest} disabled={busy} className="button" aria-describedby="cfg-billing">
+              <button type="button" onClick={handleTest} disabled={busy || conflict} className="button" aria-describedby="cfg-billing">
                 {testing ? "测试中..." : "测试连通性"}
               </button>
               <small id="cfg-billing" className="subtle">测试会向当前模型发送简短请求，可能产生费用。不会保存配置或重跑项目。</small>
             </div>
             {testResult && <p id="cfg-result" role="status" className={testResult.ok ? "success-note" : "error-note"}>{testResult.text}</p>}
+            {saved.has_api_key && saved.revision && !dirty && !conflict &&
+              <div className="cfg-test">
+                <button type="button" className="button compact ghost" disabled={busy} onClick={forgetKey}>
+                  {writing === "clear" ? "清除中..." : "清除已保存的密钥"}
+                </button>
+                <small className="subtle">只影响工作台。外部注入的密钥请同时从启动环境移除。</small>
+              </div>}
 
             <label className="cfg-run" htmlFor="cfg-sandbox">测试执行沙箱</label>
             <div className="cfg-select">
@@ -320,13 +374,17 @@ export default function SettingsModal({ onClose, onSaved }: {
               ? "当前不限制单次运行用量。并行请求和自动重试都可能增加费用。"
               : "Token 预算是单次运行的软上限。达到后停止新请求，已发出的请求仍可能让总量超出预算。服务商未上报时使用估算值。"}</small>
             <div className="cfg-footer">
+              {conflict && <p role="alert" className="error-note">模型设置已变化或服务已重启。当前输入已保留，请重新读取后再操作。</p>}
               {error && <p role="alert" className="error-note">{error}</p>}
               {savedMsg && <p role="status" className="success-note">{savedMsg}</p>}
               <div className="actions">
-                <button type="submit" disabled={busy} className="button primary">
-                  {saving ? "保存中..." : "保存并热生效"}
+                <button type="submit" disabled={busy || conflict} className="button primary">
+                  {writing === "save" ? "保存中..." : "保存并热生效"}
                 </button>
-                {dirty && <button type="button" onClick={restore} disabled={busy} className="button">还原设置</button>}
+                {(conflict || error) && <button type="button" onClick={refreshConfig} disabled={busy} className="button">
+                  {writing === "refresh" ? "读取中..." : "重新读取设置"}
+                </button>}
+                {dirty && !conflict && <button type="button" onClick={restore} disabled={busy} className="button">还原设置</button>}
                 <button type="button" disabled={saving} onClick={close} className="button ghost">关闭</button>
               </div>
             </div>
