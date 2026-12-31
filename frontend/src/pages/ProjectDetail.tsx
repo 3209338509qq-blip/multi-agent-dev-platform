@@ -2,7 +2,7 @@ import Requirement from "./Requirement";
 import ProjectEditor, { changedFields, startDraft, type ProjectDraft } from "./ProjectEditor";
 import DeliveryHistory, { type ForkDraft } from "./DeliveryHistory";
 import DeliveryReceipt from "./DeliveryReceipt";
-import GitHubPublish, { preparePublish, publishable, readPublishIntent, writePublishIntent, type PublishDraft } from "./GitHubPublish";
+import GitHubPublish, { activeLogin, preparePublish, publishable, readPublishIntent, writePublishIntent, type PublishDraft } from "./GitHubPublish";
 import RunHistory from "./RunHistory";
 import { backendStage, runUsage, type BackendProgress } from "./runTimeline";
 import RunBudget from "./RunBudget";
@@ -15,7 +15,7 @@ import ProjectTasks, { ProjectMetricsBar } from "./ProjectTasks";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import useProjectSync from "./useProjectSync";
 import {
-  runProject, cancelProject, errorMessage, type Event,
+  runProject, cancelProject, errorMessage, type Event, type SystemStatus,
   ApiError, deleteProject, githubRepository, iterateProject, publishToGitHub, updateProject,
 } from "../api";
 import { projectStatus } from "../status";
@@ -54,7 +54,9 @@ function summarizeRun(events: Event[]) {
   return { activeSkills, usage: runUsage(events, first), failure, stages };
 }
 
-export default function ProjectDetail({ projectId, find, view, viewRequest, startSeq, onView, onSettings, onBack, onReuse, dirty, onDirtyChange }: {
+export default function ProjectDetail({ projectId, find, view, viewRequest, startSeq, onView, onSettings, onBack, onReuse,
+  system, checkingStatus, onCheckStatus, dirty, onDirtyChange }: {
+  system: SystemStatus | null; checkingStatus: boolean; onCheckStatus: () => void;
   projectId: string; find?: string; view: ProjectView; startSeq?: number | null; onView: (view: ProjectView, startSeq?: number) => void;
   viewRequest: number;
   onSettings?: () => void;
@@ -219,13 +221,14 @@ export default function ProjectDetail({ projectId, find, view, viewRequest, star
   };
 
   const handlePublish = () => {
-    if (!project || !publishDraft || !publishable(publishDraft, project) || loadError || restoring || uncertain) return;
-    const { name, description, version, private: isPrivate } = publishDraft;
+    if (!project || !publishDraft || !publishable(publishDraft, project, activeLogin(system)) ||
+        checkingStatus || loadError || restoring || uncertain) return;
+    const { name, description, version, account, private: isPrivate } = publishDraft;
     return runAction("publish", async () => {
-      trackPublish(name);
+      trackPublish(account + "/" + name);
       try {
         const result = await publishToGitHub(projectId, version, {
-          repo_name: name, private: isPrivate, description: description.trim(),
+          repo_name: name, private: isPrivate, description: description.trim(), expected_account: account,
         });
         trackPublish("");
         setShowPublish(false);
@@ -336,7 +339,8 @@ export default function ProjectDetail({ projectId, find, view, viewRequest, star
           )}
           {!offlineDemo && project.status === "completed" && (
             <button type="button" disabled={!!pendingAction} aria-expanded={showPublish} onClick={() => {
-              if (!publishDraft) setPublishDraft(preparePublish(project));
+              if (!publishDraft) setPublishDraft(preparePublish(project, activeLogin(system)));
+              if (!showPublish && !checkingStatus) onCheckStatus();
               setShowPublish(v => !v); setShowIterate(false); setShowEdit(false);
             }} className="button primary">
               {showPublish ? "收起推送" : "推送到 GitHub"}
@@ -405,6 +409,7 @@ export default function ProjectDetail({ projectId, find, view, viewRequest, star
 
       {showPublish && publishDraft && <GitHubPublish
         project={project} draft={publishDraft} filesDirty={filesDirty}
+        system={system} checking={checkingStatus} onCheck={onCheckStatus}
         blocked={!!pendingAction || restoring || !!loadError} sending={pendingAction === "publish"}
         uncertain={uncertain} onReconciled={() => { trackPublish(""); setError(""); }}
         onChange={next => { setPublishDraft(next); setError(""); }} onSubmit={handlePublish}

@@ -1,4 +1,6 @@
 .github-publish { overflow-wrap: anywhere; }
+.github-account { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
+.github-account p { flex: 1 1 250px; min-width: 0; }
 .github-publish .github-target {
   display: grid;
   gap: 6px;

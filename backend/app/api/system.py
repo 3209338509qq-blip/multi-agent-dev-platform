@@ -145,32 +145,18 @@ def _write_env_updates(env_path: Path, updates: dict[str, str]) -> None:
 
 
 async def _check_github_cli() -> dict[str, object]:
+    from app.services.publish import active_account
+
     gh = which("gh")
-    if not gh:
-        return {"cli_available": False, "authenticated": False, "account": None}
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            gh, "auth", "status",
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT,
-        )
+    login = None
+    if gh:
         try:
-            stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=3.0)
+            login = await active_account(gh)
         except asyncio.TimeoutError:
-            with suppress(ProcessLookupError):
-                proc.kill()
-            await proc.communicate()
-            return {"cli_available": True, "authenticated": False, "account": None}
-        text = stdout.decode("utf-8", errors="replace")
-        authenticated = proc.returncode == 0
-        match = re.search(r"account\s+([A-Za-z0-9-]+)", text)
-        return {
-            "cli_available": True,
-            "authenticated": authenticated,
-            "account": match.group(1) if authenticated and match else None,
-        }
-    except OSError:
-        return {"cli_available": False, "authenticated": False, "account": None}
+            pass
+        except OSError:
+            gh = None
+    return {"cli_available": bool(gh), "authenticated": bool(login), "account": login}
 
 
 @router.get("/status")
@@ -194,6 +180,7 @@ async def system_status() -> dict[str, object]:
     github, docker_ready = await asyncio.gather(_check_github_cli(), is_docker_available())
     return {
         "version": __version__,
+        "compose_mode": config_module.IN_COMPOSE,
         "sandbox_backend": settings.sandbox_backend,
         "docker_available": docker_ready,
         "debug_max_rounds": settings.debug_max_rounds,

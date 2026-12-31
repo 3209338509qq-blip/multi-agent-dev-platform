@@ -192,6 +192,7 @@ export function cancelProject(id: string, updatedAt: string): Promise<{ status: 
 
 export interface SystemStatus {
   version: string;
+  compose_mode?: boolean;
   sandbox_backend: string;
   debug_max_rounds: number;
   llm: {
@@ -366,15 +367,16 @@ export async function iterateProject(id: string, feedback: string, updatedAt: st
   return result;
 }
 
-export function githubRepository(value: unknown, name?: string): value is string {
+export function githubRepository(value: unknown, name?: string, account?: string): value is string {
   if (typeof value !== "string") return false;
-  const match = /^https:\/\/github\.com\/[\w][\w-]*\/([\w][\w.-]{0,99})\/?$/i.exec(value);
-  return !!match && (!name || match[1].toLowerCase() === name.toLowerCase());
+  const match = /^https:\/\/github\.com\/(\w[\w-]{0,99})\/(\w[\w.-]{0,99})\/?$/i.exec(value);
+  return !!match && (!name || match[2].toLowerCase() === name.toLowerCase())
+    && (!account || match[1].toLowerCase() === account.toLowerCase());
 }
 
 export async function publishToGitHub(
   id: string, updatedAt: string,
-  data: { repo_name: string; private: boolean; description?: string },
+  data: { repo_name: string; private: boolean; description?: string; expected_account: string },
 ): Promise<{ repo_url: string; repo_name: string; private: boolean }> {
   const result = await request<{ repo_url: string; repo_name: string; private: boolean }>(
     projectAction(id, "/publish-github", updatedAt), {
@@ -382,7 +384,7 @@ export async function publishToGitHub(
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(data),
     });
-  if (!githubRepository(result?.repo_url, data.repo_name) || result.repo_name !== data.repo_name ||
+  if (!githubRepository(result?.repo_url, data.repo_name, data.expected_account) || result.repo_name !== data.repo_name ||
       result.private !== data.private) throw new Error("推送回执与仓库设置不一致。");
   return result;
 }

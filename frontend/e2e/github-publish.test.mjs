@@ -23,7 +23,8 @@ test("GitHub publishing binds the reviewed version, name and visibility to a sin
     page.on("pageerror", err => errors.push(err.message));
     page.on("console", msg => { if (msg.text().includes("not a valid regular expression")) errors.push(msg.text()); });
     let revision = 1;
-    const state = { reply: route => route.fulfill({ json: valid }) };
+    const state = { reply: route => route.fulfill({ json: valid }),
+      github: { cli_available: true, authenticated: true, account: "team" } };
     await page.routeWebSocket(/\/ws\/projects\//, () => {});
     await page.route("**/*", route => {
       const request = route.request(), url = new URL(request.url());
@@ -34,6 +35,7 @@ test("GitHub publishing binds the reviewed version, name and visibility to a sin
       if (!url.pathname.startsWith("/api/")) return route.continue();
       const resource = url.pathname.replace("/api/projects/abcd12", "");
       const send = json => route.fulfill({ json });
+      if (resource === "/api/system/status") return send({ llm: { configured: false }, github: state.github, compose_mode: true });
       if (request.method() !== "GET") {
         writes.push({ method: request.method(), resource, updated: url.searchParams.get("expected_updated_at"),
           body: request.postDataJSON() });
@@ -48,9 +50,13 @@ test("GitHub publishing binds the reviewed version, name and visibility to a sin
       return route.fulfill({ status: 404, json: {} });
     });
     await page.goto(origin + "/#/projects/abcd12");
-    const show = () => button(page, "推送到 GitHub").click();
-    await show();
     const form = page.getByRole("form", { name: "推送到 GitHub" });
+    const show = async () => {
+      await button(page, "配置模型密钥").waitFor();
+      await button(page, "推送到 GitHub").click();
+      await form.getByText("已登录 · team", { exact: true }).waitFor();
+    };
+    await show();
     const name = form.getByLabel("仓库名称"), desc = form.getByLabel("仓库简介");
     const privacy = form.getByLabel(/设为私有仓库/), publicConsent = form.getByLabel(/确认允许任何人/);
     const submit = form.locator("button[type=submit]");
@@ -124,8 +130,30 @@ test("GitHub publishing binds the reviewed version, name and visibility to a sin
     gate.resolve();
     await page.getByText("已推送至 GitHub " + valid.repo_url, { exact: true }).waitFor();
     assert.deepEqual(writes, [{ resource: "/publish-github", method: "POST", updated: version(1),
-      body: { repo_name: "demo", private: false, description: "冷链演示" } }]);
+      body: { repo_name: "demo", private: false, description: "冷链演示", expected_account: "team" } }]);
     assert.equal(await page.evaluate(() => sessionStorage.getItem("madp:publish:abcd12")), null);
+  });
+
+  await t.test("Compose without gh gives recovery instructions and switching accounts resets public consent", async s => {
+    const { page, form, name, privacy, publicConsent, submit, writes, state } = await open(s);
+    await name.fill("demo");
+    await privacy.uncheck();
+    await publicConsent.check();
+    state.github = { cli_available: false, authenticated: false, account: null };
+    await button(form, "重新检查账号").click();
+    await form.getByText(/Compose 服务未安装 GitHub CLI/).waitFor();
+    assert(await submit.isDisabled());
+    state.github = { cli_available: true, authenticated: true, account: "different" };
+    await button(form, "重新检查账号").click();
+    await form.getByText(/登录账号已变化/).waitFor();
+    assert(await submit.isDisabled());
+    await button(form, "使用账号 different").click();
+    assert(await privacy.isChecked());
+    assert.equal(await name.inputValue(), "demo");
+    await form.getByText("different/demo", { exact: true }).waitFor();
+    assert(await submit.isEnabled());
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    assert.deepEqual(writes, []);
   });
 
   await t.test("timeouts and mismatched replies require a read-only check, including after reload", async s => {
@@ -135,6 +163,7 @@ test("GitHub publishing binds the reviewed version, name and visibility to a sin
       route => route.fulfill({ status: 503, json: {} }),
       route => route.fulfill({ status: 504, json: { detail: "timeout" } }),
       ...[{}, { ...valid, repo_name: "other" }, { ...valid, private: false }, { ...valid, repo_url: "" },
+        { ...valid, repo_url: "https://github.com/different/demo" },
         { ...valid, repo_url: "https://github.com.example.invalid/team/demo" },
         { ...valid, repo_url: "https://github.com/team/other" }].map(json => route => route.fulfill({ json })),
     ];

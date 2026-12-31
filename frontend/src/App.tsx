@@ -25,6 +25,7 @@ export default function App() {
     if (page.type === "project" && page.id !== directoryTarget.current?.id) directoryTarget.current = null;
   }, [page]);
   const [sysStatus, setSysStatus] = useState<SystemStatus | null>(null);
+  const [checkingStatus, setCheckingStatus] = useState(false);
   const statusRequest = useRef(0);
   const [showSettings, setShowSettings] = useState(false);
   const [showSkills, setShowSkills] = useState(false);
@@ -43,10 +44,11 @@ export default function App() {
   const refreshSystemStatus = useCallback(() => {
     if (demo) return;
     const id = ++statusRequest.current;
+    setCheckingStatus(true);
     getSystemStatus().then(
       status => { if (id === statusRequest.current) setSysStatus(status?.llm ? status : null); },
       () => { if (id === statusRequest.current) setSysStatus(null); },
-    );
+    ).finally(() => { if (id === statusRequest.current) setCheckingStatus(false); });
   }, [demo]);
 
   useEffect(() => {
@@ -136,6 +138,7 @@ export default function App() {
           onOpen={(id, find) => navigate({ type: "project", id, find })} />}
         {page.type === "project" && <Suspense fallback={<p className="empty" role="status">正在载入项目…</p>}>
           <ProjectDetail key={page.id} projectId={page.id} view={page.view ?? "tasks"} onView={selectView} find={page.find}
+            system={sysStatus} checkingStatus={checkingStatus} onCheckStatus={refreshSystemStatus}
             onReuse={brief => navigate({ type: "home", brief })}
             startSeq={page.startSeq} viewRequest={viewRequest} onSettings={demo ? undefined : () => setShowSettings(true)}
             dirty={dirty} onDirtyChange={setDirty} onBack={() => navigate({ type: "home" })} />
