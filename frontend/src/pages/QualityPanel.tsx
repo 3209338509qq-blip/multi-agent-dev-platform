@@ -231,6 +231,9 @@ export default function QualityPanel({ tasks, projectId, onLocate }: {
       )}
     </div>
     {error && <p role="alert" className="error-note artifact-note">{error}</p>}
+    {tasks.some(task => task.agent_role === "frontend") && <p className="subtle">
+      自动测试统计后端用例。网页交互需另行验证，请用交付版本检查连续操作、错误恢复和刷新后的结果。
+    </p>}
     <div className="quality-grid">
       {(["test", "review"] as const).map(role => {
         const matching = tasks.filter(task => task.agent_role === role);

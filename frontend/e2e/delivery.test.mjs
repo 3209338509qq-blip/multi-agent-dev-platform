@@ -498,6 +498,14 @@ describe("integrated demo with FastAPI, SQLite, Vite and " + browserType.name(),
     await evidence(page, "05-mobile-iteration.png");
     const receipt = page.getByRole("region", { name: "本次交付" });
     await receipt.getByText("测试通过 1 / 1", { exact: true }).waitFor();
+    const scopeHint = receipt.getByText("仅统计后端用例 · 查看网页自检步骤");
+    assert(await scopeHint.evaluate(node => node.getBoundingClientRect().height >= 44));
+    await scopeHint.press("Enter");
+    await receipt.getByText(/连续提交两笔不同的数据/).waitFor();
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    const scopeReport = await (await page.request.get(projectAPI(id) + "/report")).text();
+    assert.match(scopeReport, /本节统计后端 pytest 用例。网页交互需另行验证/);
+    await scopeHint.press("Enter");
     // The scripted review in browser_fixture succeeds without recording a verdict.
     await receipt.getByText("未记录审查结论", { exact: true }).waitFor();
     assert.equal(await receipt.getByText("审查通过", { exact: true }).count(), 0);

@@ -31,6 +31,17 @@
 .delivery-receipt code { font: 13px var(--font-mono); color: var(--gold); }
 .receipt-evidence { font-size: 13px; line-height: 1.6; color: #d5daeb; gap: 0; }
 .receipt-evidence span + span::before { content: "·"; margin-inline: 8px; opacity: .65; }
+.receipt-scope { font-size: 13px; line-height: 1.6; color: #d5daeb; }
+.receipt-scope summary {
+  width: fit-content;
+  max-width: 100%;
+  padding-block: 6px;
+  color: var(--gold);
+  cursor: pointer;
+}
+.receipt-scope summary:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.receipt-scope ol { list-style: decimal; padding-inline-start: 1.5em; }
+.receipt-scope li + li { margin-top: 4px; }
 .delivery-receipt p, .receipt-evidence [data-kind="failed"] { color: #ffc3b6; }
 .delivery-receipt p { grid-column: 1 / -1; overflow-wrap: anywhere; font-size: 13px; }
 .receipt-controls button {
@@ -53,6 +64,7 @@
   .delivery-receipt { grid-template-columns: auto minmax(0, 1fr); padding: 14px 16px; gap: 10px; }
   .receipt-controls { grid-column: 1 / -1; justify-content: flex-end; }
   .receipt-controls button { min-height: 44px; }
+  .receipt-scope summary { padding-block: 12px; }
 }
 @media (max-width: 520px) {
   .delivery-receipt { grid-template-columns: minmax(0, 1fr); }

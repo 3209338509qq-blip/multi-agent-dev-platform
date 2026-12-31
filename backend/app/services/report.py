@@ -177,6 +177,8 @@ def build_project_report(
     test_tasks = [t for t in tasks if (t.agent_role.value if hasattr(t.agent_role, "value") else str(t.agent_role)) == "test"]
     if test_tasks:
         lines.extend(["", "## 四、自动测试结果", ""])
+        if any(getattr(t.agent_role, "value", t.agent_role) == "frontend" for t in tasks):
+            lines.extend(["本节统计后端 pytest 用例。网页交互需另行验证，请用交付版本检查连续操作、错误恢复和刷新后的结果。", ""])
         for t in test_tasks:
             data = t.output_data or {}
             if all(isinstance(data.get(k), int) for k in ("passed", "failed", "skipped", "total")):

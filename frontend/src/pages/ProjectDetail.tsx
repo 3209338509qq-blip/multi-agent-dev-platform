@@ -335,6 +335,7 @@ export default function ProjectDetail({ projectId, find, view, viewRequest, star
       </section>
 
       {project.status === "completed" && <DeliveryReceipt projectId={projectId} events={events}
+        hasFrontend={tasks.some(task => task.agent_role === "frontend")}
         onDetails={() => { setInspection(n => n + 1); onView("deliveries"); }} />}
       {(isActive || project.status === "failed") && <ProjectActivity tasks={tasks} stages={stages}
         failed={project.status === "failed"} reason={failure} onSettings={onSettings}
