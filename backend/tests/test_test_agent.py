@@ -48,6 +48,58 @@ async def test_failed_pytest_points_at_workspace_source_without_exposing_temp_pa
     assert "tests/test_generated.py:2:" in output and ".madp-pytest-" not in output
 
 
+async def test_repeated_setup_failures_keep_the_first_missing_fixture_and_final_summary(tmp_path):
+    result = await run_suite(tmp_path, """import pytest
+@pytest.mark.parametrize("case", range(130))
+def test_many_missing_clients(missing_client, case):
+    assert missing_client.get('/').status_code == 200
+""")
+    data = result.output_data
+    assert result.status == TaskStatus.FAILED and data["failed"] == data["total"] == 130
+    assert "fixture 'missing_client' not found" in data["output"]
+    assert "test_many_missing_clients[129]" in data["output"] and "130 errors" in data["output"]
+    assert ".madp-pytest-" not in data["output"] and len(data["output"]) <= 4000
+
+
+async def test_process_output_retains_a_split_failure_header_before_long_logs(tmp_path):
+    command = """import os
+os.write(1, b'a'*1000000 + b'\\n========== FAIL')
+os.write(1, b'URES ==========\\ntests/a.py:8: in test_stop\\nE   ValueError: missing field\\n')
+os.write(1, b'z'*2000000 + b'\\nFAILED tests/a.py::test_stop\\n1 failed\\n')
+"""
+    code, output = await _run_command([sys.executable, "-c", command], tmp_path)
+    assert code == 0 and len(output) < 300_000
+    assert "ValueError: missing field" in output and output.endswith("1 failed\n")
+    report = tmp_path / "result.xml"
+    report.write_text("<testsuite><testcase><failure/></testcase></testsuite>")
+    data = PipelineTestAgent()._report(report, 1, output, False).output_data
+    assert data["failed"] == 1 and len(data["output"]) <= 4000
+    assert "tests/a.py:8:" in data["output"] and "FAILED tests/a.py::test_stop" in data["output"]
+
+
+async def test_small_command_output_and_binary_noise(tmp_path):
+    code, output = await _run_command([sys.executable, "-c", r"import os;os.write(1,b'abc\xff\x00def')"], tmp_path)
+    assert code == 0 and output == "abc\ufffd\ufffddef"
+
+
+async def test_timeout_still_terminates_a_child_after_draining_large_output(tmp_path):
+    with pytest.raises(asyncio.TimeoutError):
+        await _run_command([sys.executable, "-c", "import time;print('x'*500000);time.sleep(15)"],
+                           tmp_path, timeout=0.4)
+
+
+def test_excerpt_preserves_single_lines_and_does_not_invent_a_relative_path():
+    from app.agents.process_output import pytest_excerpt
+    assert pytest_excerpt("small") == "small"
+    summary = "FAILED tests/test_app.py::test_order"
+    long = "=========== ERRORS ===========\nfile test_suite.py, line 2\n" + "x" * 8000 + summary
+    assert len(pytest_excerpt(long)) <= 4000
+    assert pytest_excerpt(long).endswith(summary)
+    path = "private.py:42: in test"
+    clipped = pytest_excerpt("/unrelated/" + path.ljust(4000))
+    assert clipped.startswith("…") and len(clipped) == 4000
+
+
 def test_diagnostic_mapping_only_uses_this_temporary_copy(tmp_path):
     from app.agents.test_agent import _local_diagnostics
 

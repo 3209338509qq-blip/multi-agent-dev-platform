@@ -141,6 +141,8 @@ test("project navigation, diagnostics and draft protection", { timeout: 45000 },
   await t.test("pytest locations are bounded, deduplicated and opened only through the file inventory", async s => {
     const output = [
       "tests/test_app.py:194: in test_board", "E   KeyError: 5", "src/backend/tests/test_app.py:194: KeyError",
+      "file src/backend/tests/test_app.py, line 55", "E       fixture 'client' not found",
+      "file ../private.py, line 22", "file /tmp/private.py, line 22", "file src/frontend/app.py, line 2",
       "  ./app.py:2: in read_state", "/tmp/private.py:3: in test", "C:\\user\\a.py:4: in main",
       "../escape.py:5: in main", "tests/%2e%2e/private.py:6: in main", "src/frontend/app.py:7: in main",
       "tests/index.py:0: in test", "https://example.invalid/test.py:9: in forge", "tests/file.py:12345678: too big",
@@ -154,7 +156,9 @@ test("project navigation, diagnostics and draft protection", { timeout: 45000 },
     });
     const group = page.getByRole("group", { name: "测试报错位置" });
     await group.getByText(/核对对象的字段名和数组下标/).waitFor();
-    assert.equal(await group.getByRole("button").count(), 2);
+    await page.getByText("找不到测试夹具 client。请核对测试函数的参数名与 pytest 夹具的注册名。").waitFor();
+    await group.getByRole("button", { name: "定位报错 · tests/test_app.py:55" }).waitFor();
+    assert.equal(await group.getByRole("button").count(), 3);
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await group.getByRole("button", { name: /test_app.py:194/ }).click();
     await page.getByText(/找不到测试报错指向的文件/).waitFor();

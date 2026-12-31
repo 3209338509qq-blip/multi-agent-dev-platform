@@ -43,6 +43,7 @@ function TestResult({ data, onLocate }: { data: Record<string, unknown>; onLocat
     && Number(passed) + Number(failed) + Number(skipped) === total;
   const output = asText(data.output);
   const targets = onLocate && valid && Number(failed) > 0 ? pytestLocations(output) : [];
+  const fixture = valid && Number(failed) > 0 && /^E\s+fixture '([a-zA-Z_]\w{0,63})' not found\s*$/m.exec(output);
   return <>
     {(data.sandbox === "docker" || data.sandbox === "local") &&
       <small>执行环境 · {data.sandbox === "docker" ? "Docker 容器" : "本地 Python 虚拟环境"}</small>}
@@ -55,6 +56,9 @@ function TestResult({ data, onLocate }: { data: Record<string, unknown>; onLocat
       </div> : report_valid === undefined && counts.every(n => n === undefined)
         ? <p>暂无测试统计</p> : <p className="quality-warning">测试报告缺失或无效。</p>}
     {typeof exit_code === "number" && <small>退出码 {exit_code}</small>}
+    {fixture && <p className="quality-warning">
+      找不到测试夹具 <code>{fixture[1]}</code>。请核对测试函数的参数名与 pytest 夹具的注册名。
+    </p>}
     {targets.length > 0 && <div className="pytest-locations" role="group" aria-label="测试报错位置">
       {/\bKeyError:\s*\d+\s*$/m.test(output) && <p className="quality-warning">
         检测到数字键 KeyError。若此处读取 JSON，请核对对象的字段名和数组下标。
@@ -87,7 +91,9 @@ function sourcePath(file: string) {
 function pytestLocations(output: string) {
   const rows = new Map<string, { path: string; line: number; label: string }>();
   for (const raw of output.split(/\r?\n/)) {
-    const match = /^([\p{L}\p{M}\p{N}._/-]+\.py):([1-9]\d{0,6}):(?:\s|$)/u.exec(raw.trimStart());
+    const line = raw.trimStart();
+    const match = /^([\p{L}\p{M}\p{N}._/-]+\.py):([1-9]\d{0,6}):(?:\s|$)/u.exec(line) ??
+      /^file ([\p{L}\p{M}\p{N}._/-]+\.py), line ([1-9]\d{0,6})\s*$/u.exec(line);
     if (!match) continue;
     const file = sourcePath(match[1]);
     if (!file || (file.startsWith("src/") && !file.startsWith("src/backend/"))) continue;

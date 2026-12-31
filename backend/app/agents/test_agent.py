@@ -16,6 +16,7 @@ import tempfile
 import xml.etree.ElementTree as ET
 
 from app.agents import AgentContext, AgentResult, BaseAgent
+from app.agents.process_output import pytest_excerpt, read_output
 from app.agents.pytest_paths import shadows_pytest
 from app.models import AgentRole, TaskStatus
 from app.sandbox import DOCKER_TEST_IMAGE, build_docker_pytest_command
@@ -51,16 +52,19 @@ async def _run_command(
         start_new_session=separate_process_group, env=env,
     )
     try:
-        stdout, _ = await asyncio.wait_for(process.communicate(), timeout=timeout)
+        async with asyncio.timeout(timeout):
+            output = await read_output(process.stdout)
+            await process.wait()
     except (asyncio.TimeoutError, asyncio.CancelledError):
         with suppress(ProcessLookupError):
             if separate_process_group:
                 os.killpg(process.pid, signal.SIGKILL)
             elif process.returncode is None:
                 process.kill()
-        await process.communicate()
+        await read_output(process.stdout)
+        await process.wait()
         raise
-    return process.returncode, stdout.decode("utf-8", errors="replace")
+    return process.returncode, output
 
 
 def _build_env() -> dict[str, str]:
@@ -280,6 +284,8 @@ class TestAgent(BaseAgent):
                     output = _local_diagnostics(output, Path(temp_dir))
                 else:
                     return self._environment_error("未知的测试沙箱配置")
+                if self._sandbox == "docker":
+                    output = re.sub(r"(?m)^(file )?/tmp/project/", r"\1src/backend/", output)
                 result = self._report(report_path, code, output, smoke_only)
                 result.output_data = {**(result.output_data or {}), **environment}
                 return result
@@ -324,6 +330,6 @@ class TestAgent(BaseAgent):
             status=TaskStatus.SUCCESS if success else TaskStatus.FAILED,
             error=None if success else error,
             retryable=not smoke_only and report_valid and counts["failed"] > 0,
-            output_data={**counts, "sandbox": self._sandbox, "output": output[-4000:], "exit_code": code,
+            output_data={**counts, "sandbox": self._sandbox, "output": pytest_excerpt(output), "exit_code": code,
                          "smoke_only": smoke_only, "report_valid": report_valid},
         )
