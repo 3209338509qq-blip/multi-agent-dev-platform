@@ -1,17 +1,11 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 import { browserType } from "./browser.mjs";
-import { createServer } from "vite";
+import { workbenchOrigin } from "./workbench.mjs";
 
 test("delivery history downloads snapshots and compares only successful versions", { timeout: 30000 }, async t => {
-  const vite = await createServer({
-    root: fileURLToPath(new URL("../", import.meta.url)),
-    server: { host: "127.0.0.1", port: 0 },
-  });
-  t.after(() => vite.close());
-  await vite.listen();
+  const appOrigin = await workbenchOrigin(t);
   const browser = await browserType.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 375, height: 812 }, colorScheme: "dark" });
@@ -78,7 +72,7 @@ test("delivery history downloads snapshots and compares only successful versions
       default: return route.fulfill({ status: 404, json: {} });
     }
   });
-  await page.goto("http://127.0.0.1:" + vite.httpServer.address().port + "/#/projects/demo");
+  await page.goto(appOrigin + "/#/projects/demo");
   const receipt = page.getByRole("region", { name: "本次交付" });
   await receipt.getByRole("heading", { name: /交付快照 · 第 5 次运行.*5555555555/ }).waitFor();
   assert.equal(await receipt.getByText(/测试通过|审查通过/).count(), 0);

@@ -39,16 +39,18 @@ def wait_ready(client, broken=None):
     raise RuntimeError(f"Expected readiness checks: {checks}")
 
 
-def run_project(client):
+def run_project(client, *, split=False):
     response = client.put("/api/system/config", json={
         "llm_base_url": "http://127.0.0.1:8765/v1", "llm_model": MODEL,
         "llm_api_key": "fixture-key", "debug_max_rounds": 0,
     }).raise_for_status()
     assert response.json()["compose_mode"] and "fixture-key" not in response.text
+    assert response.json()["backend_split_tests"] is split
     # Put a literal search hit well beyond the directory preview. Both the UI
     # and PostgreSQL checks use this same project after service recovery.
     project = client.post("/api/projects", json={
-        "name": NAME, "requirement": "返回一个数字的两倍，包含测试和页面。\n" + "📚单据" * 400 + "Sku%_/交付凭证",
+        "name": "分阶段计算" if split else NAME,
+        "requirement": "返回一个数字的两倍，包含测试和页面。\n" + ("" if split else "📚单据" * 400 + "Sku%_/交付凭证"),
     }).raise_for_status().json()
     path = "/api/projects/" + project["id"]
     version = {"expected_updated_at": project["updated_at"]}
@@ -70,7 +72,7 @@ def run_project(client):
     raise TimeoutError("No terminal delivery event")
 
 
-def verify_delivery(client, path, event):
+def verify_delivery(client, path, event, *, split=False):
     config = client.get("/api/system/config").raise_for_status().json()
     assert config["llm_model"] == MODEL and config["has_api_key"]
     delivery = event["payload"]["delivery"]
@@ -81,7 +83,22 @@ def verify_delivery(client, path, event):
     assert {run["agent_role"] for run in runs if run["status"] == "success"} == {
         "pm", "architect", "backend", "frontend", "test", "review", "git",
     }
-    assert client.get(path + "/metrics").raise_for_status().json()["total_tokens"] == 5 * 36
+    metrics = client.get(path + "/metrics").raise_for_status().json()
+    assert metrics["total_tokens"] == sum(run["total_tokens"] for run in runs) == 5 * 36
+    local = sum(run["estimated_tokens"] for run in runs)
+    assert metrics["estimated_tokens"] == event["payload"]["estimated_tokens"] == local
+    assert event["payload"]["run_tokens"] == metrics["total_tokens"] + local
+    events = client.get(path + "/events").raise_for_status().json()
+    attempts = {e["run_id"]: e["payload"] for e in events if e["type"] == "agent_completed"}
+    assert all(attempts[r["id"]]["attempt_estimated_tokens"] == r["estimated_tokens"] for r in runs)
+    stages = [e for e in events if e["type"] == "agent_stage"]
+    assert [e["payload"]["stage"] for e in stages] == (["implementation", "tests"] if split else [])
+    if split:
+        backend, = [run for run in runs if run["agent_role"] == "backend"]
+        assert all(e["task_id"] == backend["task_id"] for e in stages)
+        assert backend["total_tokens"] == 36 and backend["estimated_tokens"] == local > 0
+    else:
+        assert local == 0
     report = client.get(path + "/report").raise_for_status()
     assert "text/markdown" in report.headers["content-type"] and delivery["commit"] in report.text
     # Stable Python sort keeps the API's start-time and ID tie-break order.
@@ -98,7 +115,7 @@ def verify_delivery(client, path, event):
     assert client.get(url).raise_for_status().content == data.content
     with ZipFile(io.BytesIO(data.content)) as archive:
         assert archive.testzip() is None
-        assert b"double(n)" in archive.read("src/backend/calc.py")
+        assert b"double(n)" in archive.read("src/backend/app.py" if split else "src/backend/calc.py")
         assert b"Double" in archive.read("src/frontend/index.html")
     print("Verified project, settings, report, metrics and delivery ZIP", delivery["commit"])
 
@@ -183,6 +200,14 @@ def check_stack(compose):
                        check=True, cwd=ROOT, timeout=60)
         check_historical_usage(compose, client, path)
         check_stage_search(compose, client, path)
+        # The browser enabled split generation. Confirm it survives a backend
+        # replacement, then use it for a real test run in the same stack.
+        compose(*UP, "--no-deps", "--no-build", "--force-recreate", "backend")
+        wait_ready(client)
+        compose("exec", "-T", "-d", "backend", "python", "-c", fixture)
+        split_path, split_event = run_project(client, split=True)
+        verify_delivery(client, split_path, split_event, split=True)
+        print("Split generation, usage and replay verified after settings reload")
 
 
 @contextmanager

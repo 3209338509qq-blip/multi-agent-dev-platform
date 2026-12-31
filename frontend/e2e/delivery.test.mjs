@@ -6,7 +6,7 @@ import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promise
 import { createServer as createTCPServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { test } from "node:test";
+import { after, before, describe, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { browserType } from "./browser.mjs";
@@ -89,8 +89,12 @@ async function verifyFile(page, scope, label, filename, content) {
   assert.deepEqual(await readFile(await download.path()), Buffer.from(content));
 }
 
-test("integrated demo with FastAPI, SQLite, Vite and " + browserType.name(), { timeout: 90000 }, async (t) => {
-  const state = await mkdtemp(join(tmpdir(), "madp-browser-"));
+describe("integrated demo with FastAPI, SQLite, Vite and " + browserType.name(), { concurrency: false }, () => {
+  // Each scenario has its own deadline. Sharing the browser and backend
+  // must not let one slow project exhaust the time available to all others.
+  const scenario = (name, run) => test(name, { timeout: 90000 }, run);
+  let state;
+  let base;
   let backendPort;
   let backendURL;
   const log = [];
@@ -132,7 +136,27 @@ test("integrated demo with FastAPI, SQLite, Vite and " + browserType.name(), { t
     if (signal === "SIGKILL") assert.equal(received, signal);
   }
 
-  t.after(async () => {
+  before(async () => {
+    state = await mkdtemp(join(tmpdir(), "madp-browser-"));
+    if (evidenceDir) await mkdir(evidenceDir, { recursive: true });
+    backendPort = await availablePort();
+    backendURL = "http://127.0.0.1:" + backendPort;
+    await startBackend();
+    const vitePort = await availablePort();
+    vite = await createViteServer({
+      root: frontendDir,
+      // 使用仓库里的 Vite 代理配置，测试进程无需文件监听和热更新。
+      server: {
+        host: "127.0.0.1", port: vitePort, strictPort: true, watch: null, hmr: false,
+        proxy: { "/api": { target: backendURL }, "/ws": { target: backendURL } },
+      },
+    });
+    await vite.listen();
+    base = "http://127.0.0.1:" + vite.httpServer.address().port;
+    browser = await browserType.launch();
+  }, { timeout: 90000 });
+
+  after(async () => {
     try {
       await browser?.close();
       await vite?.close();
@@ -140,25 +164,9 @@ test("integrated demo with FastAPI, SQLite, Vite and " + browserType.name(), { t
       if (evidenceDir) await writeFile(join(evidenceDir, "backend.log"), log.join(""));
       assert.deepEqual(pageErrors, []);
     } finally {
-      await rm(state, { recursive: true, force: true });
+      if (state) await rm(state, { recursive: true, force: true });
     }
-  });
-  if (evidenceDir) await mkdir(evidenceDir, { recursive: true });
-  backendPort = await availablePort();
-  backendURL = "http://127.0.0.1:" + backendPort;
-  await startBackend();
-  const vitePort = await availablePort();
-  vite = await createViteServer({
-    root: frontendDir,
-    // 加载仓库 Vite 配置，只覆盖两个目标的测试端口。
-    server: {
-      host: "127.0.0.1", port: vitePort, strictPort: true,
-      proxy: { "/api": { target: backendURL }, "/ws": { target: backendURL } },
-    },
-  });
-  await vite.listen();
-  const base = "http://127.0.0.1:" + vite.httpServer.address().port;
-  browser = await browserType.launch();
+  }, { timeout: 30000 });
 
   async function openPage() {
     const context = await browser.newContext({ baseURL: base, acceptDownloads: true });
@@ -173,7 +181,7 @@ test("integrated demo with FastAPI, SQLite, Vite and " + browserType.name(), { t
     }), 201);
   }
 
-  await t.test("workspace templates, responsive views and paginated searches use real projects", async s => {
+  scenario("workspace templates, responsive views and paginated searches use real projects", async s => {
     const page = await openPage();
     s.after(() => page.context().close());
     page.setDefaultTimeout(6000);
@@ -231,7 +239,7 @@ test("integrated demo with FastAPI, SQLite, Vite and " + browserType.name(), { t
     await page.locator('.project-list[data-layout="list"]').waitFor();
   });
 
-  await t.test("concurrent project edits merge selected fields without losing the latest plan", async s => {
+  scenario("concurrent project edits merge selected fields without losing the latest plan", async s => {
     const page = await openPage();
     s.after(() => page.context().close());
     const other = await openPage();
@@ -277,7 +285,7 @@ test("integrated demo with FastAPI, SQLite, Vite and " + browserType.name(), { t
     assert.equal((await getProject(other, id)).status, "planning");
   });
 
-  await t.test("deleted skill stays visible and can be removed without blocking renames", async s => {
+  scenario("deleted skill stays visible and can be removed without blocking renames", async s => {
     const page = await openPage();
     s.after(() => page.context().close());
     page.setDefaultTimeout(8000);
@@ -307,7 +315,7 @@ test("integrated demo with FastAPI, SQLite, Vite and " + browserType.name(), { t
     assert.deepEqual((await getProject(page, id)).config.skill_ids, ["webapp-testing"]);
   });
 
-  await t.test("reconnect recovers a failed detail request without new events", async (s) => {
+  scenario("reconnect recovers a failed detail request without new events", async (s) => {
     const page = await openPage();
     s.after(() => page.context().close());
     const { id, name } = await createProject(page, "详情恢复验收", "等待网络恢复");
@@ -327,7 +335,7 @@ test("integrated demo with FastAPI, SQLite, Vite and " + browserType.name(), { t
     assert.equal(await page.getByRole("alert").count(), 0);
   });
 
-  await t.test("create, run, preview UTF-8 and download exact ZIP bytes", async (s) => {
+  scenario("create, run, preview UTF-8 and download exact ZIP bytes", async (s) => {
     const page = await openPage();
     s.after(() => page.context().close());
     await page.goto(base);
@@ -412,7 +420,7 @@ test("integrated demo with FastAPI, SQLite, Vite and " + browserType.name(), { t
     await evidence(page, "01-delivery.png");
   });
 
-  await t.test("REST fallback and a second iteration retain the original plan", async (s) => {
+  scenario("REST fallback and a second iteration retain the original plan", async (s) => {
     const page = await openPage();
     s.after(() => page.context().close());
     const { id } = await createProject(page, "断线迭代验收", "验收离线事件同步");
@@ -452,6 +460,13 @@ test("integrated demo with FastAPI, SQLite, Vite and " + browserType.name(), { t
     assert.equal(await page.getByText(/已启动第 .* 轮增量迭代/).count(), 0);
     assert(await page.locator(".project-heading .actions button").evaluateAll(buttons =>
       buttons.length === 3 && buttons.every(button => button.getBoundingClientRect().height >= 44)));
+    const budget = page.locator(".run-budget");
+    await budget.locator("summary").click();
+    const inspect = budget.getByRole("button", { name: "查看本次执行记录" });
+    assert(await inspect.evaluate(node => !node.closest(".actions") && node.getBoundingClientRect().height >= 44));
+    assert.equal(await page.locator(".project-heading .actions button").count(), 3);
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await budget.locator("summary").click();
     await evidence(page, "05-mobile-iteration.png");
     const receipt = page.getByRole("region", { name: "本次交付" });
     await receipt.getByText("测试通过 1 / 1", { exact: true }).waitFor();
@@ -583,7 +598,7 @@ test("integrated demo with FastAPI, SQLite, Vite and " + browserType.name(), { t
     assert.equal(await readFile(local, "utf8"), "<p>本地手动修改</p>\n");
   });
 
-  await t.test("reject mismatched Git snapshots and retest manual edits without regenerating", async s => {
+  scenario("reject mismatched Git snapshots and retest manual edits without regenerating", async s => {
     const page = await openPage();
     s.after(() => page.context().close());
     page.setDefaultTimeout(12000);
@@ -620,7 +635,7 @@ test("integrated demo with FastAPI, SQLite, Vite and " + browserType.name(), { t
     if (evidenceDir) await historyView.screenshot({ path: join(evidenceDir, "retest.png"), animations: "disabled" });
   });
 
-  await t.test("failed generated tests keep diagnostics and block Git", async (s) => {
+  scenario("failed generated tests keep diagnostics and block Git", async (s) => {
     const page = await openPage();
     s.after(() => page.context().close());
     const { id } = await createProject(page, "失败诊断验收", "验收断言失败与配置");
@@ -655,7 +670,7 @@ test("integrated demo with FastAPI, SQLite, Vite and " + browserType.name(), { t
     await evidence(page, "failed-delivery-history.png");
   });
 
-  await t.test("concurrent run, cancel offline, and replay 2 pages without gaps or duplicates", async (s) => {
+  scenario("concurrent run, cancel offline, and replay 2 pages without gaps or duplicates", async (s) => {
     const controller = await openPage();
     const observer = await openPage();
     s.after(() => Promise.all([controller.context().close(), observer.context().close()]));
@@ -734,7 +749,7 @@ test("integrated demo with FastAPI, SQLite, Vite and " + browserType.name(), { t
     await evidence(observer, "02-reconnected.png");
   });
 
-  await t.test("SIGKILL and restart preserve successful task IDs, outputs, and dependencies", async (s) => {
+  scenario("SIGKILL and restart preserve successful task IDs, outputs, and dependencies", async (s) => {
     const page = await openPage();
     s.after(() => page.context().close());
     const { id } = await createProject(page, "重启恢复验收", "验收暂停与配置");

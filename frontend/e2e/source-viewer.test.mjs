@@ -1,16 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
-import { createServer } from "vite";
+import { workbenchOrigin } from "./workbench.mjs";
 import { browserType } from "./browser.mjs";
 
 test("source line navigation validates the range and returns to the exact match", { timeout: 30000 }, async t => {
-  const vite = await createServer({
-    root: fileURLToPath(new URL("../", import.meta.url)), envFile: false,
-    server: { host: "127.0.0.1", port: 0 },
-  });
-  t.after(() => vite.close());
-  await vite.listen();
+  const appOrigin = await workbenchOrigin(t);
   const browser = await browserType.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 320, height: 700 }, colorScheme: "dark" });
@@ -32,7 +26,7 @@ test("source line navigation validates the range and returns to the exact match"
     const json = responses[new URL(route.request().url()).pathname.replace("/api/projects/a", "")];
     return json ? route.fulfill({ json }) : route.fulfill({ status: 404, json: {} });
   });
-  await page.goto("http://127.0.0.1:" + vite.httpServer.address().port + "/#/projects/a/files");
+  await page.goto(appOrigin + "/#/projects/a/files");
   const files = page.getByRole("region", { name: "成果文件" });
   const button = name => files.getByRole("button", { name, exact: true });
   const find = files.getByLabel("查找文件内容");

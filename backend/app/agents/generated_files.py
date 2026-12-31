@@ -7,6 +7,9 @@ from app.agents import AgentContext
 
 
 WORKSPACE_GUIDE = """
+接口约定：
+- 原始需求优先于任务摘要和架构推断。逐项核对响应的最外层类型。要求返回数组时直接返回和读取数组，架构用 string[] 等表示，不要新增包装字段。要求返回对象时保留原字段与层级。测试要同时覆盖空集合和有数据的响应。
+
 平台目录约定（优先于示例目录）：
 - 前后端分开交付。单页前端入口为 src/frontend/index.html，由工作台提供静态服务并将 /api 请求转发到后端。
 - 后端仅在 src/backend 内生成 API、依赖和 tests/。ASGI 入口为 app.py、main.py 或 app/main.py 的 app 实例。
@@ -33,9 +36,10 @@ class SourceConflict(ValueError):
         super().__init__(f"已停止写入 {path.as_posix()}。{reason}。{rollback}请检查后重新运行。")
 
 
-def write_generated_files(
+def plan_generated_files(
     ctx: AgentContext, files: object, *, subdir: str | None = None, sources: dict[str, str] | None = None,
-) -> list[str]:
+) -> dict[Path, tuple[str, str | None]]:
+    """Validate a whole batch, without exposing partial files to the workspace."""
     if not isinstance(files, list) or not files:
         raise ValueError("模型未返回可写入的文件")
 
@@ -118,6 +122,15 @@ def write_generated_files(
         if not has_entry:
             raise ValueError("前端缺少非空的 index.html 入口，无法试跑")
 
+    return planned
+
+
+def write_generated_files(
+    ctx: AgentContext, files: object, *, subdir: str | None = None, sources: dict[str, str] | None = None,
+) -> list[str]:
+    planned = plan_generated_files(ctx, files, subdir=subdir, sources=sources)
+    workspace = Path(ctx.workspace_path)
+    root = Path("src") / (subdir if subdir is not None else ctx.agent_role.value)
     written = {}
     try:
         for relative, (content, previous) in planned.items():
@@ -139,7 +152,7 @@ def write_generated_files(
                   if isinstance(exc, OSError) and not isinstance(exc, (FileExistsError, FileNotFoundError))
                   else "文件在写入期间发生变化")
         raise SourceConflict(relative, reason=reason, rollback=rollback) from exc
-    return [target.relative_to(root).as_posix() for target in manifest]
+    return [target.relative_to(root).as_posix() for target in planned]
 
 
 def iteration_context(ctx: AgentContext) -> tuple[str, dict[str, str]]:

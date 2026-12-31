@@ -72,6 +72,7 @@ class SystemConfigUpdate(_KeyInput):
     debug_max_rounds: int = Field(default=3, ge=0, le=10)
     project_token_budget: int = Field(default=600_000, ge=0, le=50_000_000)
     max_parallel_tasks: int = Field(default=2, ge=1, le=8)
+    backend_split_tests: bool = Field(default=False, strict=True)
 
 
 class LLMTestRequest(_KeyInput):
@@ -219,6 +220,7 @@ async def get_system_config() -> dict[str, object]:
         "debug_max_rounds": settings.debug_max_rounds,
         "project_token_budget": settings.project_token_budget,
         "max_parallel_tasks": settings.max_parallel_tasks,
+        "backend_split_tests": settings.backend_split_tests,
     }
 
 
@@ -235,7 +237,8 @@ async def update_system_config(body: SystemConfigUpdate) -> dict[str, object]:
         "LLM_BASE_URL": base_url,
         "LLM_MODEL": model,
     }
-    for field in ("sandbox_backend", "debug_max_rounds", "project_token_budget", "max_parallel_tasks"):
+    for field in ("sandbox_backend", "debug_max_rounds", "project_token_budget", "max_parallel_tasks",
+                  "backend_split_tests"):
         if field in body.model_fields_set:
             updates[field.upper()] = str(getattr(body, field))
     if body.llm_api_key:

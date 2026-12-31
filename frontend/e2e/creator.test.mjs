@@ -2,17 +2,11 @@ import assert from "node:assert/strict";
 import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 import { browserType } from "./browser.mjs";
-import { createServer } from "vite";
+import { workbenchOrigin } from "./workbench.mjs";
 
 async function openCreator(t) {
-  const vite = await createServer({
-    root: fileURLToPath(new URL("../", import.meta.url)), envFile: false,
-    server: { host: "127.0.0.1", port: 0 },
-  });
-  t.after(() => vite.close());
-  await vite.listen();
+  const appOrigin = await workbenchOrigin(t);
   const browser = await browserType.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 1280, height: 920 } });
@@ -45,7 +39,7 @@ async function openCreator(t) {
   const evidence = process.env.MADP_E2E_EVIDENCE_DIR;
   if (evidence) await mkdir(evidence, { recursive: true });
 
-  await page.goto("http://127.0.0.1:" + vite.httpServer.address().port);
+  await page.goto(appOrigin);
   await button(/活动预约与候补/).waitFor();
   return { page, button, errors, submissions, form, requirement, fits, evidence };
 }
@@ -336,4 +330,55 @@ test("template walkthroughs explain balances without changing the draft or start
   assert(await button("预览模板").evaluate(el => el === document.activeElement));
   assert.equal(await requirement.inputValue(), "自己的草稿");
   assert.deepEqual({ submissions, errors }, { submissions: [], errors: [] });
+});
+
+test("a filtered gallery opens a read-only rehearsal and undo restores the draft", { timeout: 30000 }, async t => {
+  const { page, button, requirement, errors, submissions, fits, evidence } = await openCreator(t);
+  const gallery = page.getByRole("region", { name: "从模板开始" });
+  const search = gallery.getByRole("searchbox", { name: "搜索模板" });
+  const entries = gallery.getByRole("article");
+  const name = page.locator("#project-name");
+  const preview = page.getByRole("region", { name: "模板预览" });
+  assert.equal(await entries.count(), 10);
+  for (const width of [320, 355, 390, 600, 780, 781, 940, 1001, 1152, 1440]) {
+    await page.setViewportSize({ width, height: 860 });
+    assert(await fits(), "gallery at " + width);
+    assert(await gallery.evaluate(el => [...el.querySelectorAll("article,button,ol")].every(
+      node => node.scrollWidth <= node.clientWidth + 1)), "card at " + width);
+    if (evidence && [320, 781, 1440].includes(width)) {
+      await page.screenshot({ path: join(evidence, "gallery-" + width + ".png"), fullPage: true });
+    }
+  }
+  await search.fill("退程 /API/TRAINS");
+  assert.equal(await entries.count(), 1);
+  await search.press("Enter");
+  await preview.getByRole("heading", { name: "经纬 · 城际联程" }).waitFor();
+  assert.equal(await requirement.inputValue(), "");
+  assert.equal(await name.inputValue(), "");
+  await preview.getByRole("button", { name: "退程" }).click();
+  assert.deepEqual(await preview.locator("dd").allTextContents(), ["3700", "2100", "1600"]);
+  await page.keyboard.press("Escape");
+  await name.fill("周末计划");
+  await requirement.fill("保留这里的手写需求");
+  await page.locator("#skill-review").uncheck();
+  await button("收起").click();
+  await search.fill("还不存在的业务");
+  assert.equal(await entries.count(), 0);
+  await search.press("Enter");
+  assert(!await preview.isVisible());
+  await button("清空模板搜索").click();
+  assert(await search.evaluate(n => n === document.activeElement));
+  await search.fill("押金");
+  await search.press("Escape");
+  assert.equal(await entries.count(), 10);
+  await button("先演练 · 经纬").click();
+  assert.equal(await requirement.inputValue(), "保留这里的手写需求");
+  page.once("dialog", dialog => dialog.accept());
+  await button("使用此模板").click();
+  assert.equal(await name.inputValue(), "经纬 · 城际联程");
+  await button("撤销套用").click();
+  assert.equal(await name.inputValue(), "周末计划");
+  assert.equal(await requirement.inputValue(), "保留这里的手写需求");
+  assert.equal(await page.locator("#skill-review").isChecked(), false);
+  assert.deepEqual({ errors, submissions }, { errors: [], submissions: [] });
 });

@@ -184,6 +184,13 @@ async def test_deepseek_stops_retrying_at_token_cap():
     ('{"files":[]} extra ```', "不是有效 JSON"),
     ('{"files":[]}{"files":[]}```', "不是有效 JSON"),
     ('{"files":[```', "未闭合"),
+    ("  private source   ", "正文共 14 个字符"),
+    ("服务繁忙，请稍后再试。", "模型服务返回了稍后重试的提示"),
+    ("private source，请稍后重试！", "模型服务返回了稍后重试的提示"),
+    ("private source. Please try again later.", "模型服务返回了稍后重试的提示"),
+    ("private source，请稍后再试的示例文案", "开头未识别到 JSON"),
+    ("private source" * 10 + "稍后再试", "开头未识别到 JSON"),
+    ("```json\n  \n```", "代码块中没有 JSON"),
 ])
 async def test_unusable_completions_are_rejected_without_echoing_source(content, reason):
     def respond(request):
@@ -198,6 +205,27 @@ async def test_unusable_completions_are_rejected_without_echoing_source(content,
         with pytest.raises(SchemaValidationError, match=reason) as failure:
             await provider.generate_json([ChatMessage(role="user", content="test")], schema={"required": ["files"]})
         assert "private source" not in str(failure.value)
+
+
+async def test_retry_notice_does_not_cause_a_hidden_call_or_change_json_data():
+    messages = ["服务忙，请稍后再试", '{"result": "服务忙，请稍后再试"}']
+    calls = []
+
+    def respond(request):
+        calls.append(request)
+        return httpx.Response(200, json={"choices": [
+            {"message": {"content": messages[len(calls) - 1]}, "finish_reason": "stop"},
+        ]})
+
+    url = "https://compatible.example/v1"
+    provider = OpenAICompatProvider(url, "fixture", "test-model")
+    async with httpx.AsyncClient(base_url=url, transport=httpx.MockTransport(respond)) as client:
+        provider._client = client
+        with pytest.raises(SchemaValidationError, match="上游服务状态"):
+            await provider.generate_json([], schema={})
+        assert len(calls) == 1
+        assert await provider.generate_json([], schema={}) == {"result": messages[0]}
+        assert len(calls) == 2
 
 
 @pytest.mark.parametrize("opening,closing", [
@@ -301,4 +329,5 @@ async def test_usage_counts_truncated_response_and_accepts_null_usage():
             assert await provider.generate_json([], {}) == {}
     assert usage.calls == 2 and usage.total_tokens == 16
     assert usage.budget.estimated > 0
+    assert usage.estimated_tokens == usage.budget.estimated
     assert usage.budget.used == 16 + usage.budget.estimated

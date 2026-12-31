@@ -2,18 +2,11 @@ import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 import { browserType } from "./browser.mjs";
-import { createServer } from "vite";
+import { workbenchOrigin } from "./workbench.mjs";
 
 async function setup(t) {
-  const vite = await createServer({
-    root: fileURLToPath(new URL("../", import.meta.url)),
-    envFile: false,
-    server: { host: "127.0.0.1", port: 0 },
-  });
-  t.after(() => vite.close());
-  await vite.listen();
+  const appOrigin = await workbenchOrigin(t);
   const browser = await browserType.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
@@ -26,7 +19,7 @@ async function setup(t) {
     llm_provider: "openai_compatible", llm_base_url: "https://example.invalid/v1", llm_model: "fixture",
     has_api_key: true, sandbox_backend: "local", project_token_budget: 12345, max_parallel_tasks: 2, debug_max_rounds: 3,
   };
-  return { origin: "http://127.0.0.1:" + vite.httpServer.address().port, page, errors, config };
+  return { origin: appOrigin, page, errors, config };
 }
 
 test("settings bind credentials to endpoints and skill changes preserve a project draft", { timeout: 30000 }, async t => {
@@ -151,6 +144,7 @@ test("settings protect unsaved values, validate before spending and keep only re
     const attempts = [], saves = [];
     const fixture = "fixture-with-no-privileges";
     config.compose_mode = true;
+    config.backend_split_tests = false;
     await page.route("**/api/**", route => {
       const req = route.request();
       const send = (json, status = 200) => route.fulfill({ json, status });
@@ -161,7 +155,8 @@ test("settings protect unsaved values, validate before spending and keep only re
           if (req.method() !== "PUT") return send(config);
           saves.push(req.postDataJSON());
           if (saves.length === 1) return send({ detail: "临时失败 " + fixture }, 503);
-          return send({ ...config, llm_model: "recorded", debug_max_rounds: 5 });
+          return send({ ...config, llm_model: "recorded", debug_max_rounds: 5,
+            backend_split_tests: saves.at(-1).backend_split_tests });
         case "/api/system/test-llm":
           attempts.push(req.postDataJSON());
           if (attempts.length === 1) return send({ ok: false, error: "网络错误 " + fixture, latency_ms: 1 });
@@ -197,6 +192,10 @@ test("settings protect unsaved values, validate before spending and keep only re
     await trigger.click();
     await field("model").waitFor();
     assert(await field("sandbox").locator("option[value=docker]").isDisabled());
+    assert.equal(await field("generation").inputValue(), "single");
+    await field("generation").selectOption("split");
+    assert.match(await field("generation-note").innerText(), /多一次模型请求/);
+    assert.equal(attempts.length, 0);
     await field("base-url").fill("https://example.invalid/v1?tag=x");
     await testConnection();
     await expectInvalid("base-url");
@@ -222,11 +221,14 @@ test("settings protect unsaved values, validate before spending and keep only re
     assert.equal(attempts.length, 2);
     assert.deepEqual(attempts[0], attempts[1]);
     assert.equal(attempts[0].llm_api_key, fixture);
+    await dialog.getByText(/预算是单次运行的软上限/).waitFor();
+    assert.equal(await field("budget").getAttribute("aria-describedby"), "cfg-budget-note");
     for (const [id, bad, good] of [["budget", "", "0"], ["parallel", "9", "1"], ["debug", "2.5", "8"]]) {
       await field(id).fill(bad);
       await save();
       await expectInvalid(id);
       await field(id).fill(good);
+      if (id === "budget") await dialog.getByText(/当前不限制单次运行用量/).waitFor();
       assert(await success.isVisible());
     }
     assert.deepEqual(saves, []);
@@ -257,6 +259,9 @@ test("settings protect unsaved values, validate before spending and keep only re
     assert.equal(saves.length, 2);
     assert.deepEqual(saves[0], saves[1]);
     assert.equal(saves[1].project_token_budget, 0);
+    assert.equal(saves[1].backend_split_tests, true);
+    assert.equal(await field("generation").inputValue(), "split");
+    assert(!("backend_split_tests" in attempts[0]));
     assert.equal(await field("api-key").inputValue(), "");
     assert.equal(await field("model").inputValue(), "recorded");
     assert.equal(await field("debug").inputValue(), "5");

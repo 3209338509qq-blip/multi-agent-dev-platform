@@ -3,7 +3,7 @@ import TaskDag from "../components/TaskDag";
 import type { AgentRun, Connection, Event, ProjectMetrics, Task } from "../api";
 import { buildTaskGraph, ROLES, TASK_STATUS } from "../components/taskGraph";
 import { projectStatus } from "../status";
-import { runTimeline } from "./runTimeline";
+import { backendStage, runTimeline } from "./runTimeline";
 import { escapeSearch } from "./textSearch";
 import "./ProjectTasks.css";
 
@@ -112,7 +112,7 @@ const eventTime = new Intl.DateTimeFormat("zh-CN", {
 
 function describeEvent(e: Event, taskRole?: string) {
   const role = typeof e.payload?.role === "string" ? e.payload.role : taskRole;
-  const label = [role && ROLES[role]?.name, eventNames[e.type]].filter(Boolean).join(" · ");
+  const label = [role && ROLES[role]?.name, backendStage(e) ?? eventNames[e.type]].filter(Boolean).join(" · ");
   const error = e.payload?.error ?? e.payload?.reason;
   return { role, label, detail: typeof error === "string" ? error : "" };
 }
@@ -123,6 +123,86 @@ function highlight(text: string, pattern: RegExp | null) {
   const match = pattern?.exec(text);
   if (!match) return text;
   return <>{text.slice(0, match.index)}<mark>{match[0]}</mark>{text.slice(match.index + match[0].length)}</>;
+}
+
+// Walk only unfinished branches. A shared dependency appears once, along its
+// shortest path to the selected task, even in damaged historical graphs.
+function upstreamIssues(selected: Task, tasks: Map<string, Task>) {
+  const paths: { task: Task; via: string }[] = [];
+  const missing = new Set<string>();
+  const queue = [selected];
+  const next = new Map([[selected.id, selected]]);
+  for (let i = 0; i < queue.length; i++) {
+    const current = queue[i];
+    if (current.status !== "blocked" && current.status !== "pending") continue;
+    for (const id of current.dependency_ids) {
+      if (next.has(id)) continue;
+      const parent = tasks.get(id);
+      if (!parent) {
+        missing.add(id);
+        continue;
+      }
+      next.set(id, current);
+      if (parent.status === "failed" || parent.status === "cancelled") {
+        const via = [];
+        for (let t = current; t !== selected; t = next.get(t.id)!) via.push(t.title);
+        paths.push({ task: parent, via: via.join(" → ") });
+      } else if (parent.status === "pending" || parent.status === "blocked") queue.push(parent);
+    }
+  }
+  return { paths, missing };
+}
+
+// Some runs end for project-level reasons. Do not infer a cause from adjacent
+// failures, filtered events, or an earlier iteration of the same task.
+function blockedBy(events: Event[], selected: Task, start?: Event) {
+  if (selected.status !== "blocked" || !start) return;
+  for (let i = events.length - 1; i >= 0 && events[i].seq > start.seq; i--) {
+    const e = events[i];
+    if (e.task_id !== selected.id || !e.type.startsWith("task_")) continue;
+    const id = e.type === "task_blocked" && e.payload?.blocked_by;
+    return typeof id === "string" ? id : undefined;
+  }
+}
+
+function Dependencies({ selected, graph, cause, follow }: {
+  selected: Task; graph: ReturnType<typeof buildTaskGraph>; cause?: string; follow: (id: string) => void;
+}) {
+  const { paths, missing } = useMemo(() => upstreamIssues(selected, graph.byId), [selected, graph]);
+  const listed = new Set(paths.map(({ task }) => task.id));
+  const parents = [...new Set(selected.dependency_ids)].filter(id => !listed.has(id) && !missing.has(id));
+  const incomplete = graph.unresolved.includes(selected);
+  const confirmed = paths.find(({ task }) => task.id === cause && task.status === "failed");
+  const ordered = confirmed ? [confirmed, ...paths.filter(item => item !== confirmed)] : paths;
+  return <>
+    {!!paths.length && <div className="dependency-issues" role="group" aria-label="上游异常">
+      <strong>上游异常 · {paths.length}</strong>
+      {ordered.map(item => {
+        const { task, via } = item;
+        const status = TASK_STATUS[task.status] + (item === confirmed ? " · 本轮阻塞源" : "");
+        const path = via ? `经 ${via} → 当前任务` : "直接依赖";
+        return <button key={task.id} type="button" onClick={() => follow(task.id)}
+          aria-label={`定位上游 · ${task.title}（${status}）`} aria-description={path}>
+          <span>{status}</span>
+          <b>{task.title} ›</b>
+          <small>{path}</small>
+        </button>;
+      })}
+    </div>}
+    {incomplete && <p className="dependency-warning">
+      {missing.size ? `缺失依赖 · ${[...missing].join("、")}` : "依赖链存在循环或缺失，无法完整追溯。"}
+    </p>}
+    {(!selected.dependency_ids.length || !!parents.length) && <div className="direct-dependencies">
+      上游任务 · {parents.length ? parents.map(id => {
+        const parent = graph.byId.get(id);
+        if (!parent) return <span key={id}>{id}（未找到）</span>;
+        if (id === selected.id) return <span key={id}>{parent.title}（依赖自身）</span>;
+        return <button className="task-open" type="button" key={id} onClick={() => follow(id)}>
+          {parent.title}（{TASK_STATUS[parent.status] ?? parent.status}）
+        </button>;
+      }) : "无"}
+    </div>}
+  </>;
 }
 
 const EventRow = memo(function EventRow({ event: e, taskRole, pattern }: {
@@ -234,12 +314,27 @@ export default memo(function ProjectTasks({
   const searchInput = useRef<HTMLInputElement>(null);
   const inspector = useRef<HTMLElement>(null);
   const previousSelection = useRef("");
+  const focusInspector = useRef(false);
+  const [trace, setTrace] = useState<{ origin: string; target: string }>();
+
+  function select(id: string) {
+    setTrace(undefined);
+    setSelectedId(id);
+  }
+
+  function follow(id: string) {
+    const origin = original?.id ?? selectedId;
+    setTrace(id === origin ? undefined : { origin, target: id });
+    focusInspector.current = true;
+    setSelectedId(id);
+  }
 
   useEffect(() => {
-    if (selectedId !== previousSelection.current && window.matchMedia("(max-width: 820px)").matches) {
+    if (selectedId !== previousSelection.current && (focusInspector.current || window.matchMedia("(max-width: 820px)").matches)) {
       inspector.current?.focus({ preventScroll: true });
       inspector.current?.scrollIntoView({ block: "start" });
     }
+    focusInspector.current = false;
     previousSelection.current = selectedId;
   }, [selectedId]);
 
@@ -256,9 +351,18 @@ export default memo(function ProjectTasks({
   }, [metrics]);
 
   const selected = taskMap.get(selectedId);
+  const original = trace && trace.target === selectedId && selected ? taskMap.get(trace.origin) : undefined;
+  useEffect(() => {
+    if (trace && !original) setTrace(undefined);
+  }, [trace, original]);
   const search = eventFilter.trim();
   const pattern = useMemo(() => search ? new RegExp(escapeSearch(search), "iu") : null, [search]);
   const rounds = useMemo(() => visible ? runTimeline(history) : [], [visible, history]);
+  const cause = useMemo(() => {
+    if (!visible || selected?.status !== "blocked") return;
+    // Pausing the log freezes the event window, not the live task graph.
+    return blockedBy(events, selected, (snapshot ? runTimeline(events) : rounds)[0]?.start);
+  }, [visible, selected, events, snapshot, rounds]);
   const matches = useMemo(() => {
     if (!visible) return [];
     if (!round && !selected && !failuresOnly && !pattern) return history;
@@ -295,7 +399,7 @@ export default memo(function ProjectTasks({
         <div className="progress-track" role="progressbar" aria-label="任务完成度" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
           <div className="progress-fill" style={{ width: `${percent}%` }} />
         </div>
-        {tasks.length > 1 && <TaskDag graph={graph} selectedId={selectedId} onSelect={setSelectedId} />}
+        {tasks.length > 1 && <TaskDag graph={graph} selectedId={selectedId} onSelect={select} />}
       </section>
       <section className="panel" aria-label="任务列表">
         <ul className="task-list">
@@ -313,11 +417,11 @@ export default memo(function ProjectTasks({
                 <span className="role-mark" data-status={t.status} aria-hidden="true">{role.code}</span>
                 <div className="task-copy">
                   <button className="task-open" aria-pressed={selectedId === t.id}
-                    onClick={() => setSelectedId(selectedId === t.id ? "" : t.id)}>{role.name} ›</button>
-                  <small>{t.title} · {t.dependency_ids.length ? t.dependency_ids.length + " 个依赖" : "入口任务"}</small>
+                    onClick={() => select(selectedId === t.id ? "" : t.id)}>{role.name} ›</button>
+                  <small>{t.title} · {t.dependency_ids.length ? new Set(t.dependency_ids).size + " 个依赖" : "入口任务"}</small>
                   {retry && <button type="button" className="task-retry-link"
                     title="查看该任务的执行记录" aria-label={`${t.title}，${retry}，查看执行记录`}
-                    onClick={() => { setSelectedId(t.id); onShowRuns(); }}>
+                    onClick={() => { select(t.id); onShowRuns(); }}>
                     {retry} ›
                   </button>}
                   {skills.length > 0 && <small className="task-skills">技能 · {skills.join(" · ")}</small>}
@@ -366,19 +470,23 @@ export default memo(function ProjectTasks({
       </section>
 
       <div className="task-inspector">
-        {selected && <section className="panel" ref={inspector} tabIndex={-1} aria-label="任务详情">
+        {selected && <section className="panel" ref={inspector} tabIndex={-1} aria-label="任务详情"
+          onKeyDown={event => {
+            if (original && event.key === "Escape" && !event.nativeEvent.isComposing && !event.defaultPrevented) {
+              event.preventDefault();
+              follow(original.id);
+            }
+          }}>
           <div className="section-head">
             <h2>{selected.title}</h2>
-            <button className="button compact" onClick={() => setSelectedId("")}>取消筛选</button>
+            <button className="button compact" onClick={() => select("")}>取消筛选</button>
           </div>
           <div className="inspect-body">
+            {original && <button className="dependency-return" type="button" onClick={() => follow(original.id)}
+              aria-keyshortcuts="Escape">← 返回原任务 · {original.title}</button>}
+            {selected.error && <p className="task-error" tabIndex={0}>{selected.error}</p>}
+            <Dependencies selected={selected} graph={graph} follow={follow} cause={cause} />
             {selected.description && <p>{selected.description}</p>}
-            <div>上游任务 · {selected.dependency_ids.length ? selected.dependency_ids.map(id => {
-              const parent = taskMap.get(id);
-              return parent ? <button className="task-open" key={id} onClick={() => setSelectedId(id)}>
-                {parent.title}（{TASK_STATUS[parent.status]}）
-              </button> : id;
-            }) : "无"}</div>
             <div>{selected.status === "retrying" && selected.retry_count > 0
               ? `等待第 ${selected.retry_count} 次重试，最多 ${selected.max_retries} 次`
               : `已重试 ${selected.retry_count} / ${selected.max_retries} 次`}</div>

@@ -6,6 +6,7 @@ import type { ReusableBrief } from "../useHashRoute";
 import BriefImport, { type BriefSource } from "./BriefImport";
 import { EndpointIndex, useEndpoints } from "./EndpointIndex";
 import ScenarioPreview from "./ScenarioPreview";
+import TemplateGallery, { matchingTemplates, TemplateSearch } from "./TemplateGallery";
 import "./ProjectCreator.css";
 
 type Draft = { name: string; requirement: string; skillIds: string[] | null };
@@ -72,39 +73,60 @@ function revealSelection(field: HTMLTextAreaElement, start: number, end: number)
   field.scrollIntoView({ block: "nearest" });
 }
 
-function TemplatePicker({ current, preferred, disabled, onApply }: {
+function TemplatePicker({ current, preferred, initial, disabled, onApply }: {
+  initial?: Preset;
   current?: Preset; preferred?: Preset; disabled: boolean; onApply: (preset: Preset) => boolean;
 }) {
-  const [preview, setPreview] = useState<Preset | null>(null);
+  const [selected, setSelected] = useState<Preset | null>(initial ?? null);
+  const [query, setQuery] = useState("");
+  const matches = matchingTemplates(query);
+  const preview = selected && (matches.includes(selected) ? selected : matches[0]);
+  function closePreview() {
+    setSelected(null);
+    setQuery("");
+  }
+  const heading = useRef<HTMLHeadingElement>(null);
+  useLayoutEffect(() => {
+    if (initial) heading.current?.focus();
+  }, [initial]);
   const toggle = useRef<HTMLButtonElement>(null);
 
   return (
     <div className="template-picker" onKeyDown={event => {
-      if (preview && event.key === "Escape") {
-        setPreview(null);
+      if (selected && event.key === "Escape" && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
+        closePreview();
         toggle.current?.focus();
       }
     }}>
       <h2>新建项目</h2>
       <button ref={toggle} type="button" disabled={disabled} className="button compact ghost"
-        aria-expanded={!!preview} aria-controls="template-preview"
-        onClick={() => setPreview(preview ? null : current ?? preferred ?? PRESETS[0])}>
-        <Icon name={preview ? "close" : "book"} size={15} />{preview ? "退出预览" : "预览模板"}
+        aria-expanded={!!selected} aria-controls="template-preview"
+        onClick={() => selected ? closePreview() : setSelected(current ?? preferred ?? PRESETS[0])}>
+        <Icon name={selected ? "close" : "book"} size={15} />{selected ? "退出预览" : "预览模板"}
       </button>
-      <div className="preset-row" role="group" aria-label={preview ? "选择预览模板" : "快速模板"}>
-        {PRESETS.map(preset => (
+      {selected && <div className="picker-search">
+        <TemplateSearch query={query} onChange={setQuery} disabled={disabled} onEnter={() => {
+          if (!matches.length) return;
+          setSelected(matches[0]);
+          heading.current?.focus();
+        }} />
+        <span role="status">{query.trim() && matches.length > 0 && `匹配 ${matches.length} 个，按回车预览第一个。`}</span>
+      </div>}
+      <div className="preset-row" role="group" aria-label={selected ? "选择预览模板" : "快速模板"}>
+        {matches.map(preset => (
           <button key={preset.label} type="button" title={preset.summary}
             aria-current={!preview && preset === current ? "true" : undefined}
             aria-pressed={preview ? preview === preset : undefined}
             disabled={disabled} className="preset-chip"
-            onClick={() => preview ? setPreview(preset) : onApply(preset)}>
+            onClick={() => selected ? setSelected(preset) : onApply(preset)}>
             <Icon name={preset.icon} size={15} />{preset.label}
           </button>
         ))}
       </div>
-      <section id="template-preview" aria-label="模板预览" hidden={!preview}>
+      <section id="template-preview" aria-label="模板预览" hidden={!selected}>
+        {selected && !preview && <span role="status">没有匹配的模板。试试删除一个关键词，或清空搜索。</span>}
         {preview && <>
-          <h3 aria-live="polite">{preview.name}</h3>
+          <h3 ref={heading} tabIndex={-1} aria-live="polite">{preview.name}</h3>
           <div key={preview.label} className={"flow" in preview ? "scenario-columns" : undefined}>
             {"flow" in preview && <ScenarioPreview preset={preview} />}
             <div className="template-body" tabIndex={0} aria-label="需求全文" role="region">
@@ -113,7 +135,7 @@ function TemplatePicker({ current, preferred, disabled, onApply }: {
           </div>
           <div className="actions">
             <button type="button" className="button compact" disabled={disabled}
-              onClick={() => { if (onApply(preview)) setPreview(null); }}>使用此模板</button>
+              onClick={() => { if (onApply(preview)) closePreview(); }}>使用此模板</button>
             <small>使用后才会填入项目名称和需求。</small>
           </div>
         </>}
@@ -133,10 +155,15 @@ export default function ProjectCreator({ onOpen, supportsSkills, empty, onDirtyC
   onOpen: (id: string) => void; supportsSkills: boolean; empty: boolean; onDirtyChange: (dirty: boolean) => void;
 }) {
   const [initialDraft] = useState(readDraft);
+  const [previewEntry, setPreviewEntry] = useState<Preset>();
   const [lastApplied, setLastApplied] = useState<Preset>();
   const [showCreate, setShowCreate] = useState(!!initialDraft || !!brief);
   const [source, setSource] = useState<BriefSource | undefined>(brief);
-  const [previous, setPrevious] = useState<{ name: string; requirement: string }>();
+  // A pending import can contain private text. Keep it in this one-step
+  // undo state only, separate from the serialised project draft.
+  const [previous, setPrevious] = useState<{
+    name: string; requirement: string; template?: boolean; source?: BriefSource;
+  }>();
   const [name, setName] = useState(initialDraft?.name ?? "");
   const [req, setReq] = useState(initialDraft?.requirement ?? "");
   const [draftMessage, setDraftMessage] = useState("");
@@ -200,7 +227,9 @@ export default function ProjectCreator({ onOpen, supportsSkills, empty, onDirtyC
         !window.confirm("使用模板会替换当前项目名称和需求，保留已选技能。继续吗？")) return false;
     setShowCreate(true);
     setSource(undefined);
-    setPrevious(undefined);
+    if (source || currentPreset !== preset) {
+      setPrevious({ name, requirement: req, template: true, source });
+    }
     setLastApplied(preset);
     setName(preset.name);
     setReq(preset.requirement);
@@ -286,31 +315,17 @@ export default function ProjectCreator({ onOpen, supportsSkills, empty, onDirtyC
       <div className="directory-heading">
         <h1>项目列表</h1>
         <button ref={toggle} type="button" aria-expanded={showCreate} disabled={loading}
-          onClick={() => setShowCreate(open => !open)} className="button primary">
+          onClick={() => { setPreviewEntry(undefined); setShowCreate(open => !open); }} className="button primary">
           <Icon name={showCreate ? "close" : "plus"} />
           {showCreate ? "收起表单" : hasDraft ? "继续编辑草稿" : "新建项目"}
         </button>
       </div>
-      {empty && !showCreate && <section className="first-project" aria-label="从模板开始">
-        <h2>{hasDraft ? "继续编辑草稿，或选择模板" : "从模板开始"}</h2>
-        <p>选择模板后可以修改需求。创建项目后，由你决定何时启动 Agent。</p>
-        <div className="template-grid">
-          {PRESETS.map(preset => <button type="button" key={preset.label} onClick={() => applyPreset(preset)}
-            className={"flow" in preset ? "featured-preset" : undefined} data-template={preset.icon}>
-            <Icon name={preset.icon} size={24} />
-            <strong>{preset.label}</strong>
-            <span>{preset.summary}</span>
-            {"flow" in preset && <span aria-hidden="true" className="preset-flow">
-              {preset.flow.map((label, i) =>
-                <span key={label}><b>0{i + 1}</b>{label}</span>)}
-            </span>}
-            <Icon name="arrow" />
-          </button>)}
-        </div>
-      </section>}
+      {empty && !showCreate && <TemplateGallery hasDraft={hasDraft}
+        onApply={preset => { setPreviewEntry(undefined); applyPreset(preset); }}
+        onPreview={preset => { setPreviewEntry(preset); setShowCreate(true); }} />}
       {showCreate && (
         <form className="panel form-panel create-form" aria-label="新建项目" onSubmit={event => { event.preventDefault(); void handleCreate(); }}>
-          <TemplatePicker current={currentPreset} preferred={lastApplied} disabled={loading} onApply={applyPreset} />
+          <TemplatePicker initial={previewEntry} current={currentPreset} preferred={lastApplied} disabled={loading} onApply={applyPreset} />
           <div className="creator-editor">
             <div className="creator-fields">
               <div>
@@ -319,7 +334,7 @@ export default function ProjectCreator({ onOpen, supportsSkills, empty, onDirtyC
               </div>
               <input disabled={loading} id="project-name" maxLength={255} value={name}
                 onChange={e => { setPrevious(undefined); setName(e.target.value); }}
-                placeholder="项目名称" required autoFocus={!source} />
+                placeholder="项目名称" required autoFocus={!source && !previewEntry} />
               <div className="requirement-label">
                 <label htmlFor="project-requirement">软件需求</label>
                 <input hidden type="file" ref={file} aria-label="选择需求文件" accept=".md,.markdown,.txt" disabled={loading}
@@ -339,11 +354,13 @@ export default function ProjectCreator({ onOpen, supportsSkills, empty, onDirtyC
               {hasDraft && <div className="project-draft">
                 <span role="status">{draftMessage}</span>
                 {previous && !source && <button className="button compact" type="button" disabled={loading} onClick={() => {
+                  setLastApplied(undefined);
                   setName(previous.name);
                   setReq(previous.requirement);
+                  setSource(previous.source);
                   setPrevious(undefined);
-                  requirement.current?.focus();
-                }}>撤销导入</button>}
+                  if (!previous.source) requirement.current?.focus();
+                }}>{previous.template ? "撤销套用" : "撤销导入"}</button>}
                 <button className="button compact ghost" type="button" disabled={loading}
                   onClick={() => { if (window.confirm("清除当前项目草稿与技能选择？")) clearDraft(); }}>清除草稿</button>
               </div>}

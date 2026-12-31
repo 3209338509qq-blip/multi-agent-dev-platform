@@ -32,6 +32,26 @@ test-model: ## 用当前终端显式提供的临时配置测试真实模型
 test-live: ## 真实模型 + 本机 Docker 全流程验收（会调用模型）
 	cd backend && uv run --frozen python ../scripts/live_delivery.py
 
+.PHONY: test-rail-live verify-rail compare-rail rail-example test-rail-example
+rail-example: ## 打包可独立试用的城际联程示例（不调用模型）
+	cd backend && uv run --frozen python ../scripts/delivery_example.py rail
+
+test-rail-example: ## 在一次性 Compose 环境中验收城际联程 ZIP 和区间选座
+	cd backend && COMPOSE="$(COMPOSE)" uv run --frozen python -u ../scripts/delivery_example.py rail --test
+
+test-rail-live: ## 浏览器从零启动城际联程项目并核对改签、验票和退程（真实模型，单轮）
+	cd backend && COMPOSE="$(COMPOSE)" uv run --frozen python -u ../scripts/live_compose.py --scenario rail
+
+verify-rail: ## 重新部署城际联程交付包并验收（指定 RUN_DIR，不调用模型）
+	@test -n "$$RUN_DIR" || { echo '请指定 RUN_DIR=dist/live/compose-rail-...'; exit 2; }
+	@case "$$RUN_DIR" in /*) ;; *) RUN_DIR="$$PWD/$$RUN_DIR" ;; esac; \
+	cd backend && COMPOSE="$(COMPOSE)" uv run --frozen python -u ../scripts/verify_rail.py "$$RUN_DIR"
+
+compare-rail: ## 用同一批业务操作对照联程交付包和增强示例（指定 RUN_DIR，不调用模型）
+	@test -n "$$RUN_DIR" || { echo '请指定 RUN_DIR=dist/live/compose-rail-...'; exit 2; }
+	@case "$$RUN_DIR" in /*) ;; *) RUN_DIR="$$PWD/$$RUN_DIR" ;; esac; \
+	cd backend && COMPOSE="$(COMPOSE)" uv run --frozen python -u ../scripts/compare_rail.py "$$RUN_DIR"
+
 .PHONY: test-ticket-live verify-ticket ticket-example test-ticket-example
 ticket-example: ## 打包可独立试用的演出票务示例（不调用模型）
 	cd backend && uv run --frozen python ../scripts/delivery_example.py ticket

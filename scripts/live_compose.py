@@ -18,10 +18,10 @@ from zipfile import ZipFile
 import httpx
 
 from check_compose import ROOT, UP, isolated_stack, wait_ready
-from live_delivery import BOOKING, DISCOUNT, FULFILLMENT, INVENTORY, RENTAL, TICKET, TRANSFER, run_project, verify
+from live_delivery import BOOKING, DISCOUNT, FULFILLMENT, INVENTORY, RAIL, RENTAL, TICKET, TRANSFER, run_project, verify
 
 SCENARIOS = {"discount": DISCOUNT, "inventory": INVENTORY, "booking": BOOKING, "transfer": TRANSFER,
-             "fulfillment": FULFILLMENT, "rental": RENTAL, "ticket": TICKET}
+             "fulfillment": FULFILLMENT, "rental": RENTAL, "ticket": TICKET, "rail": RAIL}
 
 sys.path.insert(0, str(ROOT / "backend"))
 MAX_CALLS = 12
@@ -37,20 +37,28 @@ PROJECT_TOKEN_BUDGET=100000
 def model_timeout():
     try:
         seconds = int(os.getenv("MADP_SMOKE_TIMEOUT_SECONDS", "185"))
-        if 30 <= seconds <= 1200:
+        if 30 <= seconds <= 1800:
             return seconds
     except ValueError:
         pass
-    raise SystemExit("MADP_SMOKE_TIMEOUT_SECONDS must be an integer between 30 and 1200")
+    raise SystemExit("MADP_SMOKE_TIMEOUT_SECONDS must be an integer between 30 and 1800")
 
 
-def live_settings(seconds):
+def development_timeout(seconds, single_run):
+    # Give slower local providers a larger per-call allowance without raising
+    # the two-hour deadline or changing the project budget and call limit.
+    return min(7200, max(1800, 6 * seconds)) if single_run else 1800
+
+
+def live_settings(seconds, *, split_tests=False):
     # A slow provider can spend the entire read timeout before a retry starts.
-    # Keep the agent alive long enough to collect the retried response and usage.
-    # The overall development deadline and the call and token caps still apply.
+    # Split generation makes two sequential requests in one agent attempt.
+    # Allow each its own transport retry, within the existing project deadline.
     response = seconds + 15
-    agent = max(1800, (1 + MODEL_RETRIES) * response + 30)
-    return SETTINGS + f"LLM_TIMEOUT_SECONDS={response}\nAGENT_TIMEOUT_SECONDS={agent}\n"
+    requests = (2 if split_tests else 1) * (1 + MODEL_RETRIES)
+    agent = min(development_timeout(seconds, True), max(1800, requests * response + 30))
+    return (SETTINGS + f"LLM_TIMEOUT_SECONDS={response}\nAGENT_TIMEOUT_SECONDS={agent}\n"
+            f"BACKEND_SPLIT_TESTS={int(split_tests)}\n")
 
 
 def credentials():
@@ -301,6 +309,8 @@ async def develop(root, stack, upstream, scenario, repair_seconds=0, starting_sh
                         or any(not settings.get(key) or applied.get(key) != settings[key]
                                for key in ("llm_model", "llm_base_url"))):
                     raise RuntimeError("Expected the selected authenticated model inside Compose")
+                if scenario is RAIL and applied.get("backend_split_tests") is not True:
+                    raise RuntimeError("Expected two-stage backend generation inside Compose")
                 prepare = (lambda project: copy_backend(compose, root, project)) if starting_sha else None
                 project, path, seq, payload = await run_project(
                     client, scenario, repair_seconds=repair_seconds, prepare_workspace=prepare,
@@ -309,8 +319,8 @@ async def develop(root, stack, upstream, scenario, repair_seconds=0, starting_sh
                            "rev-parse", "HEAD", capture=True).strip()
             evidence = await verify(client, root, path, seq, payload, head, sandbox="local", scenario=scenario)
             metrics = (await client.get(path + "/metrics")).raise_for_status().json()
-            if sum(200 <= code < 300 for code in calls) < 5:
-                raise RuntimeError("Expected successful model calls for all five model-driven stages")
+            if sum(200 <= code < 300 for code in calls) < (6 if scenario is RAIL else 5):
+                raise RuntimeError("Expected successful model calls for all model-driven stages")
             if (metrics["estimated_tokens"] != evidence["estimated"]
                     or metrics["total_tokens"] + evidence["estimated"] != evidence["budget_used"]
                     or evidence["budget_used"] <= 0):
@@ -325,7 +335,8 @@ async def develop(root, stack, upstream, scenario, repair_seconds=0, starting_sh
             if starting_sha:
                 evidence["starting_archive_sha256"] = starting_sha
             export_sources(root)
-            subprocess.run(["node", "frontend/scripts/check-compose.mjs", web, project["id"], project["name"]],
+            subprocess.run(["node", "frontend/scripts/check-compose.mjs", web, project["id"], project["name"],
+                            evidence["scenario"], str(root)],
                            cwd=ROOT, check=True, timeout=60)
             evidence["workbench_verified"] = True
             (root / "evidence.json").write_text(json.dumps(evidence, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -375,7 +386,7 @@ async def main():
         parser.error(f"{args.scenario} requires a single run without manual repair")
     upstream = credentials()
     seconds = model_timeout()
-    settings = live_settings(seconds)
+    settings = live_settings(seconds, split_tests=scenario is RAIL)
     # The relay alone needs the key. Do not inherit it into Docker or Chromium CLIs.
     for name, value in list(os.environ.items()):
         if name == "MADP_SMOKE_API_KEY" or value.strip() == upstream[2]:
@@ -392,7 +403,7 @@ async def main():
     with isolated_stack(settings) as stack:
         compose, _, _ = stack
         compose(*UP, "--build")
-        timeout = max(1800, 6 * seconds) if scenario.single_run else 1800
+        timeout = development_timeout(seconds, scenario.single_run)
         await asyncio.wait_for(develop(root, stack, upstream, scenario, args.repair_seconds, starting_sha), timeout)
     if scenario != DISCOUNT:
         # The verifier owns its Compose stack. Bound each operation there so

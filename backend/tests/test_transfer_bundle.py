@@ -37,6 +37,7 @@ def delivery(files):
     ("fulfillment", 18085, "/api/stock"),
     ("rental", 18087, "/api/desk"),
     ("ticket", 18089, "/api/desk"),
+    ("rail", 18091, "/api/desk"),
 ])
 def test_bundle_is_reproducible_and_has_no_host_bind_mounts(tmp_path, shared, scenario, port, health, monkeypatch):
     data = delivery(shared.SOURCES)
@@ -73,6 +74,12 @@ def test_bundle_is_reproducible_and_has_no_host_bind_mounts(tmp_path, shared, sc
             assert all(label in manual for label in (
                 "光幕 · 演出票务", "金额单位为分", "A1,C1", "座位已占用", "换座", "核销",
                 "收款 6000", "退款 3000", "净收 3000", "场次、订单和票务流水",
+            ))
+        if scenario == "rail":
+            assert all(label in manual for label in (
+                "经纬 · 城际联程", "金额单位为分", "G1,B1,1,3;G2,A2,3,4;G1,B1,4,5", "收款 3100",
+                "退 600", "补 600", "退 1500", "版本 5", "累计收款 3700", "累计退款 2100", "净收 1600",
+                "车次、联程订单和办理流水",
             ))
         assert package.read(root + "nginx.conf") == (shared.ROOT / "docker/delivery.nginx.conf").read_bytes()
         spec = yaml.safe_load(package.read(root + "compose.yaml"))
@@ -113,7 +120,8 @@ def test_each_scenario_has_its_own_package_and_volume_namespace(tmp_path, shared
     order = shared.write_bundle(tmp_path, data, "fulfillment")
     rental = shared.write_bundle(tmp_path, data, "rental", example=True)
     ticket = shared.write_bundle(tmp_path, data, "ticket")
-    digests = {"transfer": legacy, "fulfillment": order, "rental": rental, "ticket": ticket}
+    rail = shared.write_bundle(tmp_path, data, "rail")
+    digests = {"transfer": legacy, "fulfillment": order, "rental": rental, "ticket": ticket, "rail": rail}
     assert len(set(digests.values())) == len(digests)
     namespaces = set()
     for scenario, digest in digests.items():
@@ -129,10 +137,11 @@ def test_each_scenario_has_its_own_package_and_volume_namespace(tmp_path, shared
     assert len(namespaces) == len(digests)
     # A packaged demo is not a source delivery, even if it contains the four
     # expected filenames inside its own directory.
-    wrong = (tmp_path / "fulfillment-compose.zip").read_bytes()
-    with pytest.raises(ValueError, match="four rental source"):
-        shared.write_bundle(tmp_path, wrong, "rental")
-    assert sha256((tmp_path / "rental-compose.zip").read_bytes()).hexdigest() == rental
+    for source, target in (("fulfillment", "rental"), ("ticket", "rail"), ("rail", "rail")):
+        wrong = (tmp_path / f"{source}-compose.zip").read_bytes()
+        with pytest.raises(ValueError, match=f"four {target} source"):
+            shared.write_bundle(tmp_path, wrong, target)
+        assert sha256((tmp_path / f"{target}-compose.zip").read_bytes()).hexdigest() == digests[target]
 
 
 @pytest.mark.parametrize("scenario", ["../fulfillment", "booking", "FULFILLMENT", "", None, []])
@@ -143,7 +152,8 @@ def test_bundle_uses_only_known_demo_names(tmp_path, shared, scenario):
 
 
 @pytest.mark.parametrize("problem", ["empty", "link", "duplicate", "extra", "truncated", "oversize", "count", "total"])
-def test_invalid_delivery_does_not_replace_valid_package(tmp_path, shared, monkeypatch, problem):
+@pytest.mark.parametrize("scenario", ["fulfillment", "rail"])
+def test_invalid_delivery_does_not_replace_valid_package(tmp_path, shared, monkeypatch, problem, scenario):
     from app.services import artifacts
 
     source = BytesIO()
@@ -174,10 +184,10 @@ def test_invalid_delivery_does_not_replace_valid_package(tmp_path, shared, monke
         assert len(data) < 2000
     elif problem == "truncated":
         data = data[:-16]
-    target = tmp_path / "fulfillment-compose.zip"
+    target = tmp_path / f"{scenario}-compose.zip"
     target.write_bytes(b"last good version")
     with pytest.raises(BadZipFile if problem == "truncated" else ValueError):
-        shared.write_bundle(tmp_path, data, "fulfillment")
+        shared.write_bundle(tmp_path, data, scenario)
     assert target.read_bytes() == b"last good version"
     assert list(tmp_path.iterdir()) == [target]
 

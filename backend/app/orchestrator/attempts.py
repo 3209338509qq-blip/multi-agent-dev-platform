@@ -66,6 +66,7 @@ async def finish_attempt(
     payload = {
         **details, "role": ctx.agent_role.value, "total_tokens": result.total_tokens,
         "prompt_tokens": result.prompt_tokens, "completion_tokens": result.completion_tokens,
+        "attempt_estimated_tokens": result.estimated_tokens,
         "run_tokens": budget.used, "estimated_tokens": budget.estimated, "token_budget": budget.limit,
     }
     if debug_round is not None:

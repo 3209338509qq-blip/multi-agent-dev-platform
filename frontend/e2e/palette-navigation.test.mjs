@@ -1,17 +1,11 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 import { browserType } from "./browser.mjs";
-import { createServer } from "vite";
+import { workbenchOrigin } from "./workbench.mjs";
 
 async function setup(t) {
-  const vite = await createServer({
-    root: fileURLToPath(new URL("../", import.meta.url)),
-    envFile: false, server: { host: "127.0.0.1", port: 0, hmr: false },
-  });
-  t.after(() => vite.close());
-  await vite.listen();
+  const appOrigin = await workbenchOrigin(t);
   const browser = await browserType.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 320, height: 568 }, hasTouch: true });
@@ -19,7 +13,7 @@ async function setup(t) {
   const errors = [], dialogs = [];
   page.on("pageerror", e => errors.push(e.message));
   page.on("dialog", async d => { dialogs.push(d.message()); await d.dismiss(); });
-  const base = "http://127.0.0.1:" + vite.httpServer.address().port + "/";
+  const base = appOrigin + "/";
   const dialog = page.getByRole("dialog", { name: "快捷命令面板" });
   const search = dialog.getByLabel("搜索命令或项目");
   const active = dialog.getByRole("option", { selected: true });

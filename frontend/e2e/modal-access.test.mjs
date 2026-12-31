@@ -1,16 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 import { browserType } from "./browser.mjs";
-import { createServer } from "vite";
+import { workbenchOrigin } from "./workbench.mjs";
 
 test("modal keyboard navigation, IME and project search", { timeout: 30000 }, async t => {
-  const vite = await createServer({
-    root: fileURLToPath(new URL("../", import.meta.url)),
-    envFile: false, server: { host: "127.0.0.1", port: 0 },
-  });
-  t.after(() => vite.close());
-  await vite.listen();
+  const appOrigin = await workbenchOrigin(t);
   const browser = await browserType.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
@@ -47,7 +41,7 @@ test("modal keyboard navigation, IME and project search", { timeout: 30000 }, as
     if (path === "/api/skills") return route.fulfill({ json: [] });
     return route.abort();
   });
-  t.beforeEach(async () => { await page.goto("http://127.0.0.1:" + vite.httpServer.address().port); });
+  t.beforeEach(async () => { await page.goto(appOrigin); });
   const dialog = page.getByRole("dialog");
   const command = page.getByRole("button", { name: /快捷命令/ });
   const search = dialog.getByLabel("搜索命令或项目");

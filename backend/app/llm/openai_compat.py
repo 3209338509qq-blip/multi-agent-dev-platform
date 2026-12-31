@@ -250,12 +250,28 @@ class OpenAICompatProvider(LLMProvider):
         # Some text bridges remove only the opening fence. Strip at most
         # one trailing fence, never search for JSON inside a longer response.
         text = text.removesuffix("```").strip()
+        if not text:
+            raise SchemaValidationError("模型未返回可解析的正文，代码块中没有 JSON 内容。")
         try:
             result = json.loads(text)
         except json.JSONDecodeError as e:
             if e.pos == len(text) or e.msg.startswith("Unterminated string"):
                 raise SchemaValidationError(
                     f"模型返回的 JSON 未闭合（第 {e.lineno} 行，第 {e.colno} 列）。请检查输出长度限制或精简生成内容。"
+                ) from None
+            if e.pos == 0 and text[0] not in "{[":
+                # An upstream gateway can return a successful status with a
+                # short plain-text notice. Diagnose it without echoing content.
+                if len(text) <= 120 and re.search(
+                    r"(?:稍后(?:再试|重试)|\btry again later)[。.!！…\s]*$", text, re.IGNORECASE,
+                ):
+                    raise SchemaValidationError(
+                        f"模型服务返回了稍后重试的提示（正文共 {len(text)} 个字符），未收到 JSON。"
+                        "请检查上游服务状态和请求耗时。"
+                    ) from None
+                raise SchemaValidationError(
+                    f"模型输出不是有效 JSON（正文共 {len(text)} 个字符，开头未识别到 JSON）。"
+                    "请检查模型或网关是否支持直接返回 JSON 对象。"
                 ) from None
             raise SchemaValidationError(f"模型输出不是有效 JSON（第 {e.lineno} 行，第 {e.colno} 列）。") from None
         except (ValueError, RecursionError):

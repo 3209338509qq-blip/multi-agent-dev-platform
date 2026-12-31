@@ -1,19 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 import { browserType } from "./browser.mjs";
-import { createServer } from "vite";
+import { workbenchOrigin } from "./workbench.mjs";
 
 test("project navigation, diagnostics and draft protection", { timeout: 45000 }, async t => {
-  const vite = await createServer({
-    root: fileURLToPath(new URL("../", import.meta.url)),
-    server: { host: "127.0.0.1", port: 0 },
-  });
-  t.after(() => vite.close());
-  await vite.listen();
+  const appOrigin = await workbenchOrigin(t);
   const browser = await browserType.launch();
   t.after(() => browser.close());
-  const url = "http://127.0.0.1:" + vite.httpServer.address().port + "/#/projects/a";
+  const url = appOrigin + "/#/projects/a";
   const path = "src/backend/app.py";
 
   async function open(s, project, view = "", content = "original") {
@@ -23,7 +17,8 @@ test("project navigation, diagnostics and draft protection", { timeout: 45000 },
     const errors = [];
     page.on("pageerror", e => errors.push(e.message));
     s.after(() => assert.deepEqual(errors, []));
-    await page.routeWebSocket(/\/ws\/projects\//, () => {});
+    let socket;
+    await page.routeWebSocket(/\/ws\/projects\//, ws => { socket = ws; });
     await page.route("**/api/**", route => {
       const endpoint = new URL(route.request().url()).pathname.replace("/api/projects/a", "");
       const send = json => route.fulfill({ json });
@@ -45,7 +40,7 @@ test("project navigation, diagnostics and draft protection", { timeout: 45000 },
     const nav = page.getByRole("navigation", { name: "项目视图" });
     await nav.waitFor();
     const tab = name => nav.getByRole("button", { name, exact: true });
-    return { page, nav, tab };
+    return { page, nav, tab, send: event => socket.send(JSON.stringify(event)) };
   }
 
   await t.test("file links and browser history retain edits, only leaving the project prompts", async s => {
@@ -136,7 +131,7 @@ test("project navigation, diagnostics and draft protection", { timeout: 45000 },
     await locate(/查看源码 · backend/);
     await page.getByText(/已保留编辑中的草稿/).waitFor();
     assert.equal(await editor.inputValue(), "不可丢失的草稿");
-    // StrictMode replays mount effects in development. Only indexed paths may be requested.
+    // Revisiting a source may re-fetch it. Only indexed paths may be requested.
     assert.ok(reads.length > before && reads.every(value => value === path));
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   });
@@ -211,6 +206,83 @@ test("project navigation, diagnostics and draft protection", { timeout: 45000 },
       const rect = await nav.boundingBox();
       assert.ok(rect.y >= 0 && rect.y < 120, JSON.stringify({ width, rect }));
     }
+  });
+
+  await t.test("split backend generation shows the active stage and clears it at the next attempt", async s => {
+    const { page, send } = await open(s, { status: "coding", tasks: [
+      { ...task, agent_role: "backend", status: "running", started_at: new Date().toISOString() },
+    ] });
+    await page.setViewportSize({ width: 320, height: 640 });
+    const active = page.getByRole("region", { name: "当前执行" });
+    await page.getByText(/实时同步/).waitFor();
+    let seq = 0;
+    const event = (type, stage) => send({ type, seq: ++seq, task_id: task.id, ts: new Date().toISOString(),
+      payload: { role: "backend", stage } });
+    event("agent_started");
+    event("agent_stage", "implementation");
+    await active.getByText("1/2 生成实现").waitFor();
+    event("agent_stage", "tests");
+    await active.getByText("2/2 编写测试").waitFor();
+    assert(await active.evaluate(node => node.scrollWidth <= node.clientWidth));
+    event("agent_started");
+    await active.getByText("2/2 编写测试").waitFor({ state: "detached" });
+    event("agent_stage", "implementation");
+    await active.getByText("1/2 生成实现").waitFor();
+    event("project_started");
+    await active.getByText("1/2 生成实现").waitFor({ state: "detached" });
+  });
+
+  await t.test("backend failure names only the interrupted stage and explains the cost of a new run", async s => {
+    const model = { ...task, agent_role: "backend", status: "failed", error: "模型输出不是有效 JSON（第 1 行）。" };
+    const { page, send } = await open(s, { status: "failed", tasks: [model] });
+    await page.setViewportSize({ width: 320, height: 640 });
+    await page.getByText(/实时同步/).waitFor();
+    const writes = [];
+    page.on("request", r => { if (r.method() !== "GET") writes.push(r.method()); });
+    const failure = page.getByRole("region", { name: "失败诊断" });
+    const suggest = failure.getByText(/选择分两次生成/);
+    const explanation = failure.getByText(/已使用分阶段生成/);
+    await suggest.waitFor();
+    let seq = 0;
+    const event = (type, stage, id = task.id) => send({ type, seq: ++seq, task_id: id, ts: new Date().toISOString(),
+      payload: { role: "backend", stage } });
+    const finish = () => {
+      event("agent_failed");
+      event("task_failed");
+      event("project_failed", undefined, null);
+    };
+    event("agent_started");
+    event("agent_stage", "implementation");
+    event("agent_stage", "tests");
+    event("task_completed", undefined, "other");
+    finish();
+    await failure.getByText("中断于 2/2 编写测试").waitFor();
+    assert.match(await explanation.innerText(), /从生成实现开始.*费用/);
+    assert.equal(await suggest.count(), 0);
+    assert(await failure.evaluate(node => node.scrollWidth <= node.clientWidth));
+    event("project_started", undefined, null);
+    await suggest.waitFor();
+    assert.equal(await explanation.count(), 0);
+    event("agent_started");
+    event("agent_stage", "implementation");
+    finish();
+    await failure.getByText("中断于 1/2 生成实现").waitFor();
+    event("task_retrying");
+    event("agent_started");
+    finish();
+    await suggest.waitFor();
+    assert.equal(await failure.getByText(/中断于/).count(), 0);
+    model.error = "模型接口返回 HTTP 502，模型网关未收到有效响应。";
+    event("project_started", undefined, null);
+    event("agent_started");
+    event("agent_stage", "implementation");
+    event("agent_stage", "tests");
+    finish();
+    await failure.getByText(/HTTP 502/).waitFor();
+    await explanation.waitFor();
+    await failure.getByRole("button", { name: /查看.*中断于 2\/2 编写测试/ }).click();
+    await page.getByRole("region", { name: "运行记录" }).waitFor();
+    assert.deepEqual(writes, []);
   });
 
   await t.test("live parallel tasks link to their own runs, including repeated inspections", async s => {

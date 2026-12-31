@@ -2,8 +2,7 @@ import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
-import { createServer } from "vite";
+import { workbenchOrigin } from "./workbench.mjs";
 import { browserType } from "./browser.mjs";
 
 const source = {
@@ -15,14 +14,8 @@ const skills = ["schedule", "review"].map(name => ({ name, title: name, descript
 const draftKey = "madp:project-draft:v1";
 
 async function workbench(t, project = source) {
-  const vite = await createServer({
-    root: fileURLToPath(new URL("../", import.meta.url)), envFile: false,
-    cacheDir: "node_modules/.vite-brief-import-" + browserType.name(),
-    server: { host: "127.0.0.1", port: 0, watch: null, hmr: false },
-  });
-  t.after(() => vite.close());
-  await vite.listen();
-  const base = "http://127.0.0.1:" + vite.httpServer.address().port + "/";
+  const appOrigin = await workbenchOrigin(t);
+  const base = appOrigin + "/";
   const browser = await browserType.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 320, height: 740 }, colorScheme: "dark" });
@@ -134,6 +127,15 @@ test("reusing a project previews the full saved brief while preserving the recei
     assert(!await page.evaluate(() => JSON.stringify([localStorage, sessionStorage, history.state]).includes("SOURCE_ONLY")));
     assert(!sent.some(line => line.includes("SOURCE_ONLY")));
     await shot("brief-reuse-mobile");
+    page.once("dialog", dialog => dialog.accept());
+    await button("城际联程").click();
+    assert.equal(await preview.count(), 0);
+    await button("撤销套用").click();
+    await preview.waitFor();
+    assert.deepEqual(await stored(), draft);
+    assert(await button("创建项目").isDisabled());
+    assert(!await page.evaluate(() => JSON.stringify([localStorage, sessionStorage, history.state]).includes("SOURCE_ONLY")));
+    assert(!sent.some(line => line.includes("SOURCE_ONLY")));
     await button("追加到末尾").click();
     await page.waitForFunction(() => document.activeElement.id === "project-requirement");
     assert.equal(await req.inputValue(), draft.requirement + source.requirement);

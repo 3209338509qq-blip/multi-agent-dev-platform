@@ -78,6 +78,7 @@ def template_scenario(name, minimum_tests):
 FULFILLMENT = template_scenario("fulfillment", 12)
 RENTAL = template_scenario("rental", 14)
 TICKET = template_scenario("ticket", 16)
+RAIL = template_scenario("rail", 18)
 
 
 DISCOUNT = Scenario("折扣计算器", GOAL, 4)
@@ -274,6 +275,26 @@ async def download_delivery(client, path, seq, head):
     return data, checksum.hexdigest()
 
 
+def completed_backend_stages(events, task_id):
+    """Only a single successful attempt may supply the two stages, never a prior retry."""
+    pending = None
+    for event in events:
+        payload = event.get("payload") or {}
+        if not task_id or event.get("task_id") != task_id or payload.get("role") != "backend":
+            continue
+        if event["type"] == "agent_started":
+            pending = []
+        elif event["type"] == "agent_failed":
+            pending = None
+        elif event["type"] == "agent_stage" and pending is not None:
+            pending.append(payload.get("stage"))
+        elif event["type"] == "agent_completed":
+            if pending == ["implementation", "tests"]:
+                return pending
+            break
+    raise RuntimeError("Expected implementation and tests in the successful backend attempt")
+
+
 async def verify(client, root, path, seq, payload, head, *, sandbox, scenario=DISCOUNT):
     runs = (await client.get(path + "/runs")).raise_for_status().json()["items"]
     successful = {r["agent_role"]: r for r in runs if r["status"] == "success"}
@@ -326,6 +347,9 @@ async def verify(client, root, path, seq, payload, head, *, sandbox, scenario=DI
         evidence["independent_tests"] = await check_contract(root, data)
     if scenario.single_run:
         evidence["fresh_run"] = payload["fresh_run"]
+    if scenario is RAIL:
+        events = (await client.get(path + "/events")).raise_for_status().json()
+        evidence["backend_stages"] = completed_backend_stages(events, successful["backend"]["task_id"])
     (root / "evidence.json").write_text(json.dumps(evidence, ensure_ascii=False, indent=2))
     print("Verified:", head, tests, root / "delivery.zip", flush=True)
     return evidence

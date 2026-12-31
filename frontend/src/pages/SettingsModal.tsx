@@ -15,7 +15,7 @@ function draftOf(config: SystemConfig) {
   return {
     baseUrl: config.llm_base_url, model: config.llm_model, sandbox: config.sandbox_backend || "local",
     debug: String(config.debug_max_rounds), parallel: String(config.max_parallel_tasks),
-    budget: String(config.project_token_budget),
+    budget: String(config.project_token_budget), splitTests: config.backend_split_tests ?? false,
   };
 }
 type Draft = ReturnType<typeof draftOf>;
@@ -202,6 +202,7 @@ export default function SettingsModal({ onClose, onSaved }: {
     try {
       const updated = await updateSystemConfig({
         ...params, sandbox_backend: draft.sandbox, debug_max_rounds: Number(draft.debug),
+        ...(saved?.backend_split_tests !== undefined && { backend_split_tests: draft.splitTests }),
         project_token_budget: Number(draft.budget), max_parallel_tasks: Number(draft.parallel),
       });
       if (!updated.has_api_key || updated.llm_model !== params.llm_model ||
@@ -287,18 +288,37 @@ export default function SettingsModal({ onClose, onSaved }: {
               ? "需要运行中的 Docker 和已预装测试依赖的 madp-test:local 镜像。条件不满足时测试会停止，不会切换到本地执行。"
               : "虚拟环境仅隔离 Python 依赖。生成的代码仍可访问本机文件和网络，请仅运行可信代码。"}</small>
 
+            {saved?.backend_split_tests !== undefined && <>
+              <label htmlFor="cfg-generation">后端生成方式</label>
+              <div className="cfg-select">
+                <select id="cfg-generation" disabled={busy} value={draft.splitTests ? "split" : "single"}
+                  aria-describedby="cfg-generation-note" onChange={event => {
+                    clearFeedback();
+                    setDraft({ ...draft, splitTests: event.target.value === "split" });
+                  }}>
+                  <option value="single">一次生成实现和测试</option>
+                  <option value="split">分两次生成，先实现再写测试</option>
+                </select>
+              </div>
+              <small id="cfg-generation-note" className="subtle">{draft.splitTests
+                ? "首次生成后端时多一次模型请求，可能增加费用。两次都成功才写入文件，继续迭代仍按一次生成。"
+                : "适合常规项目。若模型多次截断较长的后端回复，可尝试分两次生成。"}</small>
+            </>}
             <div className="modal-grid">
               {limits.map(({ field, label, min, max }) => (
                 <div key={field}>
                   <label htmlFor={"cfg-" + field}>{label}</label>
                   <input id={"cfg-" + field} disabled={busy} required type="number" min={min} max={max} inputMode="numeric"
                     value={draft[field]} onChange={e => setDraft({ ...draft, [field]: e.target.value })}
-                    {...hints(field)} />
+                    {...hints(field, field === "budget" ? "cfg-budget-note" : undefined)} />
                   {feedback(field)}
                 </div>
               ))}
             </div>
 
+            <small className="subtle" id="cfg-budget-note">{draft.budget === "0"
+              ? "当前不限制单次运行用量。并行请求和自动重试都可能增加费用。"
+              : "Token 预算是单次运行的软上限。达到后停止新请求，已发出的请求仍可能让总量超出预算。服务商未上报时使用估算值。"}</small>
             <div className="cfg-footer">
               {error && <p role="alert" className="error-note">{error}</p>}
               {savedMsg && <p role="status" className="success-note">{savedMsg}</p>}

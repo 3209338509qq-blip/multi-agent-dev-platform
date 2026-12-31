@@ -100,7 +100,43 @@
 }
 .history details p {
   margin-top: 6px;
+  max-height: min(46vh, 360px);
+  overflow: auto;
 }
+.history .task-error .button { margin-top: 8px; }
+.run-find {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 9px 18px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.run-find input {
+  min-width: 0;
+  flex: 0 1 300px;
+  padding: 7px 10px;
+  font-size: 13px;
+  background: var(--glass-recessed);
+  color: var(--fg);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+}
+.run-find .button { min-width: 34px; }
+.run-find [role="status"] { margin-inline: 4px; }
+.run-excerpt {
+  flex-basis: 100%;
+  min-width: 0;
+  color: var(--fg-secondary);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.run-excerpt strong { margin-inline-end: 10px; }
+.history mark { background: #ffda93; color: #182340; border-radius: 2px; }
+.history .task-error mark { scroll-margin-top: calc(var(--nav-offset, 0px) + 68px); }
 .run-insights {
   display: flex;
   flex-wrap: wrap;
@@ -149,6 +185,7 @@
   .run-scope,
   .run-origin,
   .run-insights,
+  .run-find,
   .history .run-row,
   .run-statuses,
   .run-pager {
@@ -180,5 +217,8 @@
     min-height: 40px;
   }
   .run-attempts { min-height: 40px; }
+  .run-find input { flex-basis: 100%; min-height: 44px; font-size: 16px; }
+  .run-find [role="status"] { margin-right: auto; }
+  .history .run-find .button { min-width: 44px; min-height: 44px; }
   .run-insights { gap: 6px 10px; justify-content: space-between; }
 }

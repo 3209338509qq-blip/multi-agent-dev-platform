@@ -1,6 +1,7 @@
 """事件类型定义（禁止使用裸字符串）。"""
 
 AGENT_STARTED = "agent_started"
+AGENT_STAGE = "agent_stage"
 AGENT_COMPLETED = "agent_completed"
 AGENT_FAILED = "agent_failed"
 

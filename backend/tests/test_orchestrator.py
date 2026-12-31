@@ -353,6 +353,47 @@ async def test_retry_delay_does_not_hold_up_independent_branch(setup_db):
     assert order == [AgentRole.BACKEND, AgentRole.FRONTEND, AgentRole.REVIEW, AgentRole.BACKEND]
 
 
+async def test_parallel_attempts_track_estimates_without_charging_siblings_or_retries(setup_db):
+    from app.agents import AgentResult
+    from app.llm import LLMResponse
+    from app.llm.usage import charge_estimate, record_usage
+
+    ctx = setup_db
+    pid = await _create_project_with_tasks(ctx["tmp_path"], [
+        {"id": "api", "role": "backend", "title": "API"},
+        {"id": "ui", "role": "frontend", "title": "UI"},
+    ], ctx["ws_root"])
+    barrier = asyncio.Barrier(2)
+
+    class MeteredAgent(ScriptedAgent):
+        async def run(self, task):
+            if task.retry_count:
+                charge_estimate(17)
+                return AgentResult(TaskStatus.SUCCESS)
+            charge_estimate(11 if task.task_id == "api" else 41)
+            await barrier.wait()
+            record_usage(LLMResponse("response", "test", total_tokens=7))
+            if task.task_id == "api":
+                charge_estimate(2)
+                raise RuntimeError("retry once")
+            return AgentResult(TaskStatus.SUCCESS)
+
+    registry = AgentRegistry()
+    for role in (AgentRole.BACKEND, AgentRole.FRONTEND):
+        registry.register(MeteredAgent(role))
+    orch = Orchestrator(pid, registry, ctx["event_bus"], ctx["memory"], ctx["settings"])
+    assert await asyncio.wait_for(orch.run(), 5) == ProjectStatus.COMPLETED
+    events = ctx["event_bus"].get_project_events(pid)
+    by_attempt = {(e.task_id, e.type): (e.payload["total_tokens"], e.payload["attempt_estimated_tokens"])
+                  for e in events if e.type in ("agent_completed", "agent_failed")}
+    assert by_attempt == {
+        ("api", "agent_failed"): (7, 13), ("ui", "agent_completed"): (7, 41),
+        ("api", "agent_completed"): (0, 17),
+    }
+    assert events[-1].payload["estimated_tokens"] == 71
+    assert events[-1].payload["run_tokens"] == 85
+
+
 async def test_budget_blocks_next_model_request_without_task_retries(setup_db):
     from sqlalchemy import select
     from app.llm.fake import FakeProvider
@@ -521,3 +562,45 @@ async def test_concurrent_source_edit_stops_delivery_before_git(setup_db, edited
     async with db_mod.async_session_factory() as db:
         task = await db.get(Task, edited_during.value)
         assert "源码已变化" in task.error
+
+@pytest.mark.asyncio
+async def test_backend_stages_replay_in_one_attempt_and_never_publish_source(setup_db):
+    import json
+    from sqlalchemy import select
+    from app.agents.backend import BackendAgent
+    from app.llm.fake import FakeProvider
+    from app.models import AgentRun
+    from app.services.event_bus import read_project_events
+    from app.services.event_types import AGENT_COMPLETED, AGENT_STAGE, AGENT_STARTED
+
+    ctx = setup_db
+    registry = AgentRegistry()
+    bus = ctx["event_bus"]
+    bus.set_persistence(True)
+    pid = await _create_project_with_tasks(ctx["tmp_path"], [
+        {"id": "be", "role": "backend", "title": "后端"},
+        {"id": "git", "role": "git", "title": "提交", "deps": ["be"]},
+    ], ctx["ws_root"])
+
+    class SplitProvider(FakeProvider):
+        async def generate_json(self, messages, **options):
+            files = ([{"path": "tests/test_app.py", "content": "def test_api(): assert True"}] if self.call_count else [
+                {"path": "app.py", "content": "app = 'never expose implementation'"},
+                {"path": "requirements.txt", "content": "fastapi"},
+            ])
+            self._script = {"text": json.dumps({"files": files})}
+            return await super().generate_json(messages, **options)
+
+    provider = SplitProvider()
+    registry.register(BackendAgent(provider, split_tests=True))
+    registry.register(ScriptedAgent(AgentRole.GIT))
+    result = await Orchestrator(pid, registry, bus, ctx["memory"], ctx["settings"]).run()
+    assert result == ProjectStatus.COMPLETED and provider.call_count == 2
+    async with db_mod.async_session_factory() as session:
+        run = (await session.scalars(select(AgentRun).where(AgentRun.task_id == "be"))).one()
+        events = [e for e in await read_project_events(session, pid) if e.run_id == run.id]
+        assert [e.type for e in events] == [AGENT_STARTED, AGENT_STAGE, AGENT_STAGE, AGENT_COMPLETED]
+        assert [e.payload for e in events[1:3]] == [
+            {"role": "backend", "stage": "implementation"}, {"role": "backend", "stage": "tests"},
+        ]
+        assert (run.prompt_tokens, run.completion_tokens) == (100, 60)

@@ -92,6 +92,9 @@ async def test_export_project_report_markdown_and_errors():
         metrics = (await client.get("/api/projects/rep-1/metrics")).raise_for_status().json()
         assert metrics["total_tokens"] == 170
         assert metrics["estimated_tokens"] == 333
+        assert metrics["runs"][0]["estimated_tokens"] is None
+        history = (await client.get("/api/projects/rep-1/events")).raise_for_status().json()
+        assert next(e for e in history if e["type"] == "agent_completed")["run_id"] == "run-1"
         assert "https://github.com/example/ledger" in body
         assert "通过 8 / 失败 0 / 跳过 0 / 共 8 项" in body
         assert "Docker 容器沙箱" in body
@@ -152,7 +155,9 @@ async def test_usage_preserves_large_totals_and_ignores_invalid_event_counts():
         for i, count in enumerate(counts):
             db.add(AgentRun(id=str(i), project_id="usage", task_id="task", agent_role=AgentRole.BACKEND,
                             status=RunStatus.SUCCESS))
-            db.add(Event(project_id="usage", type="agent_completed", run_id=str(i), payload={"total_tokens": count}))
+            db.add(Event(project_id="usage", type="agent_completed", run_id=str(i), payload={
+                "total_tokens": count, "estimated_tokens": 100, "attempt_estimated_tokens": count,
+            }))
             db.add(Event(project_id="usage", type="project_failed", payload={"estimated_tokens": count}))
         await db.commit()
 
@@ -160,6 +165,9 @@ async def test_usage_preserves_large_totals_and_ignores_invalid_event_counts():
         url = "/api/projects/usage"
         page = (await client.get(f"{url}/runs")).raise_for_status().json()
         assert sorted(run["total_tokens"] for run in page["items"]) == [0] * (len(counts) - 1) + [large]
+        assert {r["id"]: r["estimated_tokens"] for r in page["items"]} == {
+            str(i): large if count == large else None for i, count in enumerate(counts)
+        }
         metrics = (await client.get(f"{url}/metrics")).raise_for_status().json()
         assert metrics["total_tokens"] == large
         assert metrics["estimated_tokens"] == large

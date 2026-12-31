@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
-import { createServer } from "vite";
+import { workbenchOrigin } from "./workbench.mjs";
 import { browserType } from "./browser.mjs";
 
 const term = "退货[SKU+%_]";
@@ -13,12 +12,7 @@ const projects = [
 ].map(p => ({ ...p, status: "completed", completed_tasks: 7, task_count: 7, updated_at: "2026-12-20T08:10:00Z" }));
 
 async function directory(t, brief = requirement) {
-  const vite = await createServer({
-    root: fileURLToPath(new URL("../", import.meta.url)), envFile: false,
-    server: { host: "127.0.0.1", port: 0 },
-  });
-  t.after(() => vite.close());
-  await vite.listen();
+  const appOrigin = await workbenchOrigin(t);
   const browser = await browserType.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 320, height: 740 }, colorScheme: "dark" });
@@ -51,7 +45,7 @@ async function directory(t, brief = requirement) {
     if (path.endsWith("/runs")) return send({ total: 0, items: [] });
     return route.fulfill({ status: 404, json: {} });
   });
-  const base = "http://127.0.0.1:" + vite.httpServer.address().port + "/";
+  const base = appOrigin + "/";
   await page.goto(base);
   const search = page.getByRole("searchbox", { name: "搜索项目" });
   const card = page.getByRole("article", { name: "订单履约" });

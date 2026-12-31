@@ -1,16 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
-import { createServer } from "vite";
+import { workbenchOrigin } from "./workbench.mjs";
 import { browserType } from "./browser.mjs";
 
 test("keyboard search in long delivery diffs preserves original paths and restore targets", { timeout: 30000 }, async t => {
-  const vite = await createServer({
-    root: fileURLToPath(new URL("../", import.meta.url)), envFile: false,
-    server: { host: "127.0.0.1", port: 0 },
-  });
-  t.after(() => vite.close());
-  await vite.listen();
+  const appOrigin = await workbenchOrigin(t);
   const browser = await browserType.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 320, height: 700 }, colorScheme: "dark" });
@@ -50,7 +44,7 @@ test("keyboard search in long delivery diffs preserves original paths and restor
       send("project_completed", { delivery: { commit: hash.repeat(40) } });
     }
   });
-  await page.goto("http://127.0.0.1:" + vite.httpServer.address().port + "/#/projects/demo/deliveries");
+  await page.goto(appOrigin + "/#/projects/demo/deliveries");
   const row = page.getByRole("region", { name: "交付记录" }).getByRole("article").filter({ hasText: "第 2 次运行" });
   const button = name => row.getByRole("button", { name, exact: true });
   const search = row.getByRole("searchbox", { name: "筛选变更路径" });

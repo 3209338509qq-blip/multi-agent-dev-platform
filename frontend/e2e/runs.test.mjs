@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 import { browserType } from "./browser.mjs";
-import { createServer } from "vite";
+import { workbenchOrigin } from "./workbench.mjs";
 
 const tasks = ["a", "b"].map(id => ({
   id, agent_role: "pm", status: "running", dependency_ids: [],
@@ -17,12 +16,7 @@ function run(id, status, task = "a") {
 }
 
 test("run history", { timeout: 30000 }, async t => {
-  const vite = await createServer({
-    root: fileURLToPath(new URL("../", import.meta.url)),
-    server: { host: "127.0.0.1", port: 0, hmr: false },
-  });
-  t.after(() => vite.close());
-  await vite.listen();
+  const appOrigin = await workbenchOrigin(t);
   const browser = await browserType.launch();
   t.after(() => browser.close());
 
@@ -46,7 +40,7 @@ test("run history", { timeout: 30000 }, async t => {
         default: return route.fulfill({ status: 404, json: {} });
       }
     });
-    await page.goto("http://127.0.0.1:" + vite.httpServer.address().port + "/#/projects/demo");
+    await page.goto(appOrigin + "/#/projects/demo");
     await page.getByRole("button", { name: "运行历史" }).click();
     const history = page.getByRole("region", { name: "运行记录" });
     const click = name => history.getByRole("button", { name, exact: true }).click();
@@ -120,9 +114,10 @@ test("run history", { timeout: 30000 }, async t => {
 
   await t.test("duration and provider usage only compare finished attempts on the visible page", async s => {
     const rows = [
-      { ...run("live", "running"), duration_ms: 999999, total_tokens: 999999 },
-      { ...run("unknown", "failed"), started_at: null, duration_ms: null, prompt_tokens: null, completion_tokens: null },
-      { ...run("brief", "success"), duration_ms: 32000, total_tokens: 1000 },
+      { ...run("live", "running"), duration_ms: 999999, total_tokens: 999999, estimated_tokens: 999999 },
+      { ...run("unknown", "failed"), started_at: null, duration_ms: null, prompt_tokens: null, completion_tokens: null,
+        estimated_tokens: 2100 },
+      { ...run("brief", "success"), duration_ms: 32000, total_tokens: 1000, estimated_tokens: 123 },
       ...Array.from({ length: 6 }, (_, i) => ({ ...run(i, "success"), duration_ms: 0, model: null,
         prompt_tokens: 0, completion_tokens: 0 })),
       { ...run("slow", "timeout", "b"), duration_ms: 64000 },
@@ -136,9 +131,11 @@ test("run history", { timeout: 30000 }, async t => {
     const insight = history.getByRole("group", { name: "本页已结束的执行记录" });
     await insight.getByText("本页已结束 9 / 10 次").waitFor();
     assert.match(await insight.innerText(), /已上报 1,016 Token/);
+    assert.match(await insight.innerText(), /平台估算 2,223 Token/);
     await insight.getByText("1 次用量未上报").waitFor();
     const unknown = history.getByRole("article").filter({ hasText: "model-unknown" });
     await unknown.getByText("服务商未上报 Token 用量").waitFor();
+    await unknown.getByText("平台估算 2,100 Token").waitFor();
     await unknown.getByText(/开始时间未知/).waitFor();
     await unknown.getByText("—", { exact: true }).waitFor();
     assert.equal(await history.getByText("0 ms", { exact: true }).count(), 6);
@@ -155,6 +152,7 @@ test("run history", { timeout: 30000 }, async t => {
     await click("下一页");
     await insight.getByText("本页已结束 1 / 1 次").waitFor();
     assert.match(await insight.innerText(), /已上报 8,000 Token/);
+    assert.doesNotMatch(await insight.innerText(), /平台估算/);
     await insight.getByRole("button", { name: /定位本页耗时最长.*2分30秒/ }).waitFor();
     assert.equal(await locate.count(), 0);
   });

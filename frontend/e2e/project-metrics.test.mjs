@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
-import { createServer } from "vite";
+import { workbenchOrigin } from "./workbench.mjs";
 import { browserType, nextControlKey } from "./browser.mjs";
 
 const task = {
@@ -14,12 +13,7 @@ const attempt = {
 };
 
 test("project metrics and retry history", { timeout: 30000 }, async t => {
-  const vite = await createServer({
-    root: fileURLToPath(new URL("../", import.meta.url)),
-    server: { host: "127.0.0.1", port: 0, hmr: false },
-  });
-  t.after(() => vite.close());
-  await vite.listen();
+  const appOrigin = await workbenchOrigin(t);
   const browser = await browserType.launch();
   t.after(() => browser.close());
 
@@ -43,7 +37,7 @@ test("project metrics and retry history", { timeout: 30000 }, async t => {
         default: return route.fulfill({ status: 404, json: {} });
       }
     });
-    await page.goto("http://127.0.0.1:" + vite.httpServer.address().port + "/#/projects/orders");
+    await page.goto(appOrigin + "/#/projects/orders");
     const bar = page.locator(".metrics-mini");
     await bar.waitFor();
     return { page, bar };

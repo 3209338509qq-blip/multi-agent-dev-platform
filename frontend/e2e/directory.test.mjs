@@ -1,17 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 import { browserType, nextControlKey } from "./browser.mjs";
-import { createServer } from "vite";
+import { workbenchOrigin } from "./workbench.mjs";
 
 test("directory shortcuts, search scope and keyboard navigation", { timeout: 30000 }, async t => {
-  const vite = await createServer({
-    root: fileURLToPath(new URL("../", import.meta.url)),
-    envFile: false,
-    server: { host: "127.0.0.1", port: 0 },
-  });
-  t.after(() => vite.close());
-  await vite.listen();
+  const appOrigin = await workbenchOrigin(t);
   const browser = await browserType.launch();
   t.after(() => browser.close());
   const page = await browser.newPage();
@@ -49,7 +42,7 @@ test("directory shortcuts, search scope and keyboard navigation", { timeout: 300
     return route.fulfill({ status: 404, json: {} });
   });
 
-  await page.goto("http://127.0.0.1:" + vite.httpServer.address().port);
+  await page.goto(appOrigin);
   const card = name => page.getByRole("article", { name });
   const completed = card("研发 [A+]");
   await completed.waitFor();
