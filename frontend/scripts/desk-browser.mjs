@@ -84,6 +84,13 @@ export async function deskBrowser(browser, origin) {
           button.click(),
         ]);
       await Promise.race([blocked, expected]);
+    } catch (error) {
+      if (!attempt.request && error.name === "TimeoutError" && await button.isDisabled({ timeout: 500 }).catch(() => false)) {
+        const message = `Cannot submit POST ${attempt.path}: ${selector} is still disabled. ` +
+          "Check that finishing the previous operation releases the form button, including after a list refresh.";
+        throw new Error(message, { cause: error });
+      }
+      throw error;
     } finally {
       allowed = undefined;
     }
